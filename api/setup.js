@@ -72,21 +72,6 @@ module.exports = async function handler(req, res) {
       );
     `;
 
-    // Auto-align invoice numbering format for Geetha Enterprises entities (1 & 2) to Pure Number 790
-    try {
-      await sql`
-        UPDATE companies SET
-          invoice_format_enabled = true,
-          invoice_prefix = '',
-          invoice_year_format = 'NONE',
-          invoice_separator = 'NONE',
-          invoice_padding_digits = 0,
-          invoice_start_number = 790,
-          invoice_from_date = CURRENT_DATE
-        WHERE (id = 1 OR id = 2 OR parent_company_id = 1 OR gstin = '37AHMPN1933G1Z7');
-      `;
-    } catch (_) {}
-
     // Financial Years
     await sql`
       CREATE TABLE IF NOT EXISTS financial_years (

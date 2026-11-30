@@ -457,28 +457,6 @@ module.exports = async function handler(req, res) {
         if (compRows.length === 0) return res.status(404).json({ error: 'Company entity not found' });
         const c = compRows[0];
 
-        // Auto-align Geetha Enterprises (1 & 2) to pure number ' ' if previously set to GE prefix
-        if (c.invoice_prefix === 'GE' || c.invoice_year_format === 'FY_SHORT') {
-          try {
-            await sql`
-              UPDATE companies SET
-                invoice_format_enabled = true,
-                invoice_prefix = '',
-                invoice_year_format = 'NONE',
-                invoice_separator = 'NONE',
-                invoice_padding_digits = 0,
-                invoice_start_number = ' '
-              WHERE (id = 1 OR id = 2 OR parent_company_id = 1 OR gstin = '37AHMPN1933G1Z7');
-            `;
-            c.invoice_prefix = '';
-            c.invoice_year_format = 'NONE';
-            c.invoice_separator = 'NONE';
-            c.invoice_padding_digits = 0;
-            c.invoice_start_number = ' ';
-            await resequenceInvoices(sql, cId, '');
-          } catch (_) {}
-        }
-
         // Get family info (multi-branch sharing parent or GSTIN)
         const familyInfo = await getCompanyFamilyInfo(sql, cId);
         const isChild = Boolean(familyInfo?.rootParentId && familyInfo.rootParentId !== cId);
@@ -499,7 +477,7 @@ module.exports = async function handler(req, res) {
                 invoice_year_format: p.invoice_year_format || c.invoice_year_format || 'NONE',
                 invoice_separator: p.invoice_separator !== undefined ? p.invoice_separator : c.invoice_separator,
                 invoice_padding_digits: p.invoice_padding_digits !== undefined ? p.invoice_padding_digits : c.invoice_padding_digits,
-                invoice_start_number: p.invoice_start_number || c.invoice_start_number || ' ',
+                invoice_start_number: p.invoice_start_number || c.invoice_start_number || 1,
                 invoice_from_date: p.invoice_from_date || c.invoice_from_date
               };
               isInherited = true;
@@ -526,7 +504,7 @@ module.exports = async function handler(req, res) {
           invoice_month_format: effectiveComp.invoice_month_format || 'NONE',
           invoice_date_format: effectiveComp.invoice_date_format || 'NONE',
           invoice_padding_digits: effectiveComp.invoice_padding_digits !== null && effectiveComp.invoice_padding_digits !== undefined ? parseInt(effectiveComp.invoice_padding_digits, 10) : 0,
-          invoice_start_number: effectiveComp.invoice_start_number !== null && effectiveComp.invoice_start_number !== undefined ? parseInt(effectiveComp.invoice_start_number, 10) : ' ',
+          invoice_start_number: effectiveComp.invoice_start_number !== null && effectiveComp.invoice_start_number !== undefined ? parseInt(effectiveComp.invoice_start_number, 10) : 1,
           invoice_from_date: fromDateClean,
           invoice_suffix: effectiveComp.invoice_suffix || '',
           invoice_custom_template: effectiveComp.invoice_custom_template || ''
@@ -635,7 +613,7 @@ module.exports = async function handler(req, res) {
       const monthFmtVal = invoice_month_format || 'NONE';
       const dateFmtVal = invoice_date_format || 'NONE';
       const padDigitsVal = invoice_padding_digits !== undefined && invoice_padding_digits !== null ? parseInt(invoice_padding_digits, 10) : 0;
-      const startNumVal = invoice_start_number !== undefined ? Math.max(1, parseInt(invoice_start_number, 10)) : ' ';
+      const startNumVal = invoice_start_number !== undefined ? Math.max(1, parseInt(invoice_start_number, 10)) : 1;
       const fromDateVal = invoice_from_date ? new Date(invoice_from_date).toISOString().split('T')[0] : '2026-04-01';
       const suffixVal = invoice_suffix ? String(invoice_suffix).trim() : null;
       const customTplVal = invoice_custom_template ? String(invoice_custom_template).trim() : null;

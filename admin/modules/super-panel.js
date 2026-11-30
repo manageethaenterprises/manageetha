@@ -1640,7 +1640,7 @@ async function loadControlsSubTab() {
           <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:8px;">⚡ Quick Format Presets (1-Click Setup):</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="number_only" style="border-radius:6px;font-size:12px;padding:5px 12px;background:rgba(99,102,241,0.12);font-weight:700;border-color:#6366f1;">
-              🔢 Pure Number Only (790, 791, 792...)
+              🔢 Pure Number Only (e.g. 1, 2, 3...)
             </button>
             <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="gst" style="border-radius:6px;font-size:12px;padding:5px 12px;">
               🏢 Standard Indian GST (PREFIX/26-27/0001)
@@ -1966,7 +1966,8 @@ async function loadControlsSubTab() {
     const yearFmt = document.getElementById("ctrlInvYearFormat")?.value || 'FY_SHORT';
     const monthFmt = document.getElementById("ctrlInvMonthFormat")?.value || 'NONE';
     const dateFmt = document.getElementById("ctrlInvDateFormat")?.value || 'NONE';
-    const padDigits = parseInt(document.getElementById("ctrlInvPaddingDigits")?.value, 10) || 4;
+    const padInputVal = document.getElementById("ctrlInvPaddingDigits")?.value;
+    const padDigits = (padInputVal !== undefined && padInputVal !== null && padInputVal !== "") ? parseInt(padInputVal, 10) : 0;
     const suffixVal = (document.getElementById("ctrlInvSuffix")?.value || '').trim();
     const customTpl = (document.getElementById("ctrlInvCustomTemplate")?.value || '').trim();
 
@@ -2103,7 +2104,7 @@ async function loadControlsSubTab() {
       const seqStatus = document.getElementById("ctrlInvSeqStatus");
 
       if (fDate) fDate.value = s.invoice_from_date || '2026-04-01';
-      if (sNum) sNum.value = s.invoice_start_number !== undefined && s.invoice_start_number !== null ? s.invoice_start_number : 790;
+      if (sNum) sNum.value = s.invoice_start_number !== undefined && s.invoice_start_number !== null ? s.invoice_start_number : 1;
       if (pFix) pFix.value = (s.invoice_prefix !== undefined && s.invoice_prefix !== null) ? s.invoice_prefix : '';
       if (sep) sep.value = s.invoice_separator !== undefined && s.invoice_separator !== null ? s.invoice_separator : '/';
       if (yFmt) yFmt.value = s.invoice_year_format || 'NONE';
@@ -2325,7 +2326,10 @@ async function loadControlsSubTab() {
         invoice_year_format: document.getElementById("ctrlInvYearFormat")?.value || 'FY_SHORT',
         invoice_month_format: document.getElementById("ctrlInvMonthFormat")?.value || 'NONE',
         invoice_date_format: document.getElementById("ctrlInvDateFormat")?.value || 'NONE',
-        invoice_padding_digits: parseInt(document.getElementById("ctrlInvPaddingDigits")?.value, 10) || 4,
+        invoice_padding_digits: (() => {
+          const pVal = document.getElementById("ctrlInvPaddingDigits")?.value;
+          return (pVal !== undefined && pVal !== null && pVal !== "") ? parseInt(pVal, 10) : 0;
+        })(),
         invoice_suffix: (document.getElementById("ctrlInvSuffix")?.value || '').trim() || null,
         invoice_custom_template: (document.getElementById("ctrlInvCustomTemplate")?.value || '').trim() || null
       };
@@ -2359,7 +2363,7 @@ async function loadControlsSubTab() {
       const cId = document.getElementById("ctrlInvCompanySelect")?.value;
       const matched = (currentCompanies || []).find(c => c.id == cId);
       const fromDate = document.getElementById("ctrlInvFromDate")?.value || '2026-11-30';
-      const startNum = document.getElementById("ctrlInvStartNumber")?.value || '790';
+      const startNum = document.getElementById("ctrlInvStartNumber")?.value || '1';
       const prevText = document.getElementById("ctrlInvPreviewText")?.textContent || '';
 
       const confirmMsg = `🎯 Reset Invoice Sequence to #${startNum} for ${matched?.name || 'Selected Company'}?\n\n` +

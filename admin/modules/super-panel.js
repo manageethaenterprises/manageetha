@@ -2136,12 +2136,25 @@ async function loadControlsSubTab() {
               <td>${formatDate(inv.invoice_date || inv.created_at)}</td>
               <td style="font-weight:700;color:var(--text1);">${formatCurrency(inv.grand_total)}</td>
               <td>
+                <button type="button" class="btn btn-sm btn-outline-warning ctrlEditRecentInvBtn" data-id="${inv.id}" data-saleid="${inv.sale_id || ''}" style="padding:3px 8px;font-size:11px;margin-right:4px;" title="Edit invoice details (Superadmin)">
+                  ✏️ Edit
+                </button>
                 <button type="button" class="btn btn-sm btn-outline-danger ctrlDelRecentInvBtn" data-id="${inv.id}" data-num="${esc(inv.invoice_number)}" style="padding:3px 8px;font-size:11px;" title="Delete test invoice & restore sequence">
                   🗑️ Delete
                 </button>
               </td>
             </tr>
           `).join("");
+
+          recentTbody.querySelectorAll(".ctrlEditRecentInvBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              if (window.openEditInvoiceModal) {
+                window.openEditInvoiceModal(btn.dataset.id, btn.dataset.saleid, () => loadCompanyInvoiceFormat(cId));
+              } else {
+                showToast("Invoice editor is loading or open in Invoices tab", "info");
+              }
+            });
+          });
 
           recentTbody.querySelectorAll(".ctrlDelRecentInvBtn").forEach(btn => {
             btn.addEventListener("click", async () => {

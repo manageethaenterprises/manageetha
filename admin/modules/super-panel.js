@@ -1825,10 +1825,38 @@ async function loadControlsSubTab() {
           </div>
         </div>
 
+        <!-- RECENT INVOICES & TEST INVOICE MANAGEMENT -->
+        <div id="ctrlRecentInvoicesCard" style="background:var(--bg-card, rgba(255,255,255,0.02));border:1px solid var(--border-color, rgba(148,163,184,0.2));border-radius:10px;padding:16px;margin-bottom:20px;display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+            <div style="font-size:13px;font-weight:700;color:var(--text1);display:flex;align-items:center;gap:6px;">
+              <span>📑 Recent Invoices in this GST Family (Last 5 Records):</span>
+            </div>
+            <span style="font-size:11.5px;color:var(--text3);">Delete test invoices here to instantly restore starting sequence</span>
+          </div>
+          <div class="table-container" style="overflow-x:auto;">
+            <table class="data-table" style="font-size:12px;width:100%;">
+              <thead>
+                <tr>
+                  <th>Invoice Number</th>
+                  <th>Date</th>
+                  <th>Grand Total</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="ctrlRecentInvoicesTbody">
+                <tr><td colspan="4" style="text-align:center;padding:10px;color:var(--text3);">Loading recent invoices...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- ACTION BUTTONS -->
-        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
           <button type="button" id="ctrlSaveInvFormatBtn" class="btn btn-primary" style="font-weight:700;padding:10px 22px;border-radius:8px;display:flex;align-items:center;gap:8px;">
             <span>💾 Save Invoice Number Format</span>
+          </button>
+          <button type="button" id="ctrlResetSeqBtn" class="btn btn-warning" style="font-weight:700;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;background:linear-gradient(135deg,#d97706,#f59e0b);color:#fff;border:none;">
+            <span>🎯 Reset Next Invoice to Start Number</span>
           </button>
           <button type="button" id="ctrlResequenceBtn" class="btn btn-secondary" style="font-weight:600;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;">
             <span>🔁 Resequence Existing Invoices from Date</span>
@@ -1836,6 +1864,12 @@ async function loadControlsSubTab() {
           <button type="button" id="ctrlRefreshInvBtn" class="btn btn-outline-secondary" style="font-size:13px;padding:9px 15px;border-radius:8px;">
             🔄 Refresh Preview
           </button>
+        </div>
+        <div style="margin-top:4px;">
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text2);cursor:pointer;user-select:none;">
+            <input type="checkbox" id="ctrlAutoResequenceOnSave" checked style="width:16px;height:16px;cursor:pointer;accent-color:#6366f1;">
+            <span>✅ Automatically re-align existing invoices from effective date to match this format &amp; start number on save</span>
+          </label>
         </div>
       </div>
 
@@ -2083,6 +2117,60 @@ async function loadControlsSubTab() {
         `;
       }
 
+      // Render recent invoices in this GST family
+      const recentCard = document.getElementById("ctrlRecentInvoicesCard");
+      const recentTbody = document.getElementById("ctrlRecentInvoicesTbody");
+      if (recentCard && recentTbody) {
+        const recList = d.recent_invoices || [];
+        if (recList.length > 0) {
+          recentCard.style.display = "block";
+          recentTbody.innerHTML = recList.map(inv => `
+            <tr>
+              <td>
+                <span class="badge badge-purple" style="font-weight:700;font-family:'Fira Code',Courier,monospace;">${esc(inv.invoice_number)}</span>
+              </td>
+              <td>${formatDate(inv.invoice_date || inv.created_at)}</td>
+              <td style="font-weight:700;color:var(--text1);">${formatCurrency(inv.grand_total)}</td>
+              <td>
+                <button type="button" class="btn btn-sm btn-outline-danger ctrlDelRecentInvBtn" data-id="${inv.id}" data-num="${esc(inv.invoice_number)}" style="padding:3px 8px;font-size:11px;" title="Delete test invoice & restore sequence">
+                  🗑️ Delete
+                </button>
+              </td>
+            </tr>
+          `).join("");
+
+          recentTbody.querySelectorAll(".ctrlDelRecentInvBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              const invId = btn.dataset.id;
+              const invNum = btn.dataset.num;
+              if (!confirm(`Are you sure you want to delete Invoice ${invNum}?\n\nThis will remove the test invoice and re-align the invoice sequence automatically.`)) return;
+
+              setButtonLoading(btn, true, "Deleting...");
+              try {
+                const r = await fetch(`${API_BASE}/super?action=delete-company-invoice&id=${invId}`, {
+                  method: "POST",
+                  headers: authHeaders()
+                });
+                const resData = await r.json();
+                if (resData.success) {
+                  showToast(resData.message || "Invoice deleted!", "success");
+                  loadCompanyInvoiceFormat(cId);
+                } else {
+                  showToast(resData.error || "Failed to delete invoice", "error");
+                  setButtonLoading(btn, false);
+                }
+              } catch (delErr) {
+                showToast("Delete Error: " + delErr.message, "error");
+                setButtonLoading(btn, false);
+              }
+            });
+          });
+        } else {
+          recentCard.style.display = "none";
+          recentTbody.innerHTML = "";
+        }
+      }
+
       updateLiveInvoicePreview();
     } catch (err) {
       console.error("loadCompanyInvoiceFormat error:", err);
@@ -2210,9 +2298,14 @@ async function loadControlsSubTab() {
         ? document.getElementById("ctrlApplyToAllBranches").checked
         : true;
 
+      const autoReseq = document.getElementById("ctrlAutoResequenceOnSave")
+        ? document.getElementById("ctrlAutoResequenceOnSave").checked
+        : true;
+
       const payload = {
         company_id: parseInt(cId, 10),
         apply_to_family: applyFamily,
+        resequence_now: autoReseq,
         invoice_format_enabled: true,
         invoice_from_date: document.getElementById("ctrlInvFromDate")?.value || '2026-04-01',
         invoice_start_number: parseInt(document.getElementById("ctrlInvStartNumber")?.value, 10) || 1,
@@ -2244,6 +2337,49 @@ async function loadControlsSubTab() {
         showToast("Save Error: " + err.message, "error");
       } finally {
         setButtonLoading(saveBtn, false);
+      }
+    });
+  }
+
+  // Reset sequence to starting number button
+  const resetSeqBtn = document.getElementById("ctrlResetSeqBtn");
+  if (resetSeqBtn) {
+    resetSeqBtn.addEventListener("click", async () => {
+      const cId = document.getElementById("ctrlInvCompanySelect")?.value;
+      const matched = (currentCompanies || []).find(c => c.id == cId);
+      const fromDate = document.getElementById("ctrlInvFromDate")?.value || '2026-11-30';
+      const startNum = document.getElementById("ctrlInvStartNumber")?.value || '790';
+      const prevText = document.getElementById("ctrlInvPreviewText")?.textContent || '';
+
+      const confirmMsg = `🎯 Reset Invoice Sequence to #${startNum} for ${matched?.name || 'Selected Company'}?\n\n` +
+        `This will set the sequence counter to start from #${startNum} effective ${fromDate}.\n` +
+        `Existing invoices from ${fromDate} will be aligned to start at #${startNum} in format '${prevText}'.\n\n` +
+        `Do you want to proceed?`;
+
+      if (!confirm(confirmMsg)) return;
+
+      setButtonLoading(resetSeqBtn, true, "Resetting...");
+      try {
+        const res = await fetch(`${API_BASE}/super?action=reset-company-invoice-sequence`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            company_id: parseInt(cId, 10),
+            start_number: parseInt(startNum, 10),
+            from_date: fromDate
+          })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(d.message || `Sequence successfully reset to #${startNum}!`, "success");
+          loadCompanyInvoiceFormat(cId);
+        } else {
+          showToast(d.error || "Reset failed", "error");
+        }
+      } catch (err) {
+        showToast("Reset Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(resetSeqBtn, false);
       }
     });
   }

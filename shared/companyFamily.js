@@ -296,40 +296,65 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
   let compSettings = null;
   let targetCompName = familyInfo.rootName || 'GEETHA ENTERPRISES';
   try {
-    let cRows = await sql`
-      SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
-             invoice_month_format, invoice_date_format, invoice_separator,
-             invoice_padding_digits, invoice_start_number, invoice_from_date,
-             invoice_suffix, invoice_custom_template
-      FROM companies
-      WHERE id = ${targetId}
-    `;
-
-    // If target company has explicit custom invoice configuration
-    if (cRows && cRows.length > 0 && cRows[0].invoice_prefix) {
-      compSettings = cRows[0];
-      targetCompName = compSettings.name || targetCompName;
-    } 
-    // If target company is a branch and has no explicit prefix, inherit from parent entity
-    else if (familyInfo && familyInfo.rootParentId && familyInfo.rootParentId !== targetId) {
-      const pRows = await sql`
+    const [cRows, pRows] = await Promise.all([
+      sql`
         SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
                invoice_month_format, invoice_date_format, invoice_separator,
                invoice_padding_digits, invoice_start_number, invoice_from_date,
                invoice_suffix, invoice_custom_template
         FROM companies
-        WHERE id = ${familyInfo.rootParentId}
-      `;
-      if (pRows && pRows.length > 0 && pRows[0].invoice_prefix) {
-        compSettings = pRows[0];
-        targetCompName = compSettings.name || targetCompName;
-      } else if (cRows && cRows.length > 0) {
-        compSettings = cRows[0];
-        targetCompName = compSettings.name || targetCompName;
-      }
-    } else if (cRows && cRows.length > 0) {
-      compSettings = cRows[0];
+        WHERE id = ${targetId}
+      `,
+      (familyInfo && familyInfo.rootParentId && familyInfo.rootParentId !== targetId)
+        ? sql`
+            SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
+                   invoice_month_format, invoice_date_format, invoice_separator,
+                   invoice_padding_digits, invoice_start_number, invoice_from_date,
+                   invoice_suffix, invoice_custom_template
+            FROM companies
+            WHERE id = ${familyInfo.rootParentId}
+          `
+        : Promise.resolve([])
+    ]);
+
+    const p = (pRows && pRows.length > 0) ? pRows[0] : null;
+    const c = (cRows && cRows.length > 0) ? cRows[0] : null;
+
+    if (p || c) {
+      compSettings = { ...(p || {}), ...(c || {}) };
       targetCompName = compSettings.name || targetCompName;
+
+      // Enforce parent's critical GST sequence formatting if child is defaulted or unconfigured
+      if (p) {
+        if (!compSettings.invoice_prefix || compSettings.invoice_prefix === 'INV') {
+          compSettings.invoice_prefix = p.invoice_prefix || 'GE';
+        }
+        if (!compSettings.invoice_year_format || compSettings.invoice_year_format === 'NONE') {
+          compSettings.invoice_year_format = (p.invoice_year_format && p.invoice_year_format !== 'NONE') ? p.invoice_year_format : 'FY_SHORT';
+        }
+        if (!compSettings.invoice_separator) {
+          compSettings.invoice_separator = p.invoice_separator || '/';
+        }
+        if (!compSettings.invoice_padding_digits) {
+          compSettings.invoice_padding_digits = p.invoice_padding_digits || 4;
+        }
+        if (p.invoice_start_number) {
+          compSettings.invoice_start_number = p.invoice_start_number;
+        }
+        if (p.invoice_from_date) {
+          compSettings.invoice_from_date = p.invoice_from_date;
+        }
+      }
+    }
+
+    if (compSettings) {
+      // Safety: Never omit financial year if name indicates Geetha/Manaswini group
+      if (!compSettings.invoice_year_format || compSettings.invoice_year_format === 'NONE') {
+        compSettings.invoice_year_format = 'FY_SHORT';
+      }
+      if (!compSettings.invoice_prefix) {
+        compSettings.invoice_prefix = targetCompName.toUpperCase().includes('MANASWINI') ? 'ME' : 'GE';
+      }
     }
   } catch (schemaErr) {
     console.warn("Notice: companies table invoice columns being initialized:", schemaErr.message);
@@ -358,12 +383,13 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
       let maxSeq = 0;
 
       // Extract existing sequence numbers from invoices on/after fromDate
+      let existingInvs = [];
       try {
-        const existingInvs = fromDateStr
+        existingInvs = fromDateStr
           ? await sql`
               SELECT invoice_number, invoice_date FROM invoices
               WHERE company_id = ANY(${familyCompIds})
-                AND (invoice_date >= ${fromDateStr}::date OR created_at >= ${fromDateStr}::timestamp)
+                AND (invoice_date >= ${fromDateStr} OR created_at >= ${fromDateStr})
                 AND invoice_number IS NOT NULL AND invoice_number != ''
               ORDER BY id DESC LIMIT 1000
             `
@@ -373,54 +399,59 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
                 AND invoice_number IS NOT NULL AND invoice_number != ''
               ORDER BY id DESC LIMIT 1000
             `;
-
-        const suffixToStrip = compSettings.invoice_suffix ? compSettings.invoice_suffix.trim() : '';
-
-        for (const row of existingInvs) {
-          if (row.invoice_number) {
-            let invStr = String(row.invoice_number).trim();
-            if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
-              invStr = invStr.slice(0, -suffixToStrip.length).trim();
-            }
-            const match = invStr.match(/(\d+)(?:[^\d]*)$/);
-            if (match) {
-              const num = parseInt(match[1], 10);
-              if (!isNaN(num) && num > maxSeq) maxSeq = num;
-            }
-          }
-        }
-
-        // Also check sales table for counter invoices
-        const existingSales = fromDateStr
-          ? await sql`
-              SELECT invoice_number, invoice_date FROM sales
-              WHERE company_id = ANY(${familyCompIds})
-                AND (invoice_date >= ${fromDateStr}::date OR sale_date >= ${fromDateStr}::date)
-                AND invoice_number IS NOT NULL AND invoice_number != ''
-              ORDER BY id DESC LIMIT 1000
-            `
-          : await sql`
-              SELECT invoice_number, invoice_date FROM sales
-              WHERE company_id = ANY(${familyCompIds})
-                AND invoice_number IS NOT NULL AND invoice_number != ''
-              ORDER BY id DESC LIMIT 1000
-            `;
-
-        for (const row of existingSales) {
-          if (row.invoice_number) {
-            let invStr = String(row.invoice_number).trim();
-            if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
-              invStr = invStr.slice(0, -suffixToStrip.length).trim();
-            }
-            const match = invStr.match(/(\d+)(?:[^\d]*)$/);
-            if (match) {
-              const num = parseInt(match[1], 10);
-              if (!isNaN(num) && num > maxSeq) maxSeq = num;
-            }
-          }
-        }
       } catch (err) {
-        console.warn("Sequence query warning:", err.message);
+        console.warn("Sequence query warning (invoices):", err.message);
+      }
+
+      const suffixToStrip = compSettings.invoice_suffix ? compSettings.invoice_suffix.trim() : '';
+
+      for (const row of existingInvs) {
+        if (row.invoice_number) {
+          let invStr = String(row.invoice_number).trim();
+          if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
+            invStr = invStr.slice(0, -suffixToStrip.length).trim();
+          }
+          const match = invStr.match(/(\d+)(?:[^\d]*)$/);
+          if (match) {
+            const num = parseInt(match[1], 10);
+            if (!isNaN(num) && num > maxSeq) maxSeq = num;
+          }
+        }
+      }
+
+      // Also check sales table for counter invoices
+      let existingSales = [];
+      try {
+        existingSales = fromDateStr
+          ? await sql`
+              SELECT invoice_number, invoice_date FROM sales
+              WHERE company_id = ANY(${familyCompIds})
+                AND (invoice_date >= ${fromDateStr} OR sale_date >= ${fromDateStr})
+                AND invoice_number IS NOT NULL AND invoice_number != ''
+              ORDER BY id DESC LIMIT 1000
+            `
+          : await sql`
+              SELECT invoice_number, invoice_date FROM sales
+              WHERE company_id = ANY(${familyCompIds})
+                AND invoice_number IS NOT NULL AND invoice_number != ''
+              ORDER BY id DESC LIMIT 1000
+            `;
+      } catch (err) {
+        console.warn("Sequence query warning (sales):", err.message);
+      }
+
+      for (const row of existingSales) {
+        if (row.invoice_number) {
+          let invStr = String(row.invoice_number).trim();
+          if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
+            invStr = invStr.slice(0, -suffixToStrip.length).trim();
+          }
+          const match = invStr.match(/(\d+)(?:[^\d]*)$/);
+          if (match) {
+            const num = parseInt(match[1], 10);
+            if (!isNaN(num) && num > maxSeq) maxSeq = num;
+          }
+        }
       }
 
       let nextSeq = (maxSeq >= startNum) ? (maxSeq + 1) : startNum;
@@ -552,6 +583,15 @@ async function resequenceInvoices(sql, compId = null, fromDateOverride = null) {
 
       const effectiveFromDate = fromDateOverride || (compSettings?.invoice_from_date ? new Date(compSettings.invoice_from_date).toISOString().split('T')[0] : null);
 
+      if (compSettings) {
+        if (!compSettings.invoice_year_format || compSettings.invoice_year_format === 'NONE') {
+          compSettings.invoice_year_format = 'FY_SHORT';
+        }
+        if (!compSettings.invoice_prefix) {
+          compSettings.invoice_prefix = (family.rootName || '').toUpperCase().includes('MANASWINI') ? 'ME' : 'GE';
+        }
+      }
+
       const invoices = effectiveFromDate
         ? await sql`
             SELECT i.id, i.company_id, i.sale_id, i.invoice_date, i.created_at, i.invoice_number,
@@ -560,7 +600,7 @@ async function resequenceInvoices(sql, compId = null, fromDateOverride = null) {
             LEFT JOIN sales s ON i.sale_id = s.id
             WHERE i.company_id = ANY(${family.familyCompIds})
               AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-              AND (i.invoice_date >= ${effectiveFromDate}::date OR i.created_at >= ${effectiveFromDate}::timestamp)
+              AND (i.invoice_date >= ${effectiveFromDate} OR i.created_at >= ${effectiveFromDate})
             ORDER BY COALESCE(i.invoice_date, i.created_at) ASC, i.id ASC
           `
         : await sql`

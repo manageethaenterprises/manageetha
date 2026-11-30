@@ -72,6 +72,22 @@ module.exports = async function handler(req, res) {
       );
     `;
 
+    // Auto-heal invoice numbering format & continuous sequence synchronization across GST family branches (ID 1 & 2)
+    try {
+      await sql`
+        UPDATE companies SET
+          invoice_format_enabled = true,
+          invoice_prefix = 'GE',
+          invoice_year_format = 'FY_SHORT',
+          invoice_separator = '/',
+          invoice_padding_digits = 4,
+          invoice_start_number = COALESCE(invoice_start_number, 790),
+          invoice_from_date = COALESCE(invoice_from_date, CURRENT_DATE)
+        WHERE (id = 1 OR id = 2 OR parent_company_id = 1 OR gstin = '37AHMPN1933G1Z7')
+          AND (invoice_prefix IS NULL OR invoice_prefix = '' OR invoice_year_format = 'NONE' OR invoice_year_format IS NULL OR invoice_prefix = 'INV');
+      `;
+    } catch (_) {}
+
     // Financial Years
     await sql`
       CREATE TABLE IF NOT EXISTS financial_years (

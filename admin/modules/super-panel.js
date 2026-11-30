@@ -1580,14 +1580,267 @@ async function loadUsersSubTab() {
 // ── SubTab 4: Controls & Toggles ──
 async function loadControlsSubTab() {
   const subContent = document.getElementById("superpanelSubContent");
+
+  // Ensure currentCompanies is loaded
+  if (!currentCompanies || currentCompanies.length === 0) {
+    try {
+      const res = await fetch(`${API_BASE}/super?action=companies-list`, { headers: authHeaders() });
+      const d = await res.json();
+      if (d.success) currentCompanies = d.companies || [];
+    } catch (_) {}
+  }
+
+  const defaultCompId = (currentCompanies && currentCompanies.length > 0) ? currentCompanies[0].id : 1;
+
   subContent.innerHTML = `
-    <div style="max-width:700px;">
-      <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin-bottom:12px;">Global System Controls & Feature Locks</h3>
-      
-      <div class="card" style="background:var(--bg-primary);margin-bottom:16px;">
-        <div style="font-weight:600;color:var(--primary-light);margin-bottom:8px;">🔒 Capital Amount Modification Policy</div>
-        <p style="font-size:13px;color:var(--text3);margin-bottom:12px;">
-          When disabled, Accountants and Storeadmins cannot edit or change the company capital entry. Only Superadmin can modify.
+    <div style="max-width:960px;margin:0 auto;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h3 style="font-size:18px;font-weight:700;color:var(--text1);margin:0;">⚙️ System Toggles & Regulatory Policies</h3>
+          <p style="font-size:13px;color:var(--text3);margin:3px 0 0 0;">Manage per-company invoice numbering sequences for ITR/GST filing, capital editing locks, and operational rules.</p>
+        </div>
+      </div>
+
+      <!-- SECTION 1: INVOICE NUMBER & FORMAT ADJUSTMENT -->
+      <div class="card" style="background:var(--bg-primary);margin-bottom:24px;border:1px solid rgba(99,102,241,0.2);box-shadow:0 4px 20px rgba(0,0,0,0.06);border-radius:12px;padding:22px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+          <div>
+            <div style="font-size:16px;font-weight:700;color:var(--primary-light);display:flex;align-items:center;gap:8px;">
+              <span>🧾 Invoice Numbering & Sequence Format Adjustment</span>
+              <span class="badge badge-purple" style="font-size:11px;">ITR & GST Compliant</span>
+            </div>
+            <p style="font-size:12.5px;color:var(--text3);margin:4px 0 0 0;">
+              Configure sequence numbering, custom prefixes, financial year tokens, padding, starting number, and effective date for each company.
+              Next generated invoices automatically follow this format and continuous sequence for clean monthly ITR and GSTR-1 submission.
+            </p>
+          </div>
+        </div>
+
+        <!-- COMPANY SELECTION BAR -->
+        <div style="background:var(--bg-card, rgba(255,255,255,0.03));border:1px solid var(--border-color, rgba(148,163,184,0.15));border-radius:10px;padding:14px 16px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+          <div style="flex:1;min-width:260px;">
+            <label style="font-size:12px;font-weight:600;color:var(--text2);display:block;margin-bottom:4px;">🏢 Select Business Entity / Company:</label>
+            <select id="ctrlInvCompanySelect" class="form-control" style="font-weight:600;font-size:14px;background:var(--bg-primary);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+              ${(currentCompanies || []).map(c => `
+                <option value="${c.id}">${esc(c.name)} (${esc(c.city || 'HQ')}) ${c.gstin ? `— GST: ${esc(c.gstin)}` : ''}</option>
+              `).join("")}
+            </select>
+          </div>
+          <div id="ctrlInvCompanyBadge" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="badge badge-blue" id="ctrlInvGstinBadge">GST: Loading...</span>
+            <span class="badge badge-gray" id="ctrlInvCityBadge">Location: Loading...</span>
+          </div>
+        </div>
+
+        <!-- QUICK PRESET BUTTONS -->
+        <div style="margin-bottom:18px;">
+          <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:8px;">⚡ Quick Format Presets (1-Click Setup):</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="gst" style="border-radius:6px;font-size:12px;padding:5px 12px;">
+              🏢 Standard Indian GST (PREFIX/26-27/0001)
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="hyphen" style="border-radius:6px;font-size:12px;padding:5px 12px;">
+              ⚡ Prefix & Hyphen (PREFIX-26-27-0001)
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="monthly" style="border-radius:6px;font-size:12px;padding:5px 12px;">
+              📊 Monthly ITR Series (PREFIX/26-27/11/0001)
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="date" style="border-radius:6px;font-size:12px;padding:5px 12px;">
+              📅 Date-Stamped (PREFIX301126-001)
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="simple" style="border-radius:6px;font-size:12px;padding:5px 12px;">
+              🔢 Simple Sequential (INV-0001)
+            </button>
+          </div>
+        </div>
+
+        <!-- FORM CONTROLS GRID -->
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px;margin-bottom:20px;">
+          <!-- Field 1: From Date -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              📅 Effective "From Date" <span style="color:#ef4444;">*</span>
+            </label>
+            <input type="date" id="ctrlInvFromDate" class="form-control" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Format & sequence takes effect for invoices on or after this date.</span>
+          </div>
+
+          <!-- Field 2: From Invoice Number (Start Sequence) -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              🔢 Starting "From Invoice Number" <span style="color:#ef4444;">*</span>
+            </label>
+            <input type="number" id="ctrlInvStartNumber" class="form-control" min="1" step="1" value="1" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;font-weight:600;">
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Next invoice counter starts from this integer (e.g. 1, 101, 1001).</span>
+          </div>
+
+          <!-- Field 3: Prefix -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              🏷️ Invoice Prefix
+            </label>
+            <input type="text" id="ctrlInvPrefix" class="form-control" placeholder="e.g. GE, INV, ME, GEETHA" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;font-weight:600;">
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Business code, branch initials, or acronym.</span>
+          </div>
+
+          <!-- Field 4: Delimiter / Separator -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              ➗ Separator / Delimiter
+            </label>
+            <select id="ctrlInvSeparator" class="form-control" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+              <option value="/">Slash ( / ) — Recommended for GST</option>
+              <option value="-">Hyphen ( - )</option>
+              <option value="_">Underscore ( _ )</option>
+              <option value="NONE">None / Direct Concatenation</option>
+            </select>
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Character separating prefix, year, and sequence.</span>
+          </div>
+
+          <!-- Field 5: Year / Financial Year -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              📆 Financial / Calendar Year
+            </label>
+            <select id="ctrlInvYearFormat" class="form-control" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+              <option value="FY_SHORT">Indian Financial Year (e.g. 26-27) — GST Standard</option>
+              <option value="FY_LONG">Indian FY Full (e.g. 2026-2027)</option>
+              <option value="CAL_YEAR_YYYY">Calendar Year Full (e.g. 2026)</option>
+              <option value="CAL_YEAR_YY">Calendar Year 2-Digit (e.g. 26)</option>
+              <option value="NONE">None / Omit Year</option>
+            </select>
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Indian FY auto-calculates April 1 – March 31.</span>
+          </div>
+
+          <!-- Field 6: Month Format -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              🗓️ Month Token (Optional)
+            </label>
+            <select id="ctrlInvMonthFormat" class="form-control" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+              <option value="NONE">None / Omit Month</option>
+              <option value="MM">Numeric Month (01 – 12, e.g. 11)</option>
+              <option value="MON">Short Month Name (e.g. NOV)</option>
+            </select>
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Enables monthly partitioned ITR filing sequences.</span>
+          </div>
+
+          <!-- Field 7: Date Format -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              📅 Date (Day) Token (Optional)
+            </label>
+            <select id="ctrlInvDateFormat" class="form-control" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+              <option value="NONE">None / Omit Date</option>
+              <option value="DDMMYY">DDMMYY (e.g. 301126)</option>
+              <option value="DDMMYYYY">DDMMYYYY (e.g. 30112026)</option>
+            </select>
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Legacy date-stamped invoice format.</span>
+          </div>
+
+          <!-- Field 8: Sequence Digits Padding -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              🔢 Number Padding (Zero Fill)
+            </label>
+            <select id="ctrlInvPaddingDigits" class="form-control" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+              <option value="4">4 Digits (e.g. 0001) — Recommended</option>
+              <option value="3">3 Digits (e.g. 001)</option>
+              <option value="5">5 Digits (e.g. 00001)</option>
+              <option value="6">6 Digits (e.g. 000001)</option>
+              <option value="0">No Padding (e.g. 1, 101, 1001)</option>
+            </select>
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Maintains uniform width in ledgers and printouts.</span>
+          </div>
+
+          <!-- Field 9: Suffix -->
+          <div>
+            <label style="font-size:12px;font-weight:600;color:var(--text1);display:block;margin-bottom:4px;">
+              🔖 Optional Suffix
+            </label>
+            <input type="text" id="ctrlInvSuffix" class="form-control" placeholder="e.g. /RJY, -A, or blank" style="background:var(--bg-card);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+            <span style="font-size:11px;color:var(--text3);display:block;margin-top:3px;">Appended at the end of the invoice number.</span>
+          </div>
+        </div>
+
+        <!-- ADVANCED CUSTOM PATTERN OVERRIDE -->
+        <div style="background:var(--bg-card, rgba(255,255,255,0.02));border:1px dashed var(--border-color, rgba(148,163,184,0.2));border-radius:10px;padding:14px;margin-bottom:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+            <label style="font-size:12px;font-weight:600;color:var(--text1);margin:0;">
+              🛠️ Advanced Custom Template Pattern (Overrides standard dropdowns if populated):
+            </label>
+            <button type="button" id="ctrlClearTemplateBtn" class="btn btn-sm btn-ghost" style="font-size:11px;color:var(--text3);padding:2px 8px;">Clear Template (Use Dropdowns)</button>
+          </div>
+          <input type="text" id="ctrlInvCustomTemplate" class="form-control" placeholder="e.g. {PREFIX}/{FY}/{PAD} or {PREFIX}{DATE}-{PAD}" style="font-family:'Fira Code',Courier,monospace;font-weight:600;font-size:13px;background:var(--bg-primary);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
+          
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px;">
+            <span style="font-size:11px;color:var(--text3);">Click token to insert:</span>
+            <span class="badge badge-purple token-chip" data-token="{PREFIX}" style="cursor:pointer;" title="Insert {PREFIX}">{PREFIX}</span>
+            <span class="badge badge-blue token-chip" data-token="{FY}" style="cursor:pointer;" title="Insert {FY} e.g. 26-27">{FY}</span>
+            <span class="badge badge-blue token-chip" data-token="{FY_LONG}" style="cursor:pointer;" title="Insert {FY_LONG} e.g. 2026-2027">{FY_LONG}</span>
+            <span class="badge badge-gray token-chip" data-token="{YEAR}" style="cursor:pointer;" title="Insert {YEAR} e.g. 2026">{YEAR}</span>
+            <span class="badge badge-gray token-chip" data-token="{YY}" style="cursor:pointer;" title="Insert {YY} e.g. 26">{YY}</span>
+            <span class="badge badge-orange token-chip" data-token="{MONTH}" style="cursor:pointer;" title="Insert {MONTH} e.g. 11">{MONTH}</span>
+            <span class="badge badge-orange token-chip" data-token="{MON}" style="cursor:pointer;" title="Insert {MON} e.g. NOV">{MON}</span>
+            <span class="badge badge-teal token-chip" data-token="{DATE}" style="cursor:pointer;" title="Insert {DATE} e.g. 301126">{DATE}</span>
+            <span class="badge badge-green token-chip" data-token="{PAD}" style="cursor:pointer;" title="Insert {PAD} e.g. 0001">{PAD}</span>
+            <span class="badge badge-green token-chip" data-token="{SEQ}" style="cursor:pointer;" title="Insert {SEQ} e.g. 1">{SEQ}</span>
+            <span class="badge badge-gray token-chip" data-token="{SUFFIX}" style="cursor:pointer;" title="Insert {SUFFIX}">{SUFFIX}</span>
+          </div>
+        </div>
+
+        <!-- LIVE DYNAMIC PREVIEW BANNER -->
+        <div style="background:linear-gradient(135deg,rgba(99,102,241,0.08),rgba(168,85,247,0.06));border:1.5px solid rgba(99,102,241,0.3);border-radius:12px;padding:18px 20px;margin-bottom:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div>
+              <div style="font-size:12px;font-weight:700;color:var(--primary-light);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">
+                👁️ Live Next Generated Invoice Preview:
+              </div>
+              <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+                <div id="ctrlInvPreviewText" style="font-family:'Fira Code',Courier,monospace;font-size:24px;font-weight:800;color:#6366f1;background:var(--bg-primary);padding:8px 18px;border-radius:8px;border:1px solid rgba(99,102,241,0.4);display:inline-block;letter-spacing:1px;box-shadow:0 2px 8px rgba(99,102,241,0.15);">
+                  Loading preview...
+                </div>
+                <div id="ctrlInvGstBadge" class="badge badge-green" style="font-size:12px;padding:6px 12px;font-weight:600;">
+                  ✅ Indian GST Rule 46 Compliant
+                </div>
+              </div>
+            </div>
+
+            <div style="text-align:right;">
+              <div id="ctrlInvLengthBadge" style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px;">
+                Length: <strong id="ctrlInvLenNum">--</strong> / 16 chars
+              </div>
+              <div style="font-size:11px;color:var(--text3);">
+                Indian GST Law: Max 16 alphanumeric &amp; special chars (-, /)
+              </div>
+            </div>
+          </div>
+
+          <div id="ctrlInvSeqStatus" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(99,102,241,0.15);font-size:12px;color:var(--text2);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <span>ℹ️ Sequence will start from <strong>#1</strong> on <strong>2026-04-01</strong>.</span>
+            <span>Active Invoices: <strong>0</strong></span>
+          </div>
+        </div>
+
+        <!-- ACTION BUTTONS -->
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="ctrlSaveInvFormatBtn" class="btn btn-primary" style="font-weight:700;padding:10px 22px;border-radius:8px;display:flex;align-items:center;gap:8px;">
+            <span>💾 Save Invoice Number Format</span>
+          </button>
+          <button type="button" id="ctrlResequenceBtn" class="btn btn-secondary" style="font-weight:600;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;">
+            <span>🔁 Resequence Existing Invoices from Date</span>
+          </button>
+          <button type="button" id="ctrlRefreshInvBtn" class="btn btn-outline-secondary" style="font-size:13px;padding:9px 15px;border-radius:8px;">
+            🔄 Refresh Preview
+          </button>
+        </div>
+      </div>
+
+      <!-- SECTION 2: CAPITAL AMOUNT MODIFICATION POLICY -->
+      <div class="card" style="background:var(--bg-primary);margin-bottom:24px;border-radius:12px;padding:22px;">
+        <div style="font-weight:700;color:var(--primary-light);font-size:15px;margin-bottom:6px;">🔒 Capital Amount Modification Policy</div>
+        <p style="font-size:13px;color:var(--text3);margin-bottom:14px;">
+          When disabled, Accountants and Storeadmins cannot edit or overwrite the company capital entry. Only Superadmin can modify.
         </p>
         <div id="companyCapitalToggles">
           <div class="spinner"></div> Loading company toggles...
@@ -1596,34 +1849,412 @@ async function loadControlsSubTab() {
     </div>
   `;
 
-  const container = document.getElementById("companyCapitalToggles");
-  container.innerHTML = currentCompanies.map(c => `
-    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid rgba(148,163,184,0.1);">
-      <div>
-        <div style="font-weight:500;color:var(--text1);">${esc(c.name)}</div>
-        <div style="font-size:11px;color:var(--text3);">${esc(c.city || 'Location')} | GST: ${esc(c.gstin || 'N/A')}</div>
+  // Render Capital Toggles
+  const capContainer = document.getElementById("companyCapitalToggles");
+  if (capContainer) {
+    capContainer.innerHTML = (currentCompanies || []).map(c => `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid rgba(148,163,184,0.1);">
+        <div>
+          <div style="font-weight:600;color:var(--text1);font-size:14px;">${esc(c.name)}</div>
+          <div style="font-size:12px;color:var(--text3);">${esc(c.city || 'Location')} | GST: ${esc(c.gstin || 'N/A')}</div>
+        </div>
+        <label class="toggle-switch">
+          <input type="checkbox" class="ctrlCapitalToggle" data-id="${c.id}" ${c.capital_editable ? 'checked' : ''}>
+          <span class="toggle-slider"></span>
+        </label>
       </div>
-      <label class="toggle-switch">
-        <input type="checkbox" class="ctrlCapitalToggle" data-id="${c.id}" ${c.capital_editable ? 'checked' : ''}>
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
-  `).join("");
+    `).join("");
 
-  container.querySelectorAll(".ctrlCapitalToggle").forEach(chk => {
-    chk.addEventListener("change", async () => {
-      const cId = chk.dataset.id;
-      const editable = chk.checked;
-      const res = await fetch(`${API_BASE}/super?action=capital-toggle`, {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ company_id: cId, capital_editable: editable })
+    capContainer.querySelectorAll(".ctrlCapitalToggle").forEach(chk => {
+      chk.addEventListener("change", async () => {
+        const cId = chk.dataset.id;
+        const editable = chk.checked;
+        const res = await fetch(`${API_BASE}/super?action=capital-toggle`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ company_id: cId, capital_editable: editable })
+        });
+        const d = await res.json();
+        if (d.success) showToast(d.message, "success");
+        else { showToast(d.error, "error"); chk.checked = !editable; }
+      });
+    });
+  }
+
+  // ═══════════════════════════════════════════════════════
+  // CLIENT-SIDE INVOICE FORMAT LOGIC & LIVE PREVIEW ENGINE
+  // ═══════════════════════════════════════════════════════
+
+  function computeIndianFinancialYearClient(dateStr) {
+    let d = new Date();
+    if (dateStr) {
+      if (typeof dateStr === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+        const parts = dateStr.split('-');
+        d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+      } else {
+        const p = new Date(dateStr);
+        if (!isNaN(p.getTime())) d = p;
+      }
+    }
+    const month = d.getMonth(); // 0=Jan, 3=Apr, 11=Dec
+    const fullYear = d.getFullYear();
+    const startYear = month >= 3 ? fullYear : fullYear - 1;
+    const yy = String(startYear).slice(-2);
+    const nextYY = String(startYear + 1).slice(-2);
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const monNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+    return {
+      fy_short: `${yy}-${nextYY}`,
+      fy_long: `${startYear}-${startYear + 1}`,
+      year_yyyy: String(fullYear),
+      year_yy: String(fullYear).slice(-2),
+      mm,
+      mon: monNames[d.getMonth()],
+      dd,
+      ddmmyy: `${dd}${mm}${String(fullYear).slice(-2)}`,
+      ddmmyyyy: `${dd}${mm}${fullYear}`
+    };
+  }
+
+  function updateLiveInvoicePreview() {
+    const fromDateVal = document.getElementById("ctrlInvFromDate")?.value || new Date().toISOString().split('T')[0];
+    const startNumVal = parseInt(document.getElementById("ctrlInvStartNumber")?.value, 10) || 1;
+    const prefixVal = (document.getElementById("ctrlInvPrefix")?.value || '').trim();
+    const sepVal = document.getElementById("ctrlInvSeparator")?.value || '/';
+    const yearFmt = document.getElementById("ctrlInvYearFormat")?.value || 'FY_SHORT';
+    const monthFmt = document.getElementById("ctrlInvMonthFormat")?.value || 'NONE';
+    const dateFmt = document.getElementById("ctrlInvDateFormat")?.value || 'NONE';
+    const padDigits = parseInt(document.getElementById("ctrlInvPaddingDigits")?.value, 10) || 4;
+    const suffixVal = (document.getElementById("ctrlInvSuffix")?.value || '').trim();
+    const customTpl = (document.getElementById("ctrlInvCustomTemplate")?.value || '').trim();
+
+    const fyInfo = computeIndianFinancialYearClient(fromDateVal);
+    const padStr = padDigits > 0 ? String(startNumVal).padStart(padDigits, '0') : String(startNumVal);
+
+    let res = "";
+
+    if (customTpl) {
+      res = customTpl
+        .replace(/{PREFIX}/gi, prefixVal)
+        .replace(/{FY}/gi, fyInfo.fy_short)
+        .replace(/{FY_LONG}/gi, fyInfo.fy_long)
+        .replace(/{YEAR}/gi, fyInfo.year_yyyy)
+        .replace(/{YY}/gi, fyInfo.year_yy)
+        .replace(/{MONTH}/gi, fyInfo.mm)
+        .replace(/{MON}/gi, fyInfo.mon)
+        .replace(/{DATE}/gi, fyInfo.ddmmyy)
+        .replace(/{DDMMYYYY}/gi, fyInfo.ddmmyyyy)
+        .replace(/{PAD}/gi, padStr)
+        .replace(/{SEQ}/gi, String(startNumVal))
+        .replace(/{SUFFIX}/gi, suffixVal);
+    } else {
+      const parts = [];
+      const sep = sepVal === 'NONE' ? '' : sepVal;
+
+      if (prefixVal) parts.push(prefixVal);
+
+      if (yearFmt === 'FY_SHORT') parts.push(fyInfo.fy_short);
+      else if (yearFmt === 'FY_LONG') parts.push(fyInfo.fy_long);
+      else if (yearFmt === 'CAL_YEAR_YYYY') parts.push(fyInfo.year_yyyy);
+      else if (yearFmt === 'CAL_YEAR_YY') parts.push(fyInfo.year_yy);
+
+      if (monthFmt === 'MM') parts.push(fyInfo.mm);
+      else if (monthFmt === 'MON') parts.push(fyInfo.mon);
+
+      if (dateFmt === 'DDMMYY') parts.push(fyInfo.ddmmyy);
+      else if (dateFmt === 'DDMMYYYY') parts.push(fyInfo.ddmmyyyy);
+
+      parts.push(padStr);
+
+      res = parts.join(sep);
+      if (sep) {
+        const escSep = sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        res = res.replace(new RegExp(`${escSep}{2,}`, 'g'), sep);
+      }
+      if (suffixVal) {
+        if (suffixVal.startsWith(sep) || !sep) res += suffixVal;
+        else res += sep + suffixVal;
+      }
+    }
+
+    const prevBox = document.getElementById("ctrlInvPreviewText");
+    const lenNum = document.getElementById("ctrlInvLenNum");
+    const gstBadge = document.getElementById("ctrlInvGstBadge");
+
+    if (prevBox) prevBox.textContent = res || "INV-0001";
+    if (lenNum) lenNum.textContent = String(res.length);
+
+    if (gstBadge) {
+      if (res.length <= 16) {
+        gstBadge.className = "badge badge-green";
+        gstBadge.innerHTML = `✅ Indian GST Compliant (${res.length}/16 chars)`;
+      } else {
+        gstBadge.className = "badge badge-danger";
+        gstBadge.innerHTML = `⚠️ Exceeds 16 Chars (${res.length}/16) — Shorten for GSTR-1`;
+      }
+    }
+  }
+
+  // Load and apply company invoice settings
+  async function loadCompanyInvoiceFormat(cId) {
+    if (!cId) return;
+    try {
+      const matched = (currentCompanies || []).find(c => c.id == cId);
+      const gstinBadge = document.getElementById("ctrlInvGstinBadge");
+      const cityBadge = document.getElementById("ctrlInvCityBadge");
+      if (gstinBadge) gstinBadge.textContent = matched?.gstin ? `GST: ${matched.gstin}` : 'GST: N/A';
+      if (cityBadge) cityBadge.textContent = `Location: ${matched?.city || 'Main Branch'}`;
+
+      const res = await fetch(`${API_BASE}/super?action=get-company-invoice-format&company_id=${cId}`, {
+        headers: authHeaders()
       });
       const d = await res.json();
-      if (d.success) showToast(d.message, "success");
-      else { showToast(d.error, "error"); chk.checked = !editable; }
+      if (!d.success) {
+        showToast(d.error || "Failed to load invoice format", "error");
+        return;
+      }
+
+      const s = d.settings || {};
+      const fDate = document.getElementById("ctrlInvFromDate");
+      const sNum = document.getElementById("ctrlInvStartNumber");
+      const pFix = document.getElementById("ctrlInvPrefix");
+      const sep = document.getElementById("ctrlInvSeparator");
+      const yFmt = document.getElementById("ctrlInvYearFormat");
+      const mFmt = document.getElementById("ctrlInvMonthFormat");
+      const dFmt = document.getElementById("ctrlInvDateFormat");
+      const pad = document.getElementById("ctrlInvPaddingDigits");
+      const sFix = document.getElementById("ctrlInvSuffix");
+      const tpl = document.getElementById("ctrlInvCustomTemplate");
+      const seqStatus = document.getElementById("ctrlInvSeqStatus");
+
+      if (fDate) fDate.value = s.invoice_from_date || '2026-04-01';
+      if (sNum) sNum.value = s.invoice_start_number || 1;
+      if (pFix) pFix.value = s.invoice_prefix || (matched?.name?.toUpperCase().includes('GEETHA') ? 'GE' : (matched?.name?.toUpperCase().includes('MANASWINI') ? 'ME' : 'INV'));
+      if (sep) sep.value = s.invoice_separator !== undefined && s.invoice_separator !== null ? s.invoice_separator : '/';
+      if (yFmt) yFmt.value = s.invoice_year_format || 'FY_SHORT';
+      if (mFmt) mFmt.value = s.invoice_month_format || 'NONE';
+      if (dFmt) dFmt.value = s.invoice_date_format || 'NONE';
+      if (pad) pad.value = s.invoice_padding_digits !== null && s.invoice_padding_digits !== undefined ? String(s.invoice_padding_digits) : '4';
+      if (sFix) sFix.value = s.invoice_suffix || '';
+      if (tpl) tpl.value = s.invoice_custom_template || '';
+
+      if (seqStatus) {
+        seqStatus.innerHTML = `
+          <span>ℹ️ Next continuous sequence will be <strong>#${d.next_seq || s.invoice_start_number || 1}</strong> on/after <strong>${s.invoice_from_date || 'configured date'}</strong>.</span>
+          <span>Active Invoices Since Effective Date: <strong>${d.active_invoices_count || 0}</strong></span>
+        `;
+      }
+
+      updateLiveInvoicePreview();
+    } catch (err) {
+      console.error("loadCompanyInvoiceFormat error:", err);
+    }
+  }
+
+  // Hook up change events for live preview updates
+  [
+    "ctrlInvFromDate", "ctrlInvStartNumber", "ctrlInvPrefix",
+    "ctrlInvSeparator", "ctrlInvYearFormat", "ctrlInvMonthFormat",
+    "ctrlInvDateFormat", "ctrlInvPaddingDigits", "ctrlInvSuffix",
+    "ctrlInvCustomTemplate"
+  ].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("input", updateLiveInvoicePreview);
+      el.addEventListener("change", updateLiveInvoicePreview);
+    }
+  });
+
+  // Company select handler
+  const compSelect = document.getElementById("ctrlInvCompanySelect");
+  if (compSelect) {
+    compSelect.addEventListener("change", () => {
+      loadCompanyInvoiceFormat(compSelect.value);
+    });
+    // Initial load for default company
+    loadCompanyInvoiceFormat(compSelect.value || defaultCompId);
+  }
+
+  // Token chips click to insert into template
+  document.querySelectorAll(".token-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const token = chip.dataset.token;
+      const tplInput = document.getElementById("ctrlInvCustomTemplate");
+      if (tplInput && token) {
+        const cur = tplInput.value;
+        const start = tplInput.selectionStart || cur.length;
+        const end = tplInput.selectionEnd || cur.length;
+        tplInput.value = cur.slice(0, start) + token + cur.slice(end);
+        tplInput.focus();
+        tplInput.setSelectionRange(start + token.length, start + token.length);
+        updateLiveInvoicePreview();
+      }
     });
   });
+
+  // Clear template button
+  const clearTplBtn = document.getElementById("ctrlClearTemplateBtn");
+  if (clearTplBtn) {
+    clearTplBtn.addEventListener("click", () => {
+      const tplInput = document.getElementById("ctrlInvCustomTemplate");
+      if (tplInput) {
+        tplInput.value = "";
+        updateLiveInvoicePreview();
+      }
+    });
+  }
+
+  // Quick Presets buttons
+  document.querySelectorAll(".ctrlPresetBtn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.preset;
+      const pFix = document.getElementById("ctrlInvPrefix");
+      const sep = document.getElementById("ctrlInvSeparator");
+      const yFmt = document.getElementById("ctrlInvYearFormat");
+      const mFmt = document.getElementById("ctrlInvMonthFormat");
+      const dFmt = document.getElementById("ctrlInvDateFormat");
+      const pad = document.getElementById("ctrlInvPaddingDigits");
+      const sFix = document.getElementById("ctrlInvSuffix");
+      const tpl = document.getElementById("ctrlInvCustomTemplate");
+
+      if (tpl) tpl.value = "";
+      if (sFix) sFix.value = "";
+
+      if (preset === "gst") {
+        if (sep) sep.value = "/";
+        if (yFmt) yFmt.value = "FY_SHORT";
+        if (mFmt) mFmt.value = "NONE";
+        if (dFmt) dFmt.value = "NONE";
+        if (pad) pad.value = "4";
+      } else if (preset === "hyphen") {
+        if (sep) sep.value = "-";
+        if (yFmt) yFmt.value = "FY_SHORT";
+        if (mFmt) mFmt.value = "NONE";
+        if (dFmt) dFmt.value = "NONE";
+        if (pad) pad.value = "4";
+      } else if (preset === "monthly") {
+        if (sep) sep.value = "/";
+        if (yFmt) yFmt.value = "FY_SHORT";
+        if (mFmt) mFmt.value = "MM";
+        if (dFmt) dFmt.value = "NONE";
+        if (pad) pad.value = "4";
+      } else if (preset === "date") {
+        if (sep) sep.value = "-";
+        if (yFmt) yFmt.value = "NONE";
+        if (mFmt) mFmt.value = "NONE";
+        if (dFmt) dFmt.value = "DDMMYY";
+        if (pad) pad.value = "3";
+      } else if (preset === "simple") {
+        if (pFix && !pFix.value) pFix.value = "INV";
+        if (sep) sep.value = "-";
+        if (yFmt) yFmt.value = "NONE";
+        if (mFmt) mFmt.value = "NONE";
+        if (dFmt) dFmt.value = "NONE";
+        if (pad) pad.value = "4";
+      }
+
+      updateLiveInvoicePreview();
+      showToast(`Applied preset: ${btn.textContent.trim().split(" ")[0]}`, "info");
+    });
+  });
+
+  // Save Format configuration button
+  const saveBtn = document.getElementById("ctrlSaveInvFormatBtn");
+  if (saveBtn) {
+    saveBtn.addEventListener("click", async () => {
+      const cId = document.getElementById("ctrlInvCompanySelect")?.value;
+      if (!cId) {
+        showToast("Please select a company first", "error");
+        return;
+      }
+
+      const payload = {
+        company_id: parseInt(cId, 10),
+        invoice_format_enabled: true,
+        invoice_from_date: document.getElementById("ctrlInvFromDate")?.value || '2026-04-01',
+        invoice_start_number: parseInt(document.getElementById("ctrlInvStartNumber")?.value, 10) || 1,
+        invoice_prefix: (document.getElementById("ctrlInvPrefix")?.value || '').trim(),
+        invoice_separator: document.getElementById("ctrlInvSeparator")?.value || '/',
+        invoice_year_format: document.getElementById("ctrlInvYearFormat")?.value || 'FY_SHORT',
+        invoice_month_format: document.getElementById("ctrlInvMonthFormat")?.value || 'NONE',
+        invoice_date_format: document.getElementById("ctrlInvDateFormat")?.value || 'NONE',
+        invoice_padding_digits: parseInt(document.getElementById("ctrlInvPaddingDigits")?.value, 10) || 4,
+        invoice_suffix: (document.getElementById("ctrlInvSuffix")?.value || '').trim() || null,
+        invoice_custom_template: (document.getElementById("ctrlInvCustomTemplate")?.value || '').trim() || null
+      };
+
+      setButtonLoading(saveBtn, true);
+      try {
+        const res = await fetch(`${API_BASE}/super?action=save-company-invoice-format`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(payload)
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(d.message || "Invoice format saved successfully!", "success");
+          loadCompanyInvoiceFormat(cId);
+        } else {
+          showToast(d.error || "Failed to save invoice format", "error");
+        }
+      } catch (err) {
+        showToast("Save Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(saveBtn, false);
+      }
+    });
+  }
+
+  // Resequence existing invoices button
+  const reseqBtn = document.getElementById("ctrlResequenceBtn");
+  if (reseqBtn) {
+    reseqBtn.addEventListener("click", async () => {
+      const cId = document.getElementById("ctrlInvCompanySelect")?.value;
+      const matched = (currentCompanies || []).find(c => c.id == cId);
+      const fromDate = document.getElementById("ctrlInvFromDate")?.value || '2026-04-01';
+      const startNum = document.getElementById("ctrlInvStartNumber")?.value || '1';
+      const prevText = document.getElementById("ctrlInvPreviewText")?.textContent || '';
+
+      const confirmMsg = `⚠️ Resequence Existing Invoices for ${matched?.name || 'Selected Company'}?\n\n` +
+        `This will resequence all invoices on or after ${fromDate} sequentially starting from #${startNum} in format '${prevText}'.\n\n` +
+        `This ensures continuous, gap-free sequence numbering for monthly ITR / GSTR-1 submission.\n\n` +
+        `Do you want to proceed?`;
+
+      if (!confirm(confirmMsg)) return;
+
+      setButtonLoading(reseqBtn, true);
+      try {
+        const res = await fetch(`${API_BASE}/super?action=resequence-company-invoices`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ company_id: parseInt(cId, 10), from_date: fromDate })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(d.message || `Resequenced ${d.updated_count || 0} invoices successfully!`, "success");
+          loadCompanyInvoiceFormat(cId);
+        } else {
+          showToast(d.error || "Resequence failed", "error");
+        }
+      } catch (err) {
+        showToast("Resequence Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(reseqBtn, false);
+      }
+    });
+  }
+
+  // Refresh Preview button
+  const refreshBtn = document.getElementById("ctrlRefreshInvBtn");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", () => {
+      const cId = document.getElementById("ctrlInvCompanySelect")?.value;
+      loadCompanyInvoiceFormat(cId);
+      showToast("Invoice preview refreshed", "info");
+    });
+  }
 }
 
 // ═══════════════════════════════════════════════════

@@ -1,6 +1,12 @@
 const { getSQL } = require('../shared/db');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const {
+  formatInvoiceNumber,
+  getNextFamilyInvoiceNumber,
+  resequenceInvoices,
+  getIndianFinancialYear
+} = require('../shared/companyFamily');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 
@@ -404,6 +410,229 @@ module.exports = async function handler(req, res) {
       `;
 
       return res.status(200).json({ success: true, message: `Payment terms updated for ${payment_mode.toUpperCase()}` });
+    }
+
+    // ═══════════════ INVOICE NUMBER & FORMAT CONFIGURATION ═══════════════
+    else if (action === 'get-company-invoice-format') {
+      const companyId = req.query.company_id || req.body?.company_id || user.company_id || 1;
+      const cId = !isNaN(parseInt(companyId)) ? parseInt(companyId) : 1;
+
+      // Auto-migrate schema if needed
+      try {
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_year_format VARCHAR(30) DEFAULT 'FY_SHORT';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_month_format VARCHAR(20) DEFAULT 'NONE';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_date_format VARCHAR(20) DEFAULT 'NONE';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_separator VARCHAR(10) DEFAULT '/';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_padding_digits INT DEFAULT 4;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_start_number INT DEFAULT 1;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
+        await sql`
+          CREATE TABLE IF NOT EXISTS company_invoice_formats (
+            id SERIAL PRIMARY KEY,
+            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+            prefix VARCHAR(50),
+            year_format VARCHAR(30) DEFAULT 'FY_SHORT',
+            month_format VARCHAR(20) DEFAULT 'NONE',
+            date_format VARCHAR(20) DEFAULT 'NONE',
+            separator VARCHAR(10) DEFAULT '/',
+            padding_digits INT DEFAULT 4,
+            start_number INT DEFAULT 1,
+            from_date DATE DEFAULT CURRENT_DATE,
+            suffix VARCHAR(50),
+            custom_template VARCHAR(150),
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+          );
+        `;
+      } catch (migErr) {
+        console.warn("Invoice schema migration notice:", migErr.message);
+      }
+
+      const compRows = await sql`SELECT * FROM companies WHERE id = ${cId}`;
+      if (compRows.length === 0) return res.status(404).json({ error: 'Company entity not found' });
+      const c = compRows[0];
+
+      // Default prefix determination
+      let defPrefix = 'INV';
+      const upName = (c.name || '').toUpperCase();
+      if (upName.includes('GEETHA')) defPrefix = 'GE';
+      else if (upName.includes('MANASWINI')) defPrefix = 'ME';
+
+      const settings = {
+        company_id: c.id,
+        company_name: c.name,
+        company_gstin: c.gstin || '',
+        invoice_format_enabled: c.invoice_format_enabled !== false,
+        invoice_prefix: c.invoice_prefix !== null && c.invoice_prefix !== undefined ? c.invoice_prefix : defPrefix,
+        invoice_separator: c.invoice_separator !== undefined && c.invoice_separator !== null ? c.invoice_separator : '/',
+        invoice_year_format: c.invoice_year_format || 'FY_SHORT',
+        invoice_month_format: c.invoice_month_format || 'NONE',
+        invoice_date_format: c.invoice_date_format || 'NONE',
+        invoice_padding_digits: c.invoice_padding_digits !== null && c.invoice_padding_digits !== undefined ? parseInt(c.invoice_padding_digits, 10) : 4,
+        invoice_start_number: c.invoice_start_number !== null && c.invoice_start_number !== undefined ? parseInt(c.invoice_start_number, 10) : 1,
+        invoice_from_date: c.invoice_from_date ? new Date(c.invoice_from_date).toISOString().split('T')[0] : '2026-04-01',
+        invoice_suffix: c.invoice_suffix || '',
+        invoice_custom_template: c.invoice_custom_template || ''
+      };
+
+      // Get next sequence and formatted preview
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+      const charCount = invNo ? invNo.length : 0;
+      const isGstCompliant = charCount <= 16;
+
+      // Active invoices count on/after from_date
+      let activeCount = 0;
+      try {
+        const countRows = await sql`
+          SELECT COUNT(*)::int as count FROM invoices 
+          WHERE company_id = ${cId} 
+            AND (invoice_date >= ${settings.invoice_from_date}::date OR created_at >= ${settings.invoice_from_date}::timestamp)
+        `;
+        activeCount = countRows[0]?.count || 0;
+      } catch (_) {}
+
+      return res.status(200).json({
+        success: true,
+        settings,
+        next_seq: nextSeq,
+        preview_invoice_no: invNo,
+        char_count: charCount,
+        is_gst_compliant: isGstCompliant,
+        active_invoices_count: activeCount
+      });
+    }
+
+    else if (action === 'save-company-invoice-format') {
+      if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
+      const {
+        company_id,
+        invoice_format_enabled,
+        invoice_prefix,
+        invoice_separator,
+        invoice_year_format,
+        invoice_month_format,
+        invoice_date_format,
+        invoice_padding_digits,
+        invoice_start_number,
+        invoice_from_date,
+        invoice_suffix,
+        invoice_custom_template
+      } = req.body;
+
+      if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
+      const cId = parseInt(company_id);
+
+      const prefixVal = invoice_prefix !== undefined ? String(invoice_prefix).trim() : 'GE';
+      const sepVal = invoice_separator !== undefined ? String(invoice_separator) : '/';
+      const yearFmtVal = invoice_year_format || 'FY_SHORT';
+      const monthFmtVal = invoice_month_format || 'NONE';
+      const dateFmtVal = invoice_date_format || 'NONE';
+      const padDigitsVal = invoice_padding_digits !== undefined ? parseInt(invoice_padding_digits, 10) : 4;
+      const startNumVal = invoice_start_number !== undefined ? Math.max(1, parseInt(invoice_start_number, 10)) : 1;
+      const fromDateVal = invoice_from_date ? new Date(invoice_from_date).toISOString().split('T')[0] : '2026-04-01';
+      const suffixVal = invoice_suffix ? String(invoice_suffix).trim() : null;
+      const customTplVal = invoice_custom_template ? String(invoice_custom_template).trim() : null;
+      const enabledVal = invoice_format_enabled !== false;
+
+      // Ensure columns exist
+      try {
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_year_format VARCHAR(30) DEFAULT 'FY_SHORT';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_month_format VARCHAR(20) DEFAULT 'NONE';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_date_format VARCHAR(20) DEFAULT 'NONE';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_separator VARCHAR(10) DEFAULT '/';`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_padding_digits INT DEFAULT 4;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_start_number INT DEFAULT 1;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
+        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
+      } catch (_) {}
+
+      await sql`
+        UPDATE companies SET
+          invoice_format_enabled = ${enabledVal},
+          invoice_prefix = ${prefixVal},
+          invoice_separator = ${sepVal},
+          invoice_year_format = ${yearFmtVal},
+          invoice_month_format = ${monthFmtVal},
+          invoice_date_format = ${dateFmtVal},
+          invoice_padding_digits = ${padDigitsVal},
+          invoice_start_number = ${startNumVal},
+          invoice_from_date = ${fromDateVal}::date,
+          invoice_suffix = ${suffixVal},
+          invoice_custom_template = ${customTplVal}
+        WHERE id = ${cId}
+      `;
+
+      // Log into audit trail
+      try {
+        await sql`
+          CREATE TABLE IF NOT EXISTS company_invoice_formats (
+            id SERIAL PRIMARY KEY,
+            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+            prefix VARCHAR(50),
+            year_format VARCHAR(30) DEFAULT 'FY_SHORT',
+            month_format VARCHAR(20) DEFAULT 'NONE',
+            date_format VARCHAR(20) DEFAULT 'NONE',
+            separator VARCHAR(10) DEFAULT '/',
+            padding_digits INT DEFAULT 4,
+            start_number INT DEFAULT 1,
+            from_date DATE DEFAULT CURRENT_DATE,
+            suffix VARCHAR(50),
+            custom_template VARCHAR(150),
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+          );
+        `;
+        await sql`
+          INSERT INTO company_invoice_formats (
+            company_id, prefix, year_format, month_format, date_format,
+            separator, padding_digits, start_number, from_date, suffix, custom_template
+          ) VALUES (
+            ${cId}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
+            ${sepVal}, ${padDigitsVal}, ${startNumVal}, ${fromDateVal}::date, ${suffixVal}, ${customTplVal}
+          )
+        `;
+      } catch (logErr) {
+        console.warn("Audit format log warning:", logErr.message);
+      }
+
+      // Compute fresh next preview
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+      const charCount = invNo ? invNo.length : 0;
+      const isGstCompliant = charCount <= 16;
+
+      return res.status(200).json({
+        success: true,
+        message: `Invoice format and sequence for effective date ${fromDateVal} onwards saved successfully!`,
+        next_seq: nextSeq,
+        preview_invoice_no: invNo,
+        char_count: charCount,
+        is_gst_compliant: isGstCompliant
+      });
+    }
+
+    else if (action === 'resequence-company-invoices') {
+      if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
+      const { company_id, from_date } = req.body;
+      if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
+      const cId = parseInt(company_id);
+
+      const result = await resequenceInvoices(sql, cId, from_date || null);
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+
+      return res.status(200).json({
+        success: true,
+        message: result?.message || `Invoices resequenced successfully!`,
+        updated_count: result?.updated_count || 0,
+        first_invoice_no: result?.first_invoice_no || null,
+        last_invoice_no: result?.last_invoice_no || null,
+        next_preview: invNo,
+        next_seq: nextSeq
+      });
     }
 
     // ═══════════════ 3. ROLES & MENU MAPPING ═══════════════

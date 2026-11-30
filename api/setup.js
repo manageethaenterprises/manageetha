@@ -41,6 +41,36 @@ module.exports = async function handler(req, res) {
       )
     `;
     await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS website VARCHAR(255) DEFAULT 'https://manageetha.in'`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_year_format VARCHAR(30) DEFAULT 'FY_SHORT';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_month_format VARCHAR(20) DEFAULT 'NONE';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_date_format VARCHAR(20) DEFAULT 'NONE';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_separator VARCHAR(10) DEFAULT '/';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_padding_digits INT DEFAULT 4;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_start_number INT DEFAULT 1;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_reset_yearly BOOLEAN DEFAULT true;`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS company_invoice_formats (
+        id SERIAL PRIMARY KEY,
+        company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+        prefix VARCHAR(50),
+        year_format VARCHAR(30) DEFAULT 'FY_SHORT',
+        month_format VARCHAR(20) DEFAULT 'NONE',
+        date_format VARCHAR(20) DEFAULT 'NONE',
+        separator VARCHAR(10) DEFAULT '/',
+        padding_digits INT DEFAULT 4,
+        start_number INT DEFAULT 1,
+        from_date DATE DEFAULT CURRENT_DATE,
+        suffix VARCHAR(50),
+        custom_template VARCHAR(150),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+      );
+    `;
 
     // Financial Years
     await sql`

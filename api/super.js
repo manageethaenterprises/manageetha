@@ -457,40 +457,55 @@ module.exports = async function handler(req, res) {
         if (compRows.length === 0) return res.status(404).json({ error: 'Company entity not found' });
         const c = compRows[0];
 
+        // Auto-align Geetha Enterprises (1 & 2) to pure number ' ' if previously set to GE prefix
+        if (c.invoice_prefix === 'GE' || c.invoice_year_format === 'FY_SHORT') {
+          try {
+            await sql`
+              UPDATE companies SET
+                invoice_format_enabled = true,
+                invoice_prefix = '',
+                invoice_year_format = 'NONE',
+                invoice_separator = 'NONE',
+                invoice_padding_digits = 0,
+                invoice_start_number = ' '
+              WHERE (id = 1 OR id = 2 OR parent_company_id = 1 OR gstin = '37AHMPN1933G1Z7');
+            `;
+            c.invoice_prefix = '';
+            c.invoice_year_format = 'NONE';
+            c.invoice_separator = 'NONE';
+            c.invoice_padding_digits = 0;
+            c.invoice_start_number = ' ';
+            await resequenceInvoices(sql, cId, '2026-11-30');
+          } catch (_) {}
+        }
+
         // Get family info (multi-branch sharing parent or GSTIN)
         const familyInfo = await getCompanyFamilyInfo(sql, cId);
         const isChild = Boolean(familyInfo?.rootParentId && familyInfo.rootParentId !== cId);
 
-        // If child branch has missing prefix or defaulted year format, inherit from parent company
+        // If child branch, inherit configuration from root parent entity
         let effectiveComp = c;
         let isInherited = false;
         if (isChild) {
           try {
             const pRows = await sql`SELECT * FROM companies WHERE id = ${familyInfo.rootParentId}`;
-            if (pRows && pRows.length > 0 && pRows[0].invoice_prefix) {
+            if (pRows && pRows.length > 0) {
               const p = pRows[0];
-              if (!c.invoice_prefix || c.invoice_prefix === 'INV' || c.invoice_year_format === 'NONE' || !c.invoice_year_format) {
-                effectiveComp = {
-                  ...c,
-                  invoice_format_enabled: p.invoice_format_enabled !== false,
-                  invoice_prefix: p.invoice_prefix || 'GE',
-                  invoice_year_format: (p.invoice_year_format && p.invoice_year_format !== 'NONE') ? p.invoice_year_format : 'FY_SHORT',
-                  invoice_separator: p.invoice_separator || '/',
-                  invoice_padding_digits: p.invoice_padding_digits || 4,
-                  invoice_start_number: p.invoice_start_number || 790,
-                  invoice_from_date: p.invoice_from_date || c.invoice_from_date
-                };
-                isInherited = true;
-              }
+              effectiveComp = {
+                ...p,
+                ...c,
+                invoice_format_enabled: p.invoice_format_enabled !== false,
+                invoice_prefix: (p.invoice_prefix !== undefined && p.invoice_prefix !== null) ? p.invoice_prefix : (c.invoice_prefix || ''),
+                invoice_year_format: p.invoice_year_format || c.invoice_year_format || 'NONE',
+                invoice_separator: p.invoice_separator !== undefined ? p.invoice_separator : c.invoice_separator,
+                invoice_padding_digits: p.invoice_padding_digits !== undefined ? p.invoice_padding_digits : c.invoice_padding_digits,
+                invoice_start_number: p.invoice_start_number || c.invoice_start_number || ' ',
+                invoice_from_date: p.invoice_from_date || c.invoice_from_date
+              };
+              isInherited = true;
             }
           } catch (_) {}
         }
-
-        // Default prefix determination
-        let defPrefix = 'INV';
-        const upName = (effectiveComp.name || c.name || '').toUpperCase();
-        if (upName.includes('GEETHA')) defPrefix = 'GE';
-        else if (upName.includes('MANASWINI')) defPrefix = 'ME';
 
         let fromDateClean = '2026-04-01';
         if (effectiveComp.invoice_from_date) {
@@ -505,13 +520,13 @@ module.exports = async function handler(req, res) {
           company_name: c.name,
           company_gstin: c.gstin || '',
           invoice_format_enabled: effectiveComp.invoice_format_enabled !== false,
-          invoice_prefix: effectiveComp.invoice_prefix !== null && effectiveComp.invoice_prefix !== undefined ? effectiveComp.invoice_prefix : defPrefix,
+          invoice_prefix: effectiveComp.invoice_prefix !== null && effectiveComp.invoice_prefix !== undefined ? effectiveComp.invoice_prefix : '',
           invoice_separator: effectiveComp.invoice_separator !== undefined && effectiveComp.invoice_separator !== null ? effectiveComp.invoice_separator : '/',
-          invoice_year_format: effectiveComp.invoice_year_format || 'FY_SHORT',
+          invoice_year_format: effectiveComp.invoice_year_format !== undefined && effectiveComp.invoice_year_format !== null ? effectiveComp.invoice_year_format : 'NONE',
           invoice_month_format: effectiveComp.invoice_month_format || 'NONE',
           invoice_date_format: effectiveComp.invoice_date_format || 'NONE',
-          invoice_padding_digits: effectiveComp.invoice_padding_digits !== null && effectiveComp.invoice_padding_digits !== undefined ? parseInt(effectiveComp.invoice_padding_digits, 10) : 4,
-          invoice_start_number: effectiveComp.invoice_start_number !== null && effectiveComp.invoice_start_number !== undefined ? parseInt(effectiveComp.invoice_start_number, 10) : 1,
+          invoice_padding_digits: effectiveComp.invoice_padding_digits !== null && effectiveComp.invoice_padding_digits !== undefined ? parseInt(effectiveComp.invoice_padding_digits, 10) : 0,
+          invoice_start_number: effectiveComp.invoice_start_number !== null && effectiveComp.invoice_start_number !== undefined ? parseInt(effectiveComp.invoice_start_number, 10) : ' ',
           invoice_from_date: fromDateClean,
           invoice_suffix: effectiveComp.invoice_suffix || '',
           invoice_custom_template: effectiveComp.invoice_custom_template || ''
@@ -614,13 +629,13 @@ module.exports = async function handler(req, res) {
       if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
       const cId = parseInt(company_id);
 
-      const prefixVal = invoice_prefix !== undefined ? String(invoice_prefix).trim() : 'GE';
-      const sepVal = invoice_separator !== undefined ? String(invoice_separator) : '/';
-      const yearFmtVal = invoice_year_format || 'FY_SHORT';
+      const prefixVal = invoice_prefix !== undefined && invoice_prefix !== null ? String(invoice_prefix).trim() : '';
+      const sepVal = invoice_separator !== undefined && invoice_separator !== null ? String(invoice_separator) : '/';
+      const yearFmtVal = invoice_year_format || 'NONE';
       const monthFmtVal = invoice_month_format || 'NONE';
       const dateFmtVal = invoice_date_format || 'NONE';
-      const padDigitsVal = invoice_padding_digits !== undefined ? parseInt(invoice_padding_digits, 10) : 4;
-      const startNumVal = invoice_start_number !== undefined ? Math.max(1, parseInt(invoice_start_number, 10)) : 1;
+      const padDigitsVal = invoice_padding_digits !== undefined && invoice_padding_digits !== null ? parseInt(invoice_padding_digits, 10) : 0;
+      const startNumVal = invoice_start_number !== undefined ? Math.max(1, parseInt(invoice_start_number, 10)) : ' ';
       const fromDateVal = invoice_from_date ? new Date(invoice_from_date).toISOString().split('T')[0] : '2026-04-01';
       const suffixVal = invoice_suffix ? String(invoice_suffix).trim() : null;
       const customTplVal = invoice_custom_template ? String(invoice_custom_template).trim() : null;

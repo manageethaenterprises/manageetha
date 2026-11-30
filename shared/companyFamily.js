@@ -211,16 +211,19 @@ function formatInvoiceNumber(settings = {}, seqNumber = 1, dateVal = null, compN
     ? String(settings.invoice_prefix).trim()
     : '';
 
-  if (!prefix && compName) {
-    const upper = compName.toUpperCase();
-    if (upper.includes('GEETHA')) prefix = 'GE';
-    else if (upper.includes('MANASWINI')) prefix = 'ME';
-    else {
-      const clean = upper.replace(/[^A-Z0-9]/g, '');
-      prefix = clean.slice(0, 4) || 'INV';
+  // Only fallback to company name prefix if prefix property was never set (null/undefined)
+  if (settings.invoice_prefix === undefined || settings.invoice_prefix === null) {
+    if (compName) {
+      const upper = compName.toUpperCase();
+      if (upper.includes('GEETHA')) prefix = 'GE';
+      else if (upper.includes('MANASWINI')) prefix = 'ME';
+      else {
+        const clean = upper.replace(/[^A-Z0-9]/g, '');
+        prefix = clean.slice(0, 4) || 'INV';
+      }
+    } else {
+      prefix = 'INV';
     }
-  } else if (!prefix) {
-    prefix = 'INV';
   }
 
   const suffix = settings.invoice_suffix ? String(settings.invoice_suffix).trim() : '';
@@ -247,9 +250,9 @@ function formatInvoiceNumber(settings = {}, seqNumber = 1, dateVal = null, compN
   // Standard component builder
   const sep = settings.invoice_separator !== undefined && settings.invoice_separator !== null
     ? (settings.invoice_separator === 'NONE' ? '' : settings.invoice_separator)
-    : '/';
+    : '';
 
-  const yearFmt = settings.invoice_year_format || 'FY_SHORT';
+  const yearFmt = settings.invoice_year_format || 'NONE';
   const monthFmt = settings.invoice_month_format || 'NONE';
   const dateFmt = settings.invoice_date_format || 'NONE';
 
@@ -324,19 +327,19 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
       compSettings = { ...(p || {}), ...(c || {}) };
       targetCompName = compSettings.name || targetCompName;
 
-      // Enforce parent's critical GST sequence formatting if child is defaulted or unconfigured
+      // Inherit parent's sequence formatting settings
       if (p) {
-        if (!compSettings.invoice_prefix || compSettings.invoice_prefix === 'INV') {
-          compSettings.invoice_prefix = p.invoice_prefix || 'GE';
+        if (p.invoice_prefix !== undefined && p.invoice_prefix !== null) {
+          compSettings.invoice_prefix = p.invoice_prefix;
         }
-        if (!compSettings.invoice_year_format || compSettings.invoice_year_format === 'NONE') {
-          compSettings.invoice_year_format = (p.invoice_year_format && p.invoice_year_format !== 'NONE') ? p.invoice_year_format : 'FY_SHORT';
+        if (p.invoice_year_format !== undefined && p.invoice_year_format !== null) {
+          compSettings.invoice_year_format = p.invoice_year_format;
         }
-        if (!compSettings.invoice_separator) {
-          compSettings.invoice_separator = p.invoice_separator || '/';
+        if (p.invoice_separator !== undefined && p.invoice_separator !== null) {
+          compSettings.invoice_separator = p.invoice_separator;
         }
-        if (!compSettings.invoice_padding_digits) {
-          compSettings.invoice_padding_digits = p.invoice_padding_digits || 4;
+        if (p.invoice_padding_digits !== undefined && p.invoice_padding_digits !== null) {
+          compSettings.invoice_padding_digits = p.invoice_padding_digits;
         }
         if (p.invoice_start_number) {
           compSettings.invoice_start_number = p.invoice_start_number;
@@ -344,16 +347,6 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
         if (p.invoice_from_date) {
           compSettings.invoice_from_date = p.invoice_from_date;
         }
-      }
-    }
-
-    if (compSettings) {
-      // Safety: Never omit financial year if name indicates Geetha/Manaswini group
-      if (!compSettings.invoice_year_format || compSettings.invoice_year_format === 'NONE') {
-        compSettings.invoice_year_format = 'FY_SHORT';
-      }
-      if (!compSettings.invoice_prefix) {
-        compSettings.invoice_prefix = targetCompName.toUpperCase().includes('MANASWINI') ? 'ME' : 'GE';
       }
     }
   } catch (schemaErr) {
@@ -582,15 +575,6 @@ async function resequenceInvoices(sql, compId = null, fromDateOverride = null) {
       } catch (_) {}
 
       const effectiveFromDate = fromDateOverride || (compSettings?.invoice_from_date ? new Date(compSettings.invoice_from_date).toISOString().split('T')[0] : null);
-
-      if (compSettings) {
-        if (!compSettings.invoice_year_format || compSettings.invoice_year_format === 'NONE') {
-          compSettings.invoice_year_format = 'FY_SHORT';
-        }
-        if (!compSettings.invoice_prefix) {
-          compSettings.invoice_prefix = (family.rootName || '').toUpperCase().includes('MANASWINI') ? 'ME' : 'GE';
-        }
-      }
 
       const invoices = effectiveFromDate
         ? await sql`

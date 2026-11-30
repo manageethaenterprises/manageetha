@@ -1639,6 +1639,9 @@ async function loadControlsSubTab() {
         <div style="margin-bottom:18px;">
           <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:8px;">⚡ Quick Format Presets (1-Click Setup):</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="number_only" style="border-radius:6px;font-size:12px;padding:5px 12px;background:rgba(99,102,241,0.12);font-weight:700;border-color:#6366f1;">
+              🔢 Pure Number Only (790, 791, 792...)
+            </button>
             <button type="button" class="btn btn-sm btn-outline-primary ctrlPresetBtn" data-preset="gst" style="border-radius:6px;font-size:12px;padding:5px 12px;">
               🏢 Standard Indian GST (PREFIX/26-27/0001)
             </button>
@@ -2100,13 +2103,13 @@ async function loadControlsSubTab() {
       const seqStatus = document.getElementById("ctrlInvSeqStatus");
 
       if (fDate) fDate.value = s.invoice_from_date || '2026-04-01';
-      if (sNum) sNum.value = s.invoice_start_number || 1;
-      if (pFix) pFix.value = s.invoice_prefix || (matched?.name?.toUpperCase().includes('GEETHA') ? 'GE' : (matched?.name?.toUpperCase().includes('MANASWINI') ? 'ME' : 'INV'));
+      if (sNum) sNum.value = s.invoice_start_number !== undefined && s.invoice_start_number !== null ? s.invoice_start_number : 790;
+      if (pFix) pFix.value = (s.invoice_prefix !== undefined && s.invoice_prefix !== null) ? s.invoice_prefix : '';
       if (sep) sep.value = s.invoice_separator !== undefined && s.invoice_separator !== null ? s.invoice_separator : '/';
-      if (yFmt) yFmt.value = s.invoice_year_format || 'FY_SHORT';
+      if (yFmt) yFmt.value = s.invoice_year_format || 'NONE';
       if (mFmt) mFmt.value = s.invoice_month_format || 'NONE';
       if (dFmt) dFmt.value = s.invoice_date_format || 'NONE';
-      if (pad) pad.value = s.invoice_padding_digits !== null && s.invoice_padding_digits !== undefined ? String(s.invoice_padding_digits) : '4';
+      if (pad) pad.value = s.invoice_padding_digits !== null && s.invoice_padding_digits !== undefined ? String(s.invoice_padding_digits) : '0';
       if (sFix) sFix.value = s.invoice_suffix || '';
       if (tpl) tpl.value = s.invoice_custom_template || '';
 
@@ -2246,7 +2249,15 @@ async function loadControlsSubTab() {
       if (tpl) tpl.value = "";
       if (sFix) sFix.value = "";
 
-      if (preset === "gst") {
+      if (preset === "number_only") {
+        if (pFix) pFix.value = "";
+        if (sep) sep.value = "NONE";
+        if (yFmt) yFmt.value = "NONE";
+        if (mFmt) mFmt.value = "NONE";
+        if (dFmt) dFmt.value = "NONE";
+        if (pad) pad.value = "0";
+      } else if (preset === "gst") {
+        if (pFix && !pFix.value) pFix.value = "GE";
         if (sep) sep.value = "/";
         if (yFmt) yFmt.value = "FY_SHORT";
         if (mFmt) mFmt.value = "NONE";

@@ -475,7 +475,7 @@ module.exports = async function handler(req, res) {
             c.invoice_separator = 'NONE';
             c.invoice_padding_digits = 0;
             c.invoice_start_number = ' ';
-            await resequenceInvoices(sql, cId, '2026-11-30');
+            await resequenceInvoices(sql, cId, '');
           } catch (_) {}
         }
 

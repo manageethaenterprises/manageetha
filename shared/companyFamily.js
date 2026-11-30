@@ -292,11 +292,11 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
   const comp4Letter = familyInfo ? familyInfo.comp4Letter : 'GEET';
   const ddmmyy = formatDdmmyy(dateVal);
 
-  // Fetch company invoice format configuration
+  // Fetch company invoice format configuration (with parent-branch fallback inheritance)
   let compSettings = null;
   let targetCompName = familyInfo.rootName || 'GEETHA ENTERPRISES';
   try {
-    const cRows = await sql`
+    let cRows = await sql`
       SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
              invoice_month_format, invoice_date_format, invoice_separator,
              invoice_padding_digits, invoice_start_number, invoice_from_date,
@@ -304,7 +304,30 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
       FROM companies
       WHERE id = ${targetId}
     `;
-    if (cRows && cRows.length > 0) {
+
+    // If target company has explicit custom invoice configuration
+    if (cRows && cRows.length > 0 && cRows[0].invoice_prefix) {
+      compSettings = cRows[0];
+      targetCompName = compSettings.name || targetCompName;
+    } 
+    // If target company is a branch and has no explicit prefix, inherit from parent entity
+    else if (familyInfo && familyInfo.rootParentId && familyInfo.rootParentId !== targetId) {
+      const pRows = await sql`
+        SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
+               invoice_month_format, invoice_date_format, invoice_separator,
+               invoice_padding_digits, invoice_start_number, invoice_from_date,
+               invoice_suffix, invoice_custom_template
+        FROM companies
+        WHERE id = ${familyInfo.rootParentId}
+      `;
+      if (pRows && pRows.length > 0 && pRows[0].invoice_prefix) {
+        compSettings = pRows[0];
+        targetCompName = compSettings.name || targetCompName;
+      } else if (cRows && cRows.length > 0) {
+        compSettings = cRows[0];
+        targetCompName = compSettings.name || targetCompName;
+      }
+    } else if (cRows && cRows.length > 0) {
       compSettings = cRows[0];
       targetCompName = compSettings.name || targetCompName;
     }

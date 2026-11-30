@@ -455,9 +455,26 @@ module.exports = async function handler(req, res) {
       if (compRows.length === 0) return res.status(404).json({ error: 'Company entity not found' });
       const c = compRows[0];
 
+      // Get family info (multi-branch sharing parent or GSTIN)
+      const familyInfo = await getCompanyFamilyInfo(sql, cId);
+      const isChild = familyInfo?.rootParentId && familyInfo.rootParentId !== cId;
+
+      // If child branch has no explicit invoice prefix, inherit from parent company
+      let effectiveComp = c;
+      let isInherited = false;
+      if (!c.invoice_prefix && isChild) {
+        try {
+          const pRows = await sql`SELECT * FROM companies WHERE id = ${familyInfo.rootParentId}`;
+          if (pRows && pRows.length > 0 && pRows[0].invoice_prefix) {
+            effectiveComp = pRows[0];
+            isInherited = true;
+          }
+        } catch (_) {}
+      }
+
       // Default prefix determination
       let defPrefix = 'INV';
-      const upName = (c.name || '').toUpperCase();
+      const upName = (effectiveComp.name || c.name || '').toUpperCase();
       if (upName.includes('GEETHA')) defPrefix = 'GE';
       else if (upName.includes('MANASWINI')) defPrefix = 'ME';
 
@@ -465,17 +482,17 @@ module.exports = async function handler(req, res) {
         company_id: c.id,
         company_name: c.name,
         company_gstin: c.gstin || '',
-        invoice_format_enabled: c.invoice_format_enabled !== false,
-        invoice_prefix: c.invoice_prefix !== null && c.invoice_prefix !== undefined ? c.invoice_prefix : defPrefix,
-        invoice_separator: c.invoice_separator !== undefined && c.invoice_separator !== null ? c.invoice_separator : '/',
-        invoice_year_format: c.invoice_year_format || 'FY_SHORT',
-        invoice_month_format: c.invoice_month_format || 'NONE',
-        invoice_date_format: c.invoice_date_format || 'NONE',
-        invoice_padding_digits: c.invoice_padding_digits !== null && c.invoice_padding_digits !== undefined ? parseInt(c.invoice_padding_digits, 10) : 4,
-        invoice_start_number: c.invoice_start_number !== null && c.invoice_start_number !== undefined ? parseInt(c.invoice_start_number, 10) : 1,
-        invoice_from_date: c.invoice_from_date ? new Date(c.invoice_from_date).toISOString().split('T')[0] : '2026-04-01',
-        invoice_suffix: c.invoice_suffix || '',
-        invoice_custom_template: c.invoice_custom_template || ''
+        invoice_format_enabled: effectiveComp.invoice_format_enabled !== false,
+        invoice_prefix: effectiveComp.invoice_prefix !== null && effectiveComp.invoice_prefix !== undefined ? effectiveComp.invoice_prefix : defPrefix,
+        invoice_separator: effectiveComp.invoice_separator !== undefined && effectiveComp.invoice_separator !== null ? effectiveComp.invoice_separator : '/',
+        invoice_year_format: effectiveComp.invoice_year_format || 'FY_SHORT',
+        invoice_month_format: effectiveComp.invoice_month_format || 'NONE',
+        invoice_date_format: effectiveComp.invoice_date_format || 'NONE',
+        invoice_padding_digits: effectiveComp.invoice_padding_digits !== null && effectiveComp.invoice_padding_digits !== undefined ? parseInt(effectiveComp.invoice_padding_digits, 10) : 4,
+        invoice_start_number: effectiveComp.invoice_start_number !== null && effectiveComp.invoice_start_number !== undefined ? parseInt(effectiveComp.invoice_start_number, 10) : 1,
+        invoice_from_date: effectiveComp.invoice_from_date ? new Date(effectiveComp.invoice_from_date).toISOString().split('T')[0] : '2026-04-01',
+        invoice_suffix: effectiveComp.invoice_suffix || '',
+        invoice_custom_template: effectiveComp.invoice_custom_template || ''
       };
 
       // Get next sequence and formatted preview
@@ -483,15 +500,25 @@ module.exports = async function handler(req, res) {
       const charCount = invNo ? invNo.length : 0;
       const isGstCompliant = charCount <= 16;
 
-      // Active invoices count on/after from_date
+      // Active invoices count on/after from_date across the family
       let activeCount = 0;
       try {
         const countRows = await sql`
           SELECT COUNT(*)::int as count FROM invoices 
-          WHERE company_id = ${cId} 
+          WHERE company_id = ANY(${familyInfo.familyCompIds}) 
             AND (invoice_date >= ${settings.invoice_from_date}::date OR created_at >= ${settings.invoice_from_date}::timestamp)
         `;
         activeCount = countRows[0]?.count || 0;
+      } catch (_) {}
+
+      // Sibling / Child branch details for UI multi-branch info
+      let siblingComps = [];
+      try {
+        siblingComps = await sql`
+          SELECT id, name, city, gstin, parent_company_id FROM companies 
+          WHERE id = ANY(${familyInfo.familyCompIds})
+          ORDER BY id ASC
+        `;
       } catch (_) {}
 
       return res.status(200).json({
@@ -501,7 +528,15 @@ module.exports = async function handler(req, res) {
         preview_invoice_no: invNo,
         char_count: charCount,
         is_gst_compliant: isGstCompliant,
-        active_invoices_count: activeCount
+        active_invoices_count: activeCount,
+        family_info: {
+          root_parent_id: familyInfo.rootParentId,
+          root_name: familyInfo.rootName,
+          shared_gstin: familyInfo.sharedGstin,
+          is_multi_branch: familyInfo.familyCompIds.length > 1,
+          family_branches: siblingComps,
+          is_inherited: isInherited
+        }
       });
     }
 
@@ -509,6 +544,7 @@ module.exports = async function handler(req, res) {
       if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
       const {
         company_id,
+        apply_to_family,
         invoice_format_enabled,
         invoice_prefix,
         invoice_separator,
@@ -537,6 +573,13 @@ module.exports = async function handler(req, res) {
       const customTplVal = invoice_custom_template ? String(invoice_custom_template).trim() : null;
       const enabledVal = invoice_format_enabled !== false;
 
+      // Get family info to apply to branch entities sharing parent/GSTIN
+      const familyInfo = await getCompanyFamilyInfo(sql, cId);
+      const shouldApplyFamily = (apply_to_family !== false);
+      const targetIds = (shouldApplyFamily && familyInfo && familyInfo.familyCompIds && familyInfo.familyCompIds.length > 0)
+        ? familyInfo.familyCompIds
+        : [cId];
+
       // Ensure columns exist
       try {
         await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
@@ -552,6 +595,7 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
       } catch (_) {}
 
+      // Update company and all child/sibling branches in this family
       await sql`
         UPDATE companies SET
           invoice_format_enabled = ${enabledVal},
@@ -565,10 +609,10 @@ module.exports = async function handler(req, res) {
           invoice_from_date = ${fromDateVal}::date,
           invoice_suffix = ${suffixVal},
           invoice_custom_template = ${customTplVal}
-        WHERE id = ${cId}
+        WHERE id = ANY(${targetIds})
       `;
 
-      // Log into audit trail
+      // Log into audit trail for each target company
       try {
         await sql`
           CREATE TABLE IF NOT EXISTS company_invoice_formats (
@@ -587,15 +631,17 @@ module.exports = async function handler(req, res) {
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
           );
         `;
-        await sql`
-          INSERT INTO company_invoice_formats (
-            company_id, prefix, year_format, month_format, date_format,
-            separator, padding_digits, start_number, from_date, suffix, custom_template
-          ) VALUES (
-            ${cId}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
-            ${sepVal}, ${padDigitsVal}, ${startNumVal}, ${fromDateVal}::date, ${suffixVal}, ${customTplVal}
-          )
-        `;
+        for (const tId of targetIds) {
+          await sql`
+            INSERT INTO company_invoice_formats (
+              company_id, prefix, year_format, month_format, date_format,
+              separator, padding_digits, start_number, from_date, suffix, custom_template
+            ) VALUES (
+              ${tId}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
+              ${sepVal}, ${padDigitsVal}, ${startNumVal}, ${fromDateVal}::date, ${suffixVal}, ${customTplVal}
+            )
+          `;
+        }
       } catch (logErr) {
         console.warn("Audit format log warning:", logErr.message);
       }
@@ -605,9 +651,14 @@ module.exports = async function handler(req, res) {
       const charCount = invNo ? invNo.length : 0;
       const isGstCompliant = charCount <= 16;
 
+      const successMsg = targetIds.length > 1
+        ? `Invoice format & continuous sequence saved and applied to all ${targetIds.length} branches under GST: ${familyInfo.sharedGstin || 'Family'}!`
+        : `Invoice format and sequence for effective date ${fromDateVal} onwards saved successfully!`;
+
       return res.status(200).json({
         success: true,
-        message: `Invoice format and sequence for effective date ${fromDateVal} onwards saved successfully!`,
+        message: successMsg,
+        target_company_ids: targetIds,
         next_seq: nextSeq,
         preview_invoice_no: invNo,
         char_count: charCount,

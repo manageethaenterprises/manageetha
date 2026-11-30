@@ -1617,7 +1617,7 @@ async function loadControlsSubTab() {
         </div>
 
         <!-- COMPANY SELECTION BAR -->
-        <div style="background:var(--bg-card, rgba(255,255,255,0.03));border:1px solid var(--border-color, rgba(148,163,184,0.15));border-radius:10px;padding:14px 16px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+        <div style="background:var(--bg-card, rgba(255,255,255,0.03));border:1px solid var(--border-color, rgba(148,163,184,0.15));border-radius:10px;padding:14px 16px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
           <div style="flex:1;min-width:260px;">
             <label style="font-size:12px;font-weight:600;color:var(--text2);display:block;margin-bottom:4px;">🏢 Select Business Entity / Company:</label>
             <select id="ctrlInvCompanySelect" class="form-control" style="font-weight:600;font-size:14px;background:var(--bg-primary);border:1px solid var(--border-color);color:var(--text1);border-radius:8px;padding:8px 12px;width:100%;">
@@ -1631,6 +1631,9 @@ async function loadControlsSubTab() {
             <span class="badge badge-gray" id="ctrlInvCityBadge">Location: Loading...</span>
           </div>
         </div>
+
+        <!-- MULTI-BRANCH GST FAMILY SYNC BANNER -->
+        <div id="ctrlMultiBranchInfo" style="display:none;margin-bottom:18px;"></div>
 
         <!-- QUICK PRESET BUTTONS -->
         <div style="margin-bottom:18px;">
@@ -2017,6 +2020,39 @@ async function loadControlsSubTab() {
       }
 
       const s = d.settings || {};
+      const fam = d.family_info || {};
+      const multiBranchBox = document.getElementById("ctrlMultiBranchInfo");
+
+      if (multiBranchBox) {
+        if (fam.is_multi_branch && fam.family_branches && fam.family_branches.length > 1) {
+          multiBranchBox.style.display = "block";
+          multiBranchBox.innerHTML = `
+            <div style="background:rgba(99,102,241,0.08);border:1.5px solid rgba(99,102,241,0.3);border-radius:10px;padding:14px 16px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                <div style="font-size:13.5px;font-weight:700;color:var(--primary-light);display:flex;align-items:center;gap:6px;">
+                  <span>🏢 Unified Multi-Branch GST Family (${fam.family_branches.length} Locations):</span>
+                </div>
+                <span class="badge badge-purple" style="font-size:11px;font-weight:700;">Unified Continuous GST Sequence</span>
+              </div>
+              <div style="font-size:12.5px;color:var(--text1);font-weight:600;margin:6px 0 4px 0;">
+                ${fam.family_branches.map(b => `<span class="badge ${b.id == cId ? 'badge-blue' : 'badge-gray'}" style="margin-right:6px;font-size:11.5px;">${esc(b.name)} (${esc(b.city || 'Branch')})</span>`).join("")}
+              </div>
+              <p style="font-size:12px;color:var(--text3);margin:6px 0 10px 0;line-height:1.5;">
+                Under Indian GST regulations, all entities registered under GSTIN <strong>${esc(fam.shared_gstin || matched?.gstin || 'N/A')}</strong> share a single continuous invoice sequence for GSTR-1 &amp; ITR reporting.
+                ${fam.is_inherited ? `<br><strong style="color:#10b981;">🔗 Currently inheriting format &amp; sequence from Parent Entity (${esc(fam.root_name)}).</strong>` : ''}
+              </p>
+              <label style="display:flex;align-items:center;gap:9px;font-size:12.5px;font-weight:600;color:var(--text1);cursor:pointer;user-select:none;background:var(--bg-primary);padding:8px 12px;border-radius:6px;border:1px solid rgba(99,102,241,0.25);">
+                <input type="checkbox" id="ctrlApplyToAllBranches" checked style="width:16px;height:16px;cursor:pointer;accent-color:#6366f1;">
+                <span>✅ Apply this format and continuous sequence to all ${fam.family_branches.length} branches sharing this GSTIN (Recommended)</span>
+              </label>
+            </div>
+          `;
+        } else {
+          multiBranchBox.style.display = "none";
+          multiBranchBox.innerHTML = "";
+        }
+      }
+
       const fDate = document.getElementById("ctrlInvFromDate");
       const sNum = document.getElementById("ctrlInvStartNumber");
       const pFix = document.getElementById("ctrlInvPrefix");
@@ -2170,8 +2206,13 @@ async function loadControlsSubTab() {
         return;
       }
 
+      const applyFamily = document.getElementById("ctrlApplyToAllBranches")
+        ? document.getElementById("ctrlApplyToAllBranches").checked
+        : true;
+
       const payload = {
         company_id: parseInt(cId, 10),
+        apply_to_family: applyFamily,
         invoice_format_enabled: true,
         invoice_from_date: document.getElementById("ctrlInvFromDate")?.value || '2026-04-01',
         invoice_start_number: parseInt(document.getElementById("ctrlInvStartNumber")?.value, 10) || 1,

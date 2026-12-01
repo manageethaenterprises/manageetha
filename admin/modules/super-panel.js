@@ -1643,10 +1643,13 @@ async function loadControlsSubTab() {
                 <span>🗂️ Configured Invoice Series &amp; Sequences (Per Party Type &amp; Billing Type)</span>
               </div>
               <div style="font-size:11.5px;color:var(--text3);margin-top:2px;">
-                Each Party Type / Billing Type rule maintains its own independent format and continuous counter (e.g. CNT/001, DLR/26-27/0001, SUB/001). Click ✏️ Configure to edit any series.
+                Each Party Type / Billing Type rule maintains its own independent format and continuous counter. Click ✏️ Configure on any series to edit, or add a new series rule.
               </div>
             </div>
-            <span class="badge badge-purple" id="ctrlSeriesCountBadge" style="font-size:11px;">Loading series...</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge badge-purple" id="ctrlSeriesCountBadge" style="font-size:11px;">Loading series...</span>
+              <button type="button" id="ctrlNewSeriesRuleBtn" class="btn btn-sm btn-primary" style="font-size:11.5px;font-weight:700;padding:4px 11px;">➕ Add / Configure Series</button>
+            </div>
           </div>
           <div class="table-container" style="overflow-x:auto;">
             <table class="data-table" style="font-size:12px;width:100%;">
@@ -1665,6 +1668,16 @@ async function loadControlsSubTab() {
             </table>
           </div>
         </div>
+
+        <!-- SERIES EDITOR CONTAINER (COLLAPSED BY DEFAULT — OPENS ON CONFIGURE OR ADD NEW) -->
+        <div id="ctrlSeriesEditorContainer" style="display:none;border:1.5px solid rgba(99,102,241,0.35);border-radius:12px;padding:16px;margin-bottom:20px;background:rgba(99,102,241,0.03);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid rgba(99,102,241,0.18);">
+            <div style="font-size:13.5px;font-weight:700;color:var(--primary-light);display:flex;align-items:center;gap:8px;">
+              <span>✏️ Series Rule Configuration Editor</span>
+              <span id="ctrlEditingSeriesPill" class="badge badge-purple" style="font-size:11px;">Custom Series</span>
+            </div>
+            <button type="button" id="ctrlCloseSeriesEditorBtn" class="btn btn-sm btn-outline-secondary" style="font-size:11.5px;padding:4px 10px;font-weight:600;">✖️ Close Editor</button>
+          </div>
 
         <!-- SERIES TARGET SELECTOR (PARTY TYPE × BILLING TYPE) -->
         <div style="background:linear-gradient(135deg,rgba(16,185,129,0.07),rgba(59,130,246,0.07));border:1.5px solid rgba(59,130,246,0.3);border-radius:10px;padding:14px 16px;margin-bottom:18px;">
@@ -1900,6 +1913,29 @@ async function loadControlsSubTab() {
           </div>
         </div>
 
+        <!-- ACTION BUTTONS -->
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <button type="button" id="ctrlSaveInvFormatBtn" class="btn btn-primary" style="font-weight:700;padding:10px 22px;border-radius:8px;display:flex;align-items:center;gap:8px;">
+            <span>💾 Save Invoice Number Format</span>
+          </button>
+          <button type="button" id="ctrlResetSeqBtn" class="btn btn-warning" style="font-weight:700;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;background:linear-gradient(135deg,#d97706,#f59e0b);color:#fff;border:none;">
+            <span>🎯 Reset Next Invoice to Start Number</span>
+          </button>
+          <button type="button" id="ctrlResequenceBtn" class="btn btn-secondary" style="font-weight:600;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;">
+            <span>🔁 Resequence Existing Invoices from Date</span>
+          </button>
+          <button type="button" id="ctrlRefreshInvBtn" class="btn btn-outline-secondary" style="font-size:13px;padding:9px 15px;border-radius:8px;">
+            🔄 Refresh Preview
+          </button>
+        </div>
+        <div style="margin-top:4px;">
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text2);cursor:pointer;user-select:none;">
+            <input type="checkbox" id="ctrlAutoResequenceOnSave" checked style="width:16px;height:16px;cursor:pointer;accent-color:#6366f1;">
+            <span>✅ Automatically re-align existing invoices from effective date to match this format &amp; start number on save</span>
+          </label>
+        </div>
+        </div><!-- END #ctrlSeriesEditorContainer -->
+
         <!-- RECENT INVOICES & TEST INVOICE MANAGEMENT -->
         <div id="ctrlRecentInvoicesCard" style="background:var(--bg-card, rgba(255,255,255,0.02));border:1px solid var(--border-color, rgba(148,163,184,0.2));border-radius:10px;padding:16px;margin-bottom:20px;display:none;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
@@ -1924,28 +1960,6 @@ async function loadControlsSubTab() {
               </tbody>
             </table>
           </div>
-        </div>
-
-        <!-- ACTION BUTTONS -->
-        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
-          <button type="button" id="ctrlSaveInvFormatBtn" class="btn btn-primary" style="font-weight:700;padding:10px 22px;border-radius:8px;display:flex;align-items:center;gap:8px;">
-            <span>💾 Save Invoice Number Format</span>
-          </button>
-          <button type="button" id="ctrlResetSeqBtn" class="btn btn-warning" style="font-weight:700;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;background:linear-gradient(135deg,#d97706,#f59e0b);color:#fff;border:none;">
-            <span>🎯 Reset Next Invoice to Start Number</span>
-          </button>
-          <button type="button" id="ctrlResequenceBtn" class="btn btn-secondary" style="font-weight:600;padding:10px 18px;border-radius:8px;display:flex;align-items:center;gap:8px;">
-            <span>🔁 Resequence Existing Invoices from Date</span>
-          </button>
-          <button type="button" id="ctrlRefreshInvBtn" class="btn btn-outline-secondary" style="font-size:13px;padding:9px 15px;border-radius:8px;">
-            🔄 Refresh Preview
-          </button>
-        </div>
-        <div style="margin-top:4px;">
-          <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text2);cursor:pointer;user-select:none;">
-            <input type="checkbox" id="ctrlAutoResequenceOnSave" checked style="width:16px;height:16px;cursor:pointer;accent-color:#6366f1;">
-            <span>✅ Automatically re-align existing invoices from effective date to match this format &amp; start number on save</span>
-          </label>
         </div>
       </div>
 
@@ -2138,16 +2152,30 @@ async function loadControlsSubTab() {
     return 'INV';
   }
 
+  let activeEditSeriesKey = null;
+  let cachedMatrixRules = [];
+
   // Load and apply company invoice settings (per Party Type & Billing Type)
-  async function loadCompanyInvoiceFormat(cId, partyTypeArg = null, billingTypeArg = null) {
+  async function loadCompanyInvoiceFormat(cId, partyTypeArg = null, billingTypeArg = null, enterEditMode = false) {
     if (!cId) return;
+    const editorBox = document.getElementById("ctrlSeriesEditorContainer");
+    const editPill = document.getElementById("ctrlEditingSeriesPill");
     const pSel = document.getElementById("ctrlInvPartyType");
     const bSel = document.getElementById("ctrlInvBillingType");
-    const pType = partyTypeArg !== null ? partyTypeArg : (pSel?.value || 'all');
-    const bType = billingTypeArg !== null ? billingTypeArg : (bSel?.value || 'all');
+    const pType = enterEditMode
+      ? (partyTypeArg !== null ? partyTypeArg : (pSel?.value || 'all'))
+      : 'all';
+    const bType = enterEditMode
+      ? (billingTypeArg !== null ? billingTypeArg : (bSel?.value || 'all'))
+      : 'all';
 
-    if (pSel && pSel.value !== pType) pSel.value = pType;
-    if (bSel && bSel.value !== bType) bSel.value = bType;
+    if (enterEditMode) {
+      if (pSel) pSel.value = pType;
+      if (bSel) bSel.value = bType;
+    } else {
+      activeEditSeriesKey = null;
+      if (editorBox) editorBox.style.display = "none";
+    }
 
     try {
       const matched = (currentCompanies || []).find(c => c.id == cId);
@@ -2168,6 +2196,21 @@ async function loadControlsSubTab() {
       const s = d.settings || {};
       const fam = d.family_info || {};
       const allRules = d.all_rules || [];
+      cachedMatrixRules = allRules;
+
+      if (enterEditMode) {
+        activeEditSeriesKey = s.series_key || `${pType}::${bType}`;
+        if (editorBox) editorBox.style.display = "block";
+        if (editPill) {
+          editPill.textContent = activeEditSeriesKey === 'all::all'
+            ? '🌐 All Parties × All Billing (Default)'
+            : `${pType.toUpperCase()} × ${bType}`;
+        }
+      } else {
+        activeEditSeriesKey = null;
+        if (editorBox) editorBox.style.display = "none";
+      }
+
       const multiBranchBox = document.getElementById("ctrlMultiBranchInfo");
 
       if (multiBranchBox) {
@@ -2209,7 +2252,10 @@ async function loadControlsSubTab() {
       if (matrixTbody) {
         if (allRules.length > 0) {
           matrixTbody.innerHTML = allRules.map(r => {
-            const isSelected = (r.series_key === (s.series_key || 'all::all'));
+            const isSelected = Boolean(activeEditSeriesKey) && (r.series_key === activeEditSeriesKey);
+            const cleanSeriesLabel = (r.series_name && !(!r.is_default && r.series_name === 'Company Default Series'))
+              ? r.series_name
+              : '';
             return `
               <tr style="${isSelected ? 'background:rgba(99,102,241,0.08);outline:1.5px solid rgba(99,102,241,0.45);' : ''}">
                 <td>
@@ -2217,7 +2263,7 @@ async function loadControlsSubTab() {
                     ${formatPartyBadgeHtml(r.party_type)}
                     <span style="color:var(--text3);font-weight:700;">×</span>
                     ${formatBillingBadgeHtml(r.billing_type)}
-                    ${r.series_name ? `<span style="font-size:11px;color:var(--text2);font-weight:600;">(${esc(r.series_name)})</span>` : ''}
+                    ${cleanSeriesLabel ? `<span style="font-size:11px;color:var(--text2);font-weight:600;">(${esc(cleanSeriesLabel)})</span>` : ''}
                   </div>
                 </td>
                 <td>
@@ -2246,8 +2292,9 @@ async function loadControlsSubTab() {
           }).join("");
 
           matrixTbody.querySelectorAll(".ctrlSelectSeriesBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              loadCompanyInvoiceFormat(cId, btn.dataset.party, btn.dataset.billing);
+            btn.addEventListener("click", async () => {
+              await loadCompanyInvoiceFormat(cId, btn.dataset.party, btn.dataset.billing, true);
+              document.getElementById("ctrlSeriesEditorContainer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
             });
           });
 
@@ -2275,7 +2322,7 @@ async function loadControlsSubTab() {
                 const delData = await delRes.json();
                 if (delData.success) {
                   showToast(delData.message || "Series rule deleted!", "success");
-                  loadCompanyInvoiceFormat(cId, 'all', 'all');
+                  loadCompanyInvoiceFormat(cId, 'all', 'all', false);
                 } else {
                   showToast(delData.error || "Failed to delete rule", "error");
                   setButtonLoading(btn, false);
@@ -2390,7 +2437,7 @@ async function loadControlsSubTab() {
           recentTbody.querySelectorAll(".ctrlEditRecentInvBtn").forEach(btn => {
             btn.addEventListener("click", () => {
               if (window.openEditInvoiceModal) {
-                window.openEditInvoiceModal(btn.dataset.id, btn.dataset.saleid, () => loadCompanyInvoiceFormat(cId, pType, bType));
+                window.openEditInvoiceModal(btn.dataset.id, btn.dataset.saleid, () => loadCompanyInvoiceFormat(cId, pType, bType, Boolean(activeEditSeriesKey)));
               } else {
                 showToast("Invoice editor is loading or open in Invoices tab", "info");
               }
@@ -2412,7 +2459,7 @@ async function loadControlsSubTab() {
                 const resData = await r.json();
                 if (resData.success) {
                   showToast(resData.message || "Invoice deleted!", "success");
-                  loadCompanyInvoiceFormat(cId, pType, bType);
+                  loadCompanyInvoiceFormat(cId, pType, bType, Boolean(activeEditSeriesKey));
                 } else {
                   showToast(resData.error || "Failed to delete invoice", "error");
                   setButtonLoading(btn, false);
@@ -2466,18 +2513,41 @@ async function loadControlsSubTab() {
     });
   }
 
+  // Add New Party / Billing Rule & Close Editor buttons
+  document.getElementById("ctrlNewSeriesRuleBtn")?.addEventListener("click", async () => {
+    const cId = document.getElementById("ctrlInvCompanySelect")?.value;
+    if (!cId) return;
+    const candidates = [
+      { p: 'counter', b: 'all' },
+      { p: 'customer', b: 'Direct Sale' },
+      { p: 'dealer', b: 'Dealer Sale' },
+      { p: 'customer', b: 'Department Subsidy Scheme' },
+      { p: 'supplier', b: 'Direct Sale' },
+      { p: 'all', b: 'Custom Invoice' }
+    ];
+    const existingKeys = new Set((cachedMatrixRules || []).map(r => r.series_key));
+    const pick = candidates.find(c => !existingKeys.has(`${c.p}::${c.b}`)) || { p: 'customer', b: 'Direct Sale' };
+    await loadCompanyInvoiceFormat(cId, pick.p, pick.b, true);
+    document.getElementById("ctrlSeriesEditorContainer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+
+  document.getElementById("ctrlCloseSeriesEditorBtn")?.addEventListener("click", () => {
+    const cId = document.getElementById("ctrlInvCompanySelect")?.value;
+    loadCompanyInvoiceFormat(cId, 'all', 'all', false);
+  });
+
   // Hook up Party Type & Billing Type rule selectors
   document.getElementById("ctrlInvPartyType")?.addEventListener("change", () => {
     const cId = document.getElementById("ctrlInvCompanySelect")?.value;
     const pT = document.getElementById("ctrlInvPartyType")?.value || 'all';
     const bT = document.getElementById("ctrlInvBillingType")?.value || 'all';
-    loadCompanyInvoiceFormat(cId, pT, bT);
+    loadCompanyInvoiceFormat(cId, pT, bT, true);
   });
   document.getElementById("ctrlInvBillingType")?.addEventListener("change", () => {
     const cId = document.getElementById("ctrlInvCompanySelect")?.value;
     const pT = document.getElementById("ctrlInvPartyType")?.value || 'all';
     const bT = document.getElementById("ctrlInvBillingType")?.value || 'all';
-    loadCompanyInvoiceFormat(cId, pT, bT);
+    loadCompanyInvoiceFormat(cId, pT, bT, true);
   });
 
   // Hook up change events for live preview updates
@@ -2498,16 +2568,16 @@ async function loadControlsSubTab() {
   const compSelect = document.getElementById("ctrlInvCompanySelect");
   if (compSelect) {
     compSelect.addEventListener("change", () => {
-      loadCompanyInvoiceFormat(compSelect.value, document.getElementById("ctrlInvPartyType")?.value || 'all', document.getElementById("ctrlInvBillingType")?.value || 'all');
+      loadCompanyInvoiceFormat(compSelect.value, 'all', 'all', false);
     });
-    // Initial load (respect deep link if triggered from Sales POS)
+    // Initial load (respect deep link if triggered from Sales POS; otherwise start in clean non-edit overview)
     const pendingTarget = window._pendingSuperSeriesTarget;
     if (pendingTarget) {
       window._pendingSuperSeriesTarget = null;
       if (pendingTarget.companyId) compSelect.value = pendingTarget.companyId;
-      loadCompanyInvoiceFormat(compSelect.value || defaultCompId, pendingTarget.partyType || 'all', pendingTarget.billingType || 'all');
+      loadCompanyInvoiceFormat(compSelect.value || defaultCompId, pendingTarget.partyType || 'counter', pendingTarget.billingType || 'Direct Sale', true);
     } else {
-      loadCompanyInvoiceFormat(compSelect.value || defaultCompId, 'all', 'all');
+      loadCompanyInvoiceFormat(compSelect.value || defaultCompId, 'all', 'all', false);
     }
   }
 
@@ -2663,7 +2733,7 @@ async function loadControlsSubTab() {
         const d = await res.json();
         if (d.success) {
           showToast(d.message || "Invoice format saved successfully!", "success");
-          loadCompanyInvoiceFormat(cId, pType, bType);
+          loadCompanyInvoiceFormat(cId, 'all', 'all', false);
         } else {
           showToast(d.error || "Failed to save invoice format", "error");
         }
@@ -2710,7 +2780,7 @@ async function loadControlsSubTab() {
         const d = await res.json();
         if (d.success) {
           showToast(d.message || `Sequence successfully reset to #${startNum}!`, "success");
-          loadCompanyInvoiceFormat(cId, pType, bType);
+          loadCompanyInvoiceFormat(cId, 'all', 'all', false);
         } else {
           showToast(d.error || "Reset failed", "error");
         }
@@ -2756,7 +2826,7 @@ async function loadControlsSubTab() {
         const d = await res.json();
         if (d.success) {
           showToast(d.message || `Resequenced ${d.updated_count || 0} invoices successfully!`, "success");
-          loadCompanyInvoiceFormat(cId, pType, bType);
+          loadCompanyInvoiceFormat(cId, 'all', 'all', false);
         } else {
           showToast(d.error || "Resequence failed", "error");
         }
@@ -2775,7 +2845,7 @@ async function loadControlsSubTab() {
       const cId = document.getElementById("ctrlInvCompanySelect")?.value;
       const pType = document.getElementById("ctrlInvPartyType")?.value || 'all';
       const bType = document.getElementById("ctrlInvBillingType")?.value || 'all';
-      loadCompanyInvoiceFormat(cId, pType, bType);
+      loadCompanyInvoiceFormat(cId, pType, bType, Boolean(activeEditSeriesKey));
       showToast("Invoice preview refreshed", "info");
     });
   }

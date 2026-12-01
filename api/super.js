@@ -477,7 +477,7 @@ module.exports = async function handler(req, res) {
           party_type: reqPartyType,
           billing_type: reqBillingType,
           series_key: reqSeriesKey,
-          series_name: exactRule?.series_name || resolvedRule?.series_name || '',
+          series_name: exactRule ? (exactRule.series_name || '') : '',
           exact_rule_exists: Boolean(exactRule) || (reqSeriesKey === 'all::all'),
           resolved_from_key: resolvedRule?.series_key || 'all::all',
           resolved_from_label: resolvedRule?.match_scope_label || 'Company Default Series',

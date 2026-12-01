@@ -5532,46 +5532,17 @@ async function loadSalesPOSSubTab() {
             </div>
           </div>
 
-          <!-- DYNAMIC INVOICE SERIES & BILLING CUSTOMIZATION BOX -->
+          <!-- DYNAMIC INVOICE SERIES PREVIEW BOX -->
           <div id="posBillingSeriesBox" style="background:linear-gradient(135deg,rgba(99,102,241,0.08),rgba(16,185,129,0.06));border:1.5px solid rgba(99,102,241,0.3);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span style="font-size:11.5px;font-weight:700;color:var(--primary);">🧾 Next Invoice #:</span>
                 <span id="posLiveInvPreviewText" style="font-family:'Fira Code',Courier,monospace;font-size:13.5px;font-weight:800;color:#4f46e5;background:var(--bg-primary);padding:2px 9px;border-radius:5px;border:1px solid rgba(99,102,241,0.4);">Loading...</span>
               </div>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span id="posLiveRuleBadge" class="badge badge-info" style="font-size:10.5px;font-weight:700;">Auto Series</span>
-                ${isSuper ? `<button type="button" id="posOpenSeriesCfgBtn" class="btn btn-xs btn-outline-primary" style="font-size:10.5px;padding:2px 7px;font-weight:700;" title="Configure series rule for this Party & Billing Type in Super Panel">⚙️ Series</button>` : ''}
-              </div>
-            </div>
-
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px;">
-              <div class="form-group" style="margin:0;">
-                <label class="form-label" style="font-size:11px;font-weight:700;margin-bottom:2px;">📄 Billing Document Action *</label>
-                <select id="posBillingDocMode" class="form-select" style="font-size:11.5px;font-weight:700;padding:5px 8px;">
-                  <option value="auto_order">✅ Confirm Order &amp; Pay Receipt</option>
-                  <option value="direct_invoice">🧾 Direct Tax Invoice Now</option>
-                  <option value="direct_dc">🚚 Confirm &amp; Issue DC Now</option>
-                  <option value="invoice_and_dc">🧾+🚚 Tax Invoice + DC Now</option>
-                </select>
-              </div>
-              <div class="form-group" style="margin:0;">
-                <label class="form-label" style="font-size:11px;font-weight:700;margin-bottom:2px;">📅 Bill / Invoice Date *</label>
-                <input type="date" id="posSaleDate" class="form-input" value="${new Date().toISOString().split('T')[0]}" style="font-size:12px;font-weight:600;padding:5px 8px;">
-              </div>
-            </div>
-
-            <div style="display:grid;grid-template-columns:${isSuper ? '1fr 1fr' : '1fr'};gap:8px;">
-              <div class="form-group" style="margin:0;">
-                <label class="form-label" style="font-size:11px;font-weight:600;margin-bottom:2px;">🗂️ Invoice Series Selection</label>
-                <select id="posSeriesSelect" class="form-select" style="font-size:11.5px;padding:4px 8px;">
-                  <option value="">⚡ Auto-Match by Party &amp; Billing Type</option>
-                </select>
-              </div>
               ${isSuper ? `
-                <div class="form-group" style="margin:0;">
-                  <label class="form-label" style="font-size:11px;font-weight:600;margin-bottom:2px;">👑 Custom Inv # Override</label>
-                  <input type="text" id="posManualInvNo" class="form-input" placeholder="Leave blank for auto-seq" style="font-size:11.5px;padding:4px 8px;font-family:monospace;">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span id="posLiveRuleBadge" class="badge badge-info" style="font-size:10.5px;font-weight:700;">Auto Series</span>
+                  <button type="button" id="posOpenSeriesCfgBtn" class="btn btn-xs btn-outline-primary" style="font-size:10.5px;padding:2px 7px;font-weight:700;" title="Configure series rule for this Party & Billing Type in Super Panel">⚙️ Series</button>
                 </div>
               ` : ''}
             </div>
@@ -5951,19 +5922,13 @@ async function loadSalesPOSSubTab() {
   leadPhoneInput?.addEventListener("input", checkLeadIncDisplay);
 
   let lastPosPreviewInvNo = '';
-  let lastPosAvailableSeries = [];
-  let userManuallyPickedDocMode = false;
 
-  async function refreshPosInvoicePreview(resetSeriesOverride = false) {
+  async function refreshPosInvoicePreview() {
     const pSel = document.getElementById("posPartyType");
     const sSel = document.getElementById("posSupplyType");
-    const dInp = document.getElementById("posSaleDate");
     const cSel = document.getElementById("posCompanySelect");
-    const seriesSel = document.getElementById("posSeriesSelect");
     const prevTxt = document.getElementById("posLiveInvPreviewText");
     const ruleBadge = document.getElementById("posLiveRuleBadge");
-
-    if (resetSeriesOverride && seriesSel) seriesSel.value = "";
 
     const targetComp = isSuper
       ? parseInt(cSel?.value || (selectedCompanyId !== "all" ? selectedCompanyId : (currentCompanies[0]?.id || 1)), 10)
@@ -5971,8 +5936,7 @@ async function loadSalesPOSSubTab() {
 
     const pType = pSel?.value || 'customer';
     const bType = sSel?.value || 'Direct Sale';
-    const bDate = dInp?.value || new Date().toISOString().split('T')[0];
-    const forcedKey = seriesSel?.value || '';
+    const bDate = new Date().toISOString().split('T')[0];
 
     if (prevTxt) prevTxt.textContent = "Calculating...";
 
@@ -5980,13 +5944,11 @@ async function loadSalesPOSSubTab() {
       companyId: targetComp,
       partyType: pType,
       billingType: bType,
-      date: bDate,
-      seriesKey: forcedKey
+      date: bDate
     });
 
     if (res && res.success) {
       lastPosPreviewInvNo = res.preview_invoice_no || '';
-      lastPosAvailableSeries = res.available_series || [];
 
       if (prevTxt) prevTxt.textContent = lastPosPreviewInvNo || 'Auto';
       if (ruleBadge && res.matched_rule) {
@@ -5997,15 +5959,6 @@ async function loadSalesPOSSubTab() {
           ? `Default Series (#${res.next_seq})`
           : `${pLbl} × ${bLbl} (#${res.next_seq})`;
       }
-
-      if (seriesSel) {
-        const curVal = seriesSel.value;
-        seriesSel.innerHTML = `<option value="">⚡ Auto-Match by Party &amp; Billing Type</option>` +
-          lastPosAvailableSeries.map(r => `<option value="${esc(r.series_key)}">${esc(r.party_type.toUpperCase())} × ${esc(r.billing_type)}${r.invoice_prefix ? ` [${esc(r.invoice_prefix)}]` : ''}</option>`).join("");
-        if (curVal && lastPosAvailableSeries.some(r => r.series_key === curVal)) {
-          seriesSel.value = curVal;
-        }
-      }
       updateSubmitButtonTextOnly();
     } else if (prevTxt) {
       prevTxt.textContent = "Auto";
@@ -6013,21 +5966,15 @@ async function loadSalesPOSSubTab() {
   }
 
   function getPosSubmitButtonLabel(isLossOverride = false) {
-    const modeSel = document.getElementById("posBillingDocMode");
     const pType = document.getElementById("posPartyType")?.value || 'customer';
-    const docMode = modeSel?.value || (pType === 'counter' ? 'direct_invoice' : 'auto_order');
     const previewSuffix = lastPosPreviewInvNo ? ` (${lastPosPreviewInvNo})` : '';
 
     if (isLossOverride) {
-      if (docMode === 'direct_invoice' || pType === 'counter') return `⚠️ Generate Tax Invoice${previewSuffix} at a Loss (Superadmin Override)`;
-      if (docMode === 'invoice_and_dc') return `⚠️ Generate Tax Invoice${previewSuffix} & DC at a Loss (Superadmin Override)`;
-      if (docMode === 'direct_dc') return `⚠️ Issue Delivery Challan at a Loss (Superadmin Override)`;
+      if (pType === 'counter') return `⚠️ Generate Tax Invoice${previewSuffix} at a Loss (Superadmin Override)`;
       return `⚠️ Confirm Order at a Loss (Superadmin Override)`;
     }
 
-    if (docMode === 'invoice_and_dc') return `🧾+🚚 Generate Tax Invoice${previewSuffix} & Issue DC`;
-    if (docMode === 'direct_invoice' || pType === 'counter') return `🧾 Complete Sale & Generate Tax Invoice${previewSuffix}`;
-    if (docMode === 'direct_dc') return `🚚 Confirm Order & Issue Delivery Challan`;
+    if (pType === 'counter') return `🧾 Complete Sale & Generate Tax Invoice${previewSuffix}`;
     return `✅ Confirm Order & Issue Payment Receipt`;
   }
 
@@ -6048,13 +5995,6 @@ async function loadSalesPOSSubTab() {
     refreshPosInvoicePreview();
   });
 
-  document.getElementById("posSaleDate")?.addEventListener("change", () => refreshPosInvoicePreview());
-  document.getElementById("posSeriesSelect")?.addEventListener("change", () => refreshPosInvoicePreview());
-  document.getElementById("posBillingDocMode")?.addEventListener("change", () => {
-    userManuallyPickedDocMode = true;
-    updateSubmitButtonTextOnly();
-    updateCartUI();
-  });
   document.getElementById("posOpenSeriesCfgBtn")?.addEventListener("click", () => {
     const compIdVal = document.getElementById("posCompanySelect")?.value || activeCompId;
     const pType = document.getElementById("posPartyType")?.value || 'customer';
@@ -6374,17 +6314,12 @@ async function loadSalesPOSSubTab() {
     partyTypeSel.value = savedPartyType;
     applyPartyTypeUI(savedPartyType);
 
-    const docModeSel = document.getElementById("posBillingDocMode");
-    if (docModeSel && savedPartyType === "counter") {
-      docModeSel.value = "direct_invoice";
-    }
-
     partyTypeSel.addEventListener("change", () => {
       const nextParty = partyTypeSel.value;
       localStorage.setItem("pos_party_type", nextParty);
       resetPartyFormFields();
 
-      // Smart pairing for Billing / Supply Type & Billing Document Mode
+      // Smart pairing for Billing / Supply Type
       const supSel = document.getElementById("posSupplyType");
       if (supSel) {
         if (nextParty === "dealer" && supSel.value === "Direct Sale") {
@@ -6398,17 +6333,8 @@ async function loadSalesPOSSubTab() {
         }
       }
 
-      if (docModeSel) {
-        if (nextParty === "counter") {
-          docModeSel.value = "direct_invoice";
-          userManuallyPickedDocMode = false;
-        } else if (!userManuallyPickedDocMode) {
-          docModeSel.value = "auto_order";
-        }
-      }
-
       applyPartyTypeUI(nextParty);
-      refreshPosInvoicePreview(true);
+      refreshPosInvoicePreview();
       updateCartUI();
     });
   }
@@ -8614,24 +8540,9 @@ async function loadSalesPOSSubTab() {
 
     const party_type = document.getElementById("posPartyType")?.value || "customer";
     const isCounterParty = (party_type === "counter");
-    const billingDocMode = isCounterParty
-      ? "direct_invoice"
-      : (document.getElementById("posBillingDocMode")?.value || "auto_order");
-    const shouldGenerateTaxInvoice = isCounterParty || billingDocMode === "direct_invoice" || billingDocMode === "invoice_and_dc";
-    const shouldGenerateDc = !isCounterParty && (billingDocMode === "direct_dc" || billingDocMode === "invoice_and_dc");
-    const saleDateVal = document.getElementById("posSaleDate")?.value || new Date().toISOString().split("T")[0];
-    const forcedSeriesKey = document.getElementById("posSeriesSelect")?.value || null;
-    const manualInvNo = isSuperAdminUser ? (document.getElementById("posManualInvNo")?.value || "").trim() : "";
-    const pendingAfterPay = Math.max(0, finalGrand - paidAmtVal);
-
-    if (shouldGenerateDc && !isSuperAdminUser) {
-      if (!shouldGenerateTaxInvoice && pendingAfterPay > 0.01) {
-        return showToast(`🔒 Cannot issue Delivery Challan without Tax Invoice when pending balance is ${formatCurrency(pendingAfterPay)}. Collect 100% payment, choose "Tax Invoice + DC", or ask Superadmin.`, "error");
-      }
-      if (shouldGenerateTaxInvoice && pendingAfterPay > 10000) {
-        return showToast(`🔒 Cannot issue Delivery Challan with pending balance of ${formatCurrency(pendingAfterPay)} (> ₹10,000 threshold). Only Superadmin can bypass.`, "error");
-      }
-    }
+    const shouldGenerateTaxInvoice = isCounterParty;
+    const shouldGenerateDc = false;
+    const saleDateVal = new Date().toISOString().split("T")[0];
 
     const customer_gstin = isCounterParty ? "" : (document.getElementById("posCustGstin")?.value || "").trim().toUpperCase();
     const dealer_id = party_type === "dealer" ? (document.getElementById("posdealerId")?.value || null) : null;
@@ -8679,10 +8590,8 @@ async function loadSalesPOSSubTab() {
       company_id: targetCompId,
       party_type: party_type,
       sale_date: saleDateVal,
-      series_key: forcedSeriesKey || null,
       generate_tax_invoice: shouldGenerateTaxInvoice,
       generate_dc: shouldGenerateDc,
-      custom_invoice_number: manualInvNo || null,
       customer_gstin: customer_gstin,
       dealer_id: dealer_id,
       supplier_id: supplier_id,
@@ -8804,17 +8713,11 @@ async function loadSalesPOSSubTab() {
         splitRowsData = [];
         document.getElementById("posCheckoutForm").reset();
 
-        // Restore persisted Party Type & default billing/date/series preview after form reset
+        // Restore persisted Party Type & live series preview after form reset
         const restoredParty = localStorage.getItem("pos_party_type") || "customer";
         const pSelReset = document.getElementById("posPartyType");
         if (pSelReset) pSelReset.value = restoredParty;
         applyPartyTypeUI(restoredParty);
-        const docModeReset = document.getElementById("posBillingDocMode");
-        if (docModeReset) docModeReset.value = restoredParty === "counter" ? "direct_invoice" : "auto_order";
-        const saleDateReset = document.getElementById("posSaleDate");
-        if (saleDateReset) saleDateReset.value = new Date().toISOString().split("T")[0];
-        const manualInvReset = document.getElementById("posManualInvNo");
-        if (manualInvReset) manualInvReset.value = "";
 
         ['note2000', 'note500', 'note200', 'note100', 'note50', 'note20', 'note10'].forEach(id => {
           const el = document.getElementById(id);
@@ -8826,7 +8729,7 @@ async function loadSalesPOSSubTab() {
         schemeSubFields.style.display = "none";
         leadIncGrp.style.display = "none";
         updateCartUI();
-        refreshPosInvoicePreview(true);
+        refreshPosInvoicePreview();
       } else {
         const errMsg = data.details ? (data.error + ": " + data.details) : (data.error || "Failed to process sale");
         showToast(errMsg, "error");

@@ -96,6 +96,12 @@ async function recordSalePaymentSafely(sql, payRow) {
 
 const { getSQL } = require("../shared/db");
 const {
+  ensureInvoiceSeriesSchema,
+  normalizePartyType,
+  normalizeBillingType,
+  makeSeriesKey,
+  loadCompanyInvoiceRules,
+  resolveInvoiceSeriesRule,
   formatDdmmyy,
   getCompanyBrandKey,
   getCompanyFamilyInfo,
@@ -156,6 +162,53 @@ module.exports = async function handler(req, res) {
         SELECT * FROM financers WHERE (company_id = ${compId} OR company_id IS NULL) AND is_active = true ORDER BY name ASC
       `;
       return res.status(200).json({ success: true, financers: finRows });
+    }
+
+    // ═══════════════ LIVE PREVIEW NEXT INVOICE NUMBER BY PARTY & BILLING TYPE ═══════════════
+    else if (action === "preview-next-invoice-number") {
+      const cId = parseInt(req.query.company_id || req.body?.company_id || user.company_id || 1, 10) || 1;
+      const pType = normalizePartyType(req.query.party_type || req.body?.party_type || 'customer');
+      const bType = normalizeBillingType(req.query.billing_type || req.body?.billing_type || req.query.supply_type || 'Direct Sale');
+      const dateVal = req.query.date || req.body?.date || new Date().toISOString().split('T')[0];
+      const isCustom = Boolean(req.query.is_custom === 'true' || req.body?.is_custom);
+      const customType = req.query.custom_type || req.body?.custom_type || null;
+      const forcedSeriesKey = req.query.series_key || req.body?.series_key || null;
+
+      await ensureInvoiceSeriesSchema(sql);
+      const [seqRes, loadedRules] = await Promise.all([
+        getNextFamilyInvoiceNumber(sql, cId, dateVal, {
+          partyType: pType,
+          billingType: bType,
+          isCustom,
+          customType,
+          forcedSeriesKey
+        }),
+        loadCompanyInvoiceRules(sql, cId)
+      ]);
+
+      return res.status(200).json({
+        success: true,
+        preview_invoice_no: seqRes.invNo,
+        next_seq: seqRes.nextSeq,
+        series_key: seqRes.seriesKey || 'all::all',
+        matched_rule: seqRes.matchedRule ? {
+          series_key: seqRes.matchedRule.series_key,
+          party_type: seqRes.matchedRule.party_type,
+          billing_type: seqRes.matchedRule.billing_type,
+          series_name: seqRes.matchedRule.series_name || '',
+          match_scope: seqRes.matchedRule.match_scope || 'company_default',
+          match_scope_label: seqRes.matchedRule.match_scope_label || 'Company Default Series',
+          invoice_prefix: seqRes.matchedRule.invoice_prefix || '',
+          invoice_from_date: seqRes.matchedRule.invoice_from_date || null
+        } : null,
+        available_series: (loadedRules.rules || []).map(r => ({
+          series_key: r.series_key,
+          party_type: r.party_type,
+          billing_type: r.billing_type,
+          series_name: r.series_name || '',
+          invoice_prefix: r.invoice_prefix || ''
+        }))
+      });
     }
 
     // ═══════════════ UPDATE INCENTIVE ═══════════════
@@ -782,16 +835,41 @@ module.exports = async function handler(req, res) {
       }
 
       const isCounter = (party_type === 'counter' || (customer_name && customer_name.trim().toLowerCase() === 'counter customer'));
+      const shouldGenerateTaxInvoice = (party_type === "counter" || isCounter || req.body.generate_tax_invoice === true);
+      const shouldGenerateDc = (req.body.generate_dc === true);
 
       // Fetch company for sequential numbering and tax state calculation
       const compArr = await sql`SELECT * FROM companies WHERE id = ${compId}`;
       const company = compArr[0] || {};
 
-      // Sequential invoice number across parent and child branches sharing the same company GST number
-      const { invNo } = await getNextFamilyInvoiceNumber(sql, compId, sale_date);
+      await ensureInvoiceSeriesSchema(sql);
+      const effPartyType = normalizePartyType(party_type || (isCounter ? 'counter' : 'customer'));
+      const effBillingType = normalizeBillingType(supply_type || 'Direct Sale');
+      const forcedSeriesKey = req.body.series_key || null;
 
-      const isCounterParty = (party_type === "counter" || req.body.generate_tax_invoice === true);
-      const shouldGenerateDc = (req.body.generate_dc === true);
+      // Sequential invoice number scoped by Party Type & Billing Type (and family GSTIN)
+      let invSeqRes = await getNextFamilyInvoiceNumber(sql, compId, sale_date, {
+        partyType: effPartyType,
+        billingType: effBillingType,
+        forcedSeriesKey
+      });
+      let invNo = invSeqRes.invNo;
+      let resolvedSeriesKey = invSeqRes.seriesKey || 'all::all';
+      let isManualNumber = false;
+
+      // Superadmin optional manual invoice number override while billing
+      if (user.role === "superadmin" && req.body.custom_invoice_number && String(req.body.custom_invoice_number).trim() !== '') {
+        const manualInvStr = String(req.body.custom_invoice_number).trim();
+        const dupManual = await sql`
+          SELECT id FROM invoices WHERE company_id = ${compId} AND invoice_number = ${manualInvStr} LIMIT 1
+        `;
+        if (dupManual.length > 0) {
+          return res.status(400).json({ error: `Invoice number '${manualInvStr}' already exists in this company.` });
+        }
+        invNo = manualInvStr;
+        isManualNumber = true;
+      }
+
       let dcNo = null;
       if (shouldGenerateDc) {
         dcNo = await getNextFamilyDcNumber(sql, compId);
@@ -979,7 +1057,7 @@ module.exports = async function handler(req, res) {
             ${bank_sub_type || null}, ${effectiveUtr}, ${cheque_dd_no || null},
             ${cheque_dd_date || null}, ${receiving_bank || null}, ${bank_account_id ? parseInt(bank_account_id) : null}, ${termsSnapshot},
             ${financer_id ? parseInt(financer_id) : null}, ${finance_amount ? parseFloat(finance_amount) : 0}, ${discVal}, ${vip_perk_notes || null}, ${user.id},
-            ${isCounter ? invNo : null}, ${isCounter ? invDateVal : null}, ${warrantyTermVal}, ${warrantyMonthsVal},
+            ${shouldGenerateTaxInvoice ? invNo : null}, ${shouldGenerateTaxInvoice ? invDateVal : null}, ${warrantyTermVal}, ${warrantyMonthsVal},
             ${denomJson}::jsonb
           )
           RETURNING *
@@ -1009,7 +1087,7 @@ module.exports = async function handler(req, res) {
               ${bank_sub_type || null}, ${effectiveUtr}, ${cheque_dd_no || null},
               ${cheque_dd_date || null}, ${receiving_bank || null}, ${bank_account_id ? parseInt(bank_account_id) : null}, ${termsSnapshot},
               ${financer_id ? parseInt(financer_id) : null}, ${finance_amount ? parseFloat(finance_amount) : 0}, ${discVal}, ${vip_perk_notes || null}, ${user.id},
-              ${isCounter ? invNo : null}, ${isCounter ? invDateVal : null}, ${warrantyTermVal}, ${warrantyMonthsVal},
+              ${shouldGenerateTaxInvoice ? invNo : null}, ${shouldGenerateTaxInvoice ? invDateVal : null}, ${warrantyTermVal}, ${warrantyMonthsVal},
               ${denomJson}
             )
             RETURNING *
@@ -1038,7 +1116,7 @@ module.exports = async function handler(req, res) {
               ${bank_sub_type || null}, ${effectiveUtr}, ${cheque_dd_no || null},
               ${cheque_dd_date || null}, ${receiving_bank || null}, ${bank_account_id ? parseInt(bank_account_id) : null}, ${termsSnapshot},
               ${financer_id ? parseInt(financer_id) : null}, ${finance_amount ? parseFloat(finance_amount) : 0}, ${discVal}, ${vip_perk_notes || null}, ${user.id},
-              ${isCounter ? invNo : null}, ${isCounter ? invDateVal : null}, ${warrantyTermVal}, ${warrantyMonthsVal}
+              ${shouldGenerateTaxInvoice ? invNo : null}, ${shouldGenerateTaxInvoice ? invDateVal : null}, ${warrantyTermVal}, ${warrantyMonthsVal}
             )
             RETURNING *
           `;
@@ -1064,23 +1142,25 @@ module.exports = async function handler(req, res) {
         `;
       } catch (_) {}
 
-      // If counter customer, auto insert Tax Invoice record into invoices table
-      if (isCounter) {
+      // If generating Tax Invoice directly on POS sale (Counter Quick Bill or Direct Tax Invoice mode), record in invoices table
+      if (shouldGenerateTaxInvoice) {
         try {
           await sql`
             INSERT INTO invoices (
               company_id, invoice_number, invoice_date, sale_id, customer_id, taxable_total,
               cgst_total, sgst_total, igst_total, tax_total, grand_total, is_finalized,
-              discount_amount, discount_type, discount_value
+              discount_amount, discount_type, discount_value,
+              series_key, party_type, billing_type, is_manual_number
             ) VALUES (
               ${compId}, ${invNo}, ${invDateVal}, ${newSale[0].id},
               ${finalCustId ? parseInt(finalCustId) : null}, ${taxableSum}, ${cgst}, ${sgst},
               ${igst}, ${taxSum}, ${grandTotal}, true,
-              ${discVal}, ${req.body.discount_type || 'flat'}, ${parseFloat(req.body.discount_value || 0)}
+              ${discVal}, ${req.body.discount_type || 'flat'}, ${parseFloat(req.body.discount_value || 0)},
+              ${resolvedSeriesKey}, ${effPartyType}, ${effBillingType}, ${isManualNumber}
             )
           `;
         } catch (invErr) {
-          console.error("Auto counter invoice insertion error:", invErr);
+          console.error("Direct invoice insertion error:", invErr);
         }
       }
 
@@ -1200,12 +1280,13 @@ module.exports = async function handler(req, res) {
         items: items,
         payments: createdPayments,
         initial_receipt: createdPayments[0] || null,
-        is_direct_invoice: isCounter,
-        invoice_number: isCounter ? invNo : null,
+        is_direct_invoice: shouldGenerateTaxInvoice,
+        invoice_number: shouldGenerateTaxInvoice ? invNo : null,
+        series_key: resolvedSeriesKey,
         challan_number: dcNo,
-        message: isCounter 
-          ? `Tax Invoice #${invNo} generated directly for Counter Customer!`
-          : `Order #${newSale[0].id} confirmed successfully! Payment Receipt issued.`
+        message: shouldGenerateTaxInvoice 
+          ? `Tax Invoice #${invNo} generated directly${dcNo ? ` with DC #${dcNo}` : ''}!`
+          : `Order #${newSale[0].id} confirmed successfully${dcNo ? ` with DC #${dcNo}` : ''}! Payment Receipt issued.`
       });
     }
 
@@ -1239,10 +1320,27 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS custom_meta_json TEXT`;
       } catch (e) {}
 
-      // Format custom invoice serial number
+      await ensureInvoiceSeriesSchema(sql);
+
+      // Format custom invoice serial number (check if Custom Invoice rule is configured in Super Panel)
       let invNo = invoice_number ? String(invoice_number).trim() : null;
+      let customSeriesKey = 'all::Custom Invoice';
+      const effCustomBilling = custom_type ? String(custom_type).trim() : 'Custom Invoice';
+      let isManualCustomNo = Boolean(invNo);
       if (!invNo) {
-        invNo = await getNextFamilyCustomInvoiceNumber(sql, compId);
+        const customSeqRes = await getNextFamilyInvoiceNumber(sql, compId, sale_date, {
+          partyType: req.body.party_type || 'all',
+          billingType: req.body.billing_type || 'Custom Invoice',
+          isCustom: true,
+          customType: effCustomBilling,
+          forcedSeriesKey: req.body.series_key || null
+        });
+        if (customSeqRes && customSeqRes.isExplicitCustomSeriesRule) {
+          invNo = customSeqRes.invNo;
+          customSeriesKey = customSeqRes.seriesKey;
+        } else {
+          invNo = await getNextFamilyCustomInvoiceNumber(sql, compId);
+        }
       }
 
       // Calculate totals
@@ -1347,10 +1445,12 @@ module.exports = async function handler(req, res) {
       await sql`
         INSERT INTO invoices (
           company_id, invoice_number, invoice_date, sale_id, taxable_total,
-          cgst_total, sgst_total, igst_total, tax_total, grand_total, is_finalized
+          cgst_total, sgst_total, igst_total, tax_total, grand_total, is_finalized,
+          series_key, party_type, billing_type, is_manual_number
         ) VALUES (
           ${compId}, ${invNo}, ${sale_date || 'NOW()'}, ${saleId}, ${taxableSum},
-          ${cgstSum}, ${sgstSum}, ${igstSum}, ${totalTax}, ${computedGrandTotal}, true
+          ${cgstSum}, ${sgstSum}, ${igstSum}, ${totalTax}, ${computedGrandTotal}, true,
+          ${customSeriesKey}, ${normalizePartyType(req.body.party_type || 'all')}, ${effCustomBilling}, ${isManualCustomNo}
         )
       `;
 
@@ -1733,8 +1833,33 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // Sequential invoice number across parent and child branches sharing the same company GST number
-      const { invNo } = await getNextFamilyInvoiceNumber(sql, compId, invDate);
+      await ensureInvoiceSeriesSchema(sql);
+
+      const effPartyType = normalizePartyType(req.body.party_type || sale.party_type || 'customer');
+      const effBillingType = normalizeBillingType(req.body.billing_type || sale.supply_type || 'Direct Sale');
+      const forcedSeriesKey = req.body.series_key || null;
+
+      // Sequential invoice number scoped by Party Type & Billing Type (and family GSTIN)
+      let invSeqRes = await getNextFamilyInvoiceNumber(sql, compId, invDate, {
+        partyType: effPartyType,
+        billingType: effBillingType,
+        forcedSeriesKey
+      });
+      let invNo = invSeqRes.invNo;
+      let resolvedSeriesKey = invSeqRes.seriesKey || 'all::all';
+      let isManualNum = false;
+
+      if (user.role === "superadmin" && req.body.custom_invoice_number && String(req.body.custom_invoice_number).trim() !== '') {
+        const manualInv = String(req.body.custom_invoice_number).trim();
+        const dupManual = await sql`
+          SELECT id FROM invoices WHERE company_id = ${compId} AND invoice_number = ${manualInv} LIMIT 1
+        `;
+        if (dupManual.length > 0) {
+          return res.status(400).json({ error: `Invoice number '${manualInv}' already exists in this company.` });
+        }
+        invNo = manualInv;
+        isManualNum = true;
+      }
 
       let taxableTotal = parseFloat(sale.taxable_amount || sale.total_amount || 0);
       let taxTotal = parseFloat(sale.tax_amount || 0);
@@ -1813,20 +1938,24 @@ module.exports = async function handler(req, res) {
         INSERT INTO invoices (
           company_id, invoice_number, invoice_date, sale_id, customer_id, taxable_total,
           cgst_total, sgst_total, igst_total, tax_total, grand_total, is_finalized,
-          discount_amount, discount_type, discount_value
+          discount_amount, discount_type, discount_value,
+          series_key, party_type, billing_type, is_manual_number
         ) VALUES (
           ${compId}, ${invNo}, ${invDate}, ${sale.id},
           ${sale.customer_id ? parseInt(sale.customer_id) : null}, ${taxableTotal}, ${cgstTotal}, ${sgstTotal},
           ${igstTotal}, ${taxTotal}, ${grandTotal}, true,
-          ${parseFloat(sale.discount_amount || 0)}, ${sale.discount_type || 'flat'}, ${parseFloat(sale.discount_value || 0)}
+          ${parseFloat(sale.discount_amount || 0)}, ${sale.discount_type || 'flat'}, ${parseFloat(sale.discount_value || 0)},
+          ${resolvedSeriesKey}, ${effPartyType}, ${effBillingType}, ${isManualNum}
         )
       `;
 
-      // Update sales table with invoice_number and invoice_date
+      // Update sales table with invoice_number and invoice_date (and party/supply type if updated)
       await sql`
         UPDATE sales SET
           invoice_number = ${invNo},
-          invoice_date = ${invDate}
+          invoice_date = ${invDate},
+          party_type = ${effPartyType},
+          supply_type = ${effBillingType}
         WHERE id = ${sale.id}
       `;
 
@@ -1987,6 +2116,7 @@ module.exports = async function handler(req, res) {
     // ═══════════════ INVOICES LIST ═══════════════
     else if (action === "invoices-list") {
       try {
+        await ensureInvoiceSeriesSchema(sql);
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
@@ -1995,14 +2125,41 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
       } catch (_) {}
 
-      // Auto-heal and maintain continuous sequential numbering across branch families
-      await resequenceInvoices(sql, null);
+      // Sync sales.invoice_number with invoices table; resequence only if explicitly requested or duplicates exist
+      try {
+        await sql`
+          UPDATE sales s
+          SET invoice_number = i.invoice_number,
+              invoice_date = COALESCE(s.invoice_date, i.invoice_date)
+          FROM invoices i
+          WHERE i.sale_id = s.id
+            AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.invoice_number != i.invoice_number)
+        `;
+      } catch (_) {}
+
+      if (req.query.resync === "true" || req.query.resequence === "true") {
+        await resequenceInvoices(sql, isAll ? null : parseInt(compQuery));
+      } else {
+        try {
+          const dupCheck = await sql`
+            SELECT company_id, invoice_number FROM invoices 
+            WHERE invoice_number IS NOT NULL AND invoice_number != ''
+            GROUP BY company_id, invoice_number HAVING COUNT(*) > 1 LIMIT 1
+          `;
+          if (dupCheck.length > 0) {
+            await resequenceInvoices(sql, dupCheck[0].company_id);
+          }
+        } catch (_) {}
+      }
 
       try {
         let rows;
         if (isAll) {
           rows = await sql`
-            SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type, s.party_type,
+            SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
+                   COALESCE(i.party_type, s.party_type, 'customer') as party_type,
+                   COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
+                   s.supply_type,
                    COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                    COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                    COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
@@ -2026,7 +2183,10 @@ module.exports = async function handler(req, res) {
           `;
         } else {
           rows = await sql`
-            SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type, s.party_type,
+            SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
+                   COALESCE(i.party_type, s.party_type, 'customer') as party_type,
+                   COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
+                   s.supply_type,
                    COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                    COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                    COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
@@ -2169,11 +2329,14 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note_date DATE;`;
       } catch (_) {}
 
+      const invNoChanged = newInvNo !== currentInv.invoice_number;
+
       // Update invoices table
       await sql`
         UPDATE invoices SET
           invoice_number = ${newInvNo},
           invoice_date = ${newInvDate},
+          is_manual_number = CASE WHEN ${invNoChanged} THEN true ELSE COALESCE(is_manual_number, false) END,
           delivery_note = COALESCE(${delivery_note !== undefined ? delivery_note : null}, delivery_note),
           delivery_note_date = COALESCE(${newDelivDate}, delivery_note_date),
           motor_vehicle_no = COALESCE(${motor_vehicle_no !== undefined ? motor_vehicle_no : null}, motor_vehicle_no),
@@ -2371,6 +2534,7 @@ module.exports = async function handler(req, res) {
       const invObj = invRows[0];
       const compId = invObj.company_id;
       const saleId = invObj.sale_id;
+      const seriesFilter = invObj.series_key || null;
 
       // Restore inventory stock for sale items if linked to a sale
       if (saleId) {
@@ -2391,8 +2555,8 @@ module.exports = async function handler(req, res) {
 
       await sql`DELETE FROM invoices WHERE id = ${invId}`;
 
-      // Re-sequence remaining invoices so numbers stay gapless and strictly sequential
-      await resequenceInvoices(sql, compId);
+      // Re-sequence remaining invoices within THIS series only so numbers stay gapless
+      await resequenceInvoices(sql, compId, null, seriesFilter);
 
       return res.status(200).json({ success: true, message: "Invoice & sale deleted, product stock restored to inventory, and remaining invoice numbers re-sequenced successfully!" });
     }

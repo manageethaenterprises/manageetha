@@ -197,6 +197,79 @@ function getIndianFinancialYear(dateVal) {
   };
 }
 
+// ── Party Type & Billing Type Normalizers ──
+let _seriesSchemaPromise = null;
+
+async function ensureInvoiceSeriesSchema(sql) {
+  if (_seriesSchemaPromise) return _seriesSchemaPromise;
+  _seriesSchemaPromise = (async () => {
+    try {
+      await sql`
+        CREATE TABLE IF NOT EXISTS invoice_series_rules (
+          id SERIAL PRIMARY KEY,
+          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+          party_type VARCHAR(50) NOT NULL DEFAULT 'all',
+          billing_type VARCHAR(80) NOT NULL DEFAULT 'all',
+          series_name VARCHAR(120),
+          invoice_format_enabled BOOLEAN DEFAULT true,
+          invoice_prefix VARCHAR(50) DEFAULT '',
+          invoice_separator VARCHAR(10) DEFAULT '/',
+          invoice_year_format VARCHAR(30) DEFAULT 'NONE',
+          invoice_month_format VARCHAR(20) DEFAULT 'NONE',
+          invoice_date_format VARCHAR(20) DEFAULT 'NONE',
+          invoice_padding_digits INT DEFAULT 0,
+          invoice_start_number INT DEFAULT 1,
+          invoice_from_date DATE DEFAULT CURRENT_DATE,
+          invoice_suffix VARCHAR(50),
+          invoice_custom_template VARCHAR(150),
+          is_active BOOLEAN DEFAULT true,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+      `;
+      await sql`ALTER TABLE invoice_series_rules DROP CONSTRAINT IF EXISTS inv_series_comp_party_bill_uniq`;
+      await sql`ALTER TABLE invoice_series_rules ADD CONSTRAINT inv_series_comp_party_bill_uniq UNIQUE (company_id, party_type, billing_type)`;
+      await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS series_key VARCHAR(150);`;
+      await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS party_type VARCHAR(50);`;
+      await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS billing_type VARCHAR(80);`;
+      await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_manual_number BOOLEAN DEFAULT false;`;
+      await sql`ALTER TABLE company_invoice_formats ADD COLUMN IF NOT EXISTS party_type VARCHAR(50) DEFAULT 'all';`;
+      await sql`ALTER TABLE company_invoice_formats ADD COLUMN IF NOT EXISTS billing_type VARCHAR(80) DEFAULT 'all';`;
+    } catch (err) {
+      // Reset promise on transient error so next call can retry
+      _seriesSchemaPromise = null;
+      console.warn("ensureInvoiceSeriesSchema warning:", err.message);
+    }
+  })();
+  return _seriesSchemaPromise;
+}
+
+function normalizePartyType(val) {
+  const raw = String(val || 'all').trim().toLowerCase();
+  if (!raw || raw === 'all' || raw === 'default') return 'all';
+  if (raw.includes('counter')) return 'counter';
+  if (raw.includes('dealer')) return 'dealer';
+  if (raw.includes('supplier')) return 'supplier';
+  if (raw.includes('customer') || raw.includes('walk')) return 'customer';
+  return raw;
+}
+
+function normalizeBillingType(val) {
+  const raw = String(val || 'all').trim();
+  const low = raw.toLowerCase();
+  if (!low || low === 'all' || low === 'default') return 'all';
+  if (low === 'direct sale' || low === 'direct') return 'Direct Sale';
+  if (low === 'sub dealer' || low === 'subdealer' || low === 'sub_dealer') return 'Sub Dealer';
+  if (low === 'dealer sale' || low === 'dealer_sale') return 'Dealer Sale';
+  if (low.includes('subsidy') || low.includes('dept') || low.includes('department')) return 'Department Subsidy Scheme';
+  if (low === 'custom invoice' || low === 'custom') return 'Custom Invoice';
+  return raw;
+}
+
+function makeSeriesKey(partyType = 'all', billingType = 'all') {
+  return `${normalizePartyType(partyType)}::${normalizeBillingType(billingType)}`;
+}
+
 // ── Flexible Custom Invoice Number Formatter ──
 function formatInvoiceNumber(settings = {}, seqNumber = 1, dateVal = null, compName = '') {
   const fyInfo = getIndianFinancialYear(dateVal);
@@ -285,21 +358,56 @@ function formatInvoiceNumber(settings = {}, seqNumber = 1, dateVal = null, compN
   return res;
 }
 
-// ── Invoices Sequence (Continuous, Custom-Formatted & ITR/GST Compliant) ──
-async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
-  const targetId = parseInt(compId) || 1;
-  const familyInfo = await getCompanyFamilyInfo(sql, targetId);
-  const familyCompIds = (familyInfo && familyInfo.familyCompIds && familyInfo.familyCompIds.length > 0)
-    ? familyInfo.familyCompIds
-    : [targetId];
-  const comp4Letter = familyInfo ? familyInfo.comp4Letter : 'GEET';
-  const ddmmyy = formatDdmmyy(dateVal);
+// ── Extract numeric sequence from an existing formatted invoice string ──
+function extractSeqFromInvoiceNumber(invNumberStr, rule = {}) {
+  if (!invNumberStr) return null;
+  let invStr = String(invNumberStr).trim();
+  const suffixToStrip = rule.invoice_suffix ? String(rule.invoice_suffix).trim() : '';
+  if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
+    invStr = invStr.slice(0, -suffixToStrip.length).trim();
+  }
 
-  // Fetch company invoice format configuration (with parent-branch fallback inheritance)
-  let compSettings = null;
-  let targetCompName = familyInfo.rootName || 'GEETHA ENTERPRISES';
+  // If custom template places {PAD} or {SEQ} before other tokens, extract its capture group
+  if (rule.invoice_custom_template && String(rule.invoice_custom_template).trim() !== '') {
+    const tpl = String(rule.invoice_custom_template).trim();
+    const seqTokenMatch = tpl.match(/\{(PAD|SEQ)\}/i);
+    if (seqTokenMatch) {
+      try {
+        const escaped = tpl
+          .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/\\\{(PAD|SEQ)\\\}/i, '(\\d+)')
+          .replace(/\\\{[A-Z_]+\\\}/gi, '.*?');
+        const re = new RegExp(`^${escaped}$`, 'i');
+        const m = String(invNumberStr).trim().match(re);
+        if (m && m[1]) {
+          const parsed = parseInt(m[1], 10);
+          if (!isNaN(parsed)) return parsed;
+        }
+      } catch (_) {}
+    }
+  }
+
+  const match = invStr.match(/(\d+)(?:[^\d]*)$/);
+  if (match) {
+    const num = parseInt(match[1], 10);
+    if (!isNaN(num)) return num;
+  }
+  return null;
+}
+
+// ── Load all effective series rules for a company (with parent inheritance) ──
+async function loadCompanyInvoiceRules(sql, compId, familyInfo = null) {
+  await ensureInvoiceSeriesSchema(sql);
+  const targetId = parseInt(compId, 10) || 1;
+  const fInfo = familyInfo || await getCompanyFamilyInfo(sql, targetId);
+  const rootParentId = fInfo?.rootParentId || targetId;
+  const isChild = Boolean(rootParentId && rootParentId !== targetId);
+
+  let compRows = [];
+  let parentRows = [];
+  let ruleRows = [];
   try {
-    const [cRows, pRows] = await Promise.all([
+    [compRows, parentRows, ruleRows] = await Promise.all([
       sql`
         SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
                invoice_month_format, invoice_date_format, invoice_separator,
@@ -308,50 +416,242 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
         FROM companies
         WHERE id = ${targetId}
       `,
-      (familyInfo && familyInfo.rootParentId && familyInfo.rootParentId !== targetId)
+      isChild
         ? sql`
             SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
                    invoice_month_format, invoice_date_format, invoice_separator,
                    invoice_padding_digits, invoice_start_number, invoice_from_date,
                    invoice_suffix, invoice_custom_template
             FROM companies
-            WHERE id = ${familyInfo.rootParentId}
+            WHERE id = ${rootParentId}
           `
-        : Promise.resolve([])
+        : Promise.resolve([]),
+      sql`
+        SELECT * FROM invoice_series_rules
+        WHERE company_id = ANY(${isChild ? [targetId, rootParentId] : [targetId]})
+          AND is_active = true
+        ORDER BY id ASC
+      `
     ]);
-
-    const p = (pRows && pRows.length > 0) ? pRows[0] : null;
-    const c = (cRows && cRows.length > 0) ? cRows[0] : null;
-
-    if (p || c) {
-      compSettings = { ...(p || {}), ...(c || {}) };
-      targetCompName = compSettings.name || targetCompName;
-
-      // Inherit parent's sequence formatting settings
-      if (p) {
-        if (p.invoice_prefix !== undefined && p.invoice_prefix !== null) {
-          compSettings.invoice_prefix = p.invoice_prefix;
-        }
-        if (p.invoice_year_format !== undefined && p.invoice_year_format !== null) {
-          compSettings.invoice_year_format = p.invoice_year_format;
-        }
-        if (p.invoice_separator !== undefined && p.invoice_separator !== null) {
-          compSettings.invoice_separator = p.invoice_separator;
-        }
-        if (p.invoice_padding_digits !== undefined && p.invoice_padding_digits !== null) {
-          compSettings.invoice_padding_digits = p.invoice_padding_digits;
-        }
-        if (p.invoice_start_number) {
-          compSettings.invoice_start_number = p.invoice_start_number;
-        }
-        if (p.invoice_from_date) {
-          compSettings.invoice_from_date = p.invoice_from_date;
-        }
-      }
-    }
-  } catch (schemaErr) {
-    console.warn("Notice: companies table invoice columns being initialized:", schemaErr.message);
+  } catch (err) {
+    console.warn("loadCompanyInvoiceRules notice:", err.message);
   }
+
+  const c = compRows[0] || null;
+  const p = parentRows[0] || null;
+
+  // Build base company default rule from companies table
+  let baseComp = null;
+  if (p || c) {
+    baseComp = { ...(p || {}), ...(c || {}) };
+    if (p) {
+      if (p.invoice_prefix !== undefined && p.invoice_prefix !== null) baseComp.invoice_prefix = p.invoice_prefix;
+      if (p.invoice_year_format !== undefined && p.invoice_year_format !== null) baseComp.invoice_year_format = p.invoice_year_format;
+      if (p.invoice_month_format !== undefined && p.invoice_month_format !== null) baseComp.invoice_month_format = p.invoice_month_format;
+      if (p.invoice_date_format !== undefined && p.invoice_date_format !== null) baseComp.invoice_date_format = p.invoice_date_format;
+      if (p.invoice_separator !== undefined && p.invoice_separator !== null) baseComp.invoice_separator = p.invoice_separator;
+      if (p.invoice_padding_digits !== undefined && p.invoice_padding_digits !== null) baseComp.invoice_padding_digits = p.invoice_padding_digits;
+      if (p.invoice_start_number) baseComp.invoice_start_number = p.invoice_start_number;
+      if (p.invoice_from_date) baseComp.invoice_from_date = p.invoice_from_date;
+      if (p.invoice_suffix !== undefined) baseComp.invoice_suffix = p.invoice_suffix;
+      if (p.invoice_custom_template !== undefined) baseComp.invoice_custom_template = p.invoice_custom_template;
+    }
+  }
+
+  // Merge rules: rootParentId rules provide family baseline, targetId rules override if distinct
+  const mergedMap = new Map();
+  if (baseComp) {
+    const defKey = 'all::all';
+    mergedMap.set(defKey, {
+      id: null,
+      company_id: targetId,
+      party_type: 'all',
+      billing_type: 'all',
+      series_key: defKey,
+      series_name: 'Company Default Series',
+      invoice_format_enabled: baseComp.invoice_format_enabled !== false,
+      invoice_prefix: baseComp.invoice_prefix !== null && baseComp.invoice_prefix !== undefined ? baseComp.invoice_prefix : '',
+      invoice_separator: baseComp.invoice_separator !== undefined && baseComp.invoice_separator !== null ? baseComp.invoice_separator : '/',
+      invoice_year_format: baseComp.invoice_year_format || 'NONE',
+      invoice_month_format: baseComp.invoice_month_format || 'NONE',
+      invoice_date_format: baseComp.invoice_date_format || 'NONE',
+      invoice_padding_digits: baseComp.invoice_padding_digits !== null && baseComp.invoice_padding_digits !== undefined ? parseInt(baseComp.invoice_padding_digits, 10) : 0,
+      invoice_start_number: baseComp.invoice_start_number !== null && baseComp.invoice_start_number !== undefined ? parseInt(baseComp.invoice_start_number, 10) : 1,
+      invoice_from_date: baseComp.invoice_from_date || null,
+      invoice_suffix: baseComp.invoice_suffix || '',
+      invoice_custom_template: baseComp.invoice_custom_template || '',
+      is_default_fallback: true
+    });
+  }
+
+  // Apply rootParentId rules first, then targetId rules
+  const orderedRules = [
+    ...ruleRows.filter(r => parseInt(r.company_id, 10) === rootParentId),
+    ...(isChild ? ruleRows.filter(r => parseInt(r.company_id, 10) === targetId) : [])
+  ];
+
+  for (const r of orderedRules) {
+    const pT = normalizePartyType(r.party_type);
+    const bT = normalizeBillingType(r.billing_type);
+    const sKey = makeSeriesKey(pT, bT);
+    mergedMap.set(sKey, {
+      ...r,
+      party_type: pT,
+      billing_type: bT,
+      series_key: sKey,
+      invoice_format_enabled: r.invoice_format_enabled !== false,
+      invoice_prefix: r.invoice_prefix !== null && r.invoice_prefix !== undefined ? r.invoice_prefix : '',
+      invoice_separator: r.invoice_separator !== undefined && r.invoice_separator !== null ? r.invoice_separator : '/',
+      invoice_year_format: r.invoice_year_format || 'NONE',
+      invoice_month_format: r.invoice_month_format || 'NONE',
+      invoice_date_format: r.invoice_date_format || 'NONE',
+      invoice_padding_digits: r.invoice_padding_digits !== null && r.invoice_padding_digits !== undefined ? parseInt(r.invoice_padding_digits, 10) : 0,
+      invoice_start_number: r.invoice_start_number !== null && r.invoice_start_number !== undefined ? parseInt(r.invoice_start_number, 10) : 1,
+      invoice_suffix: r.invoice_suffix || '',
+      invoice_custom_template: r.invoice_custom_template || '',
+      is_default_fallback: false
+    });
+  }
+
+  return {
+    rules: Array.from(mergedMap.values()),
+    rulesMap: mergedMap,
+    compName: (c?.name || p?.name || fInfo?.rootName || 'GEETHA ENTERPRISES'),
+    familyInfo: fInfo
+  };
+}
+
+// ── Resolve the single best matching series rule using 4-tier specificity ──
+function resolveInvoiceSeriesRule(rulesList = [], partyType = 'all', billingType = 'all', isCustom = false, customType = null) {
+  const pT = normalizePartyType(partyType);
+  let bT = normalizeBillingType(billingType);
+  if (isCustom && (!billingType || normalizeBillingType(billingType) === 'all')) {
+    bT = customType ? normalizeBillingType(customType) : 'Custom Invoice';
+  }
+
+  const candidates = [];
+  // Tier 1: Exact Party + Billing match
+  if (pT !== 'all' && bT !== 'all') {
+    candidates.push({ key: makeSeriesKey(pT, bT), scope: 'exact', scopeLabel: 'Exact Party + Billing Rule' });
+  }
+  // If custom invoice has a specific sub-type (e.g. 'rent'), also check 'Custom Invoice'
+  if (isCustom && bT !== 'Custom Invoice') {
+    if (pT !== 'all') {
+      candidates.push({ key: makeSeriesKey(pT, 'Custom Invoice'), scope: 'exact_custom', scopeLabel: 'Party + Custom Invoice Rule' });
+    }
+  }
+  // Tier 2: Party-specific rule (all billing types)
+  if (pT !== 'all') {
+    candidates.push({ key: makeSeriesKey(pT, 'all'), scope: 'party_default', scopeLabel: 'Party Type Series Rule' });
+  }
+  // Tier 3: Billing-specific rule (all parties)
+  if (bT !== 'all') {
+    candidates.push({ key: makeSeriesKey('all', bT), scope: 'billing_default', scopeLabel: 'Billing / Supply Type Series Rule' });
+  }
+  if (isCustom && bT !== 'Custom Invoice') {
+    candidates.push({ key: makeSeriesKey('all', 'Custom Invoice'), scope: 'billing_default', scopeLabel: 'Custom Invoice Series Rule' });
+  }
+  // Tier 4: Company Default fallback
+  candidates.push({ key: 'all::all', scope: 'company_default', scopeLabel: 'Company Default Series' });
+
+  for (const cand of candidates) {
+    const found = rulesList.find(r => r.series_key === cand.key);
+    if (found) {
+      return {
+        ...found,
+        match_scope: cand.scope,
+        match_scope_label: cand.scopeLabel
+      };
+    }
+  }
+  return null;
+}
+
+// ── Determine if an invoice/sale record belongs to the target series rule counter ──
+function doesInvoiceRowMatchRule(row, matchedRule, allFamilyRules) {
+  const targetSeriesKey = matchedRule.series_key || 'all::all';
+
+  // Explicit stamped series_key always wins cleanly
+  if (row.series_key && String(row.series_key).trim() !== '') {
+    return String(row.series_key).trim() === targetSeriesKey;
+  }
+
+  // Legacy row (series_key is NULL): infer party/billing type and format compatibility
+  const rawCustName = String(row.customer_name || '').trim().toLowerCase();
+  const rowParty = normalizePartyType(
+    row.eff_party_type || row.party_type || (rawCustName === 'counter customer' ? 'counter' : 'customer')
+  );
+  const rowBilling = normalizeBillingType(row.eff_billing_type || row.billing_type || row.supply_type || 'Direct Sale');
+  const legacyResolved = resolveInvoiceSeriesRule(allFamilyRules, rowParty, rowBilling, Boolean(row.is_custom), row.custom_type);
+
+  if (!legacyResolved || legacyResolved.series_key !== targetSeriesKey) {
+    return false;
+  }
+
+  // Format/Prefix compatibility check for legacy rows so a brand-new specific series (e.g. CNT/)
+  // does not inherit a numeric counter from an older un-prefixed or differently prefixed invoice (e.g. legacy plain number)
+  const invStr = String(row.invoice_number || '').trim();
+  const rulePrefix = (matchedRule.invoice_prefix !== undefined && matchedRule.invoice_prefix !== null)
+    ? String(matchedRule.invoice_prefix).trim()
+    : '';
+
+  if (targetSeriesKey !== 'all::all') {
+    if (rulePrefix) {
+      return invStr.toUpperCase().startsWith(rulePrefix.toUpperCase());
+    }
+    // Specific rule has empty prefix: if legacy invoice had a different alpha prefix (and rule expects none), skip it
+    if ((matchedRule.invoice_year_format || 'NONE') === 'NONE' && (matchedRule.invoice_month_format || 'NONE') === 'NONE') {
+      return /^[0-9]+$/.test(invStr);
+    }
+  } else {
+    // Even for company_default ('all::all'), avoid mixing other specific series' alpha prefixes into numeric counter
+    if (!rulePrefix && (matchedRule.invoice_year_format || 'NONE') === 'NONE' && /^[A-Z]/i.test(invStr)) {
+      return false;
+    }
+    if (rulePrefix && /^[A-Z]/i.test(invStr) && !invStr.toUpperCase().startsWith(rulePrefix.toUpperCase())) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// ── Invoices Sequence (Per-Party, Per-Billing-Type, Continuous & ITR/GST Compliant) ──
+async function getNextFamilyInvoiceNumber(sql, compId, dateVal, options = {}) {
+  const targetId = parseInt(compId, 10) || 1;
+  const familyInfo = await getCompanyFamilyInfo(sql, targetId);
+  const familyCompIds = (familyInfo && familyInfo.familyCompIds && familyInfo.familyCompIds.length > 0)
+    ? familyInfo.familyCompIds
+    : [targetId];
+  const comp4Letter = familyInfo ? familyInfo.comp4Letter : 'GEET';
+  const ddmmyy = formatDdmmyy(dateVal);
+
+  const partyType = options?.partyType || options?.party_type || 'all';
+  const billingType = options?.billingType || options?.billing_type || options?.supply_type || 'all';
+  const isCustom = Boolean(options?.isCustom || options?.is_custom);
+  const customType = options?.customType || options?.custom_type || null;
+
+  let loaded = { rules: [], compName: familyInfo?.rootName || 'GEETHA ENTERPRISES' };
+  try {
+    loaded = await loadCompanyInvoiceRules(sql, targetId, familyInfo);
+  } catch (err) {
+    console.warn("loadCompanyInvoiceRules error:", err.message);
+  }
+
+  const allRules = loaded.rules || [];
+  const targetCompName = loaded.compName || familyInfo?.rootName || 'GEETHA ENTERPRISES';
+
+  let compSettings = null;
+  if (options?.forcedSeriesKey) {
+    compSettings = allRules.find(r => r.series_key === options.forcedSeriesKey) || null;
+  }
+  if (!compSettings && allRules.length > 0) {
+    compSettings = resolveInvoiceSeriesRule(allRules, partyType, billingType, isCustom, customType);
+  }
+
+  const isExplicitCustomSeriesRule = Boolean(
+    isCustom && compSettings && compSettings.series_key && compSettings.series_key !== 'all::all'
+  );
 
   // If custom formatting is active
   if (compSettings && compSettings.invoice_format_enabled !== false) {
@@ -375,56 +675,63 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
     if (!fromDateStr || targetDateStr >= fromDateStr) {
       let maxSeq = 0;
 
-      // Extract existing sequence numbers from invoices on/after fromDate
+      // Extract existing sequence numbers from invoices belonging to THIS series on/after fromDate
       let existingInvs = [];
       try {
         existingInvs = fromDateStr
           ? await sql`
-              SELECT invoice_number, invoice_date FROM invoices
-              WHERE company_id = ANY(${familyCompIds})
-                AND (invoice_date >= ${fromDateStr} OR created_at >= ${fromDateStr})
-                AND invoice_number IS NOT NULL AND invoice_number != ''
-              ORDER BY id DESC LIMIT 1000
+              SELECT i.id, i.invoice_number, i.invoice_date, i.created_at, i.series_key,
+                     COALESCE(i.party_type, s.party_type) as eff_party_type,
+                     COALESCE(i.billing_type, s.supply_type) as eff_billing_type,
+                     s.customer_name, s.is_custom, s.custom_type
+              FROM invoices i
+              LEFT JOIN sales s ON i.sale_id = s.id
+              WHERE i.company_id = ANY(${familyCompIds})
+                AND (i.invoice_date >= ${fromDateStr} OR i.created_at >= ${fromDateStr})
+                AND i.invoice_number IS NOT NULL AND i.invoice_number != ''
+              ORDER BY i.id DESC LIMIT 2000
             `
           : await sql`
-              SELECT invoice_number, invoice_date FROM invoices
-              WHERE company_id = ANY(${familyCompIds})
-                AND invoice_number IS NOT NULL AND invoice_number != ''
-              ORDER BY id DESC LIMIT 1000
+              SELECT i.id, i.invoice_number, i.invoice_date, i.created_at, i.series_key,
+                     COALESCE(i.party_type, s.party_type) as eff_party_type,
+                     COALESCE(i.billing_type, s.supply_type) as eff_billing_type,
+                     s.customer_name, s.is_custom, s.custom_type
+              FROM invoices i
+              LEFT JOIN sales s ON i.sale_id = s.id
+              WHERE i.company_id = ANY(${familyCompIds})
+                AND i.invoice_number IS NOT NULL AND i.invoice_number != ''
+              ORDER BY i.id DESC LIMIT 2000
             `;
       } catch (err) {
         console.warn("Sequence query warning (invoices):", err.message);
       }
 
-      const suffixToStrip = compSettings.invoice_suffix ? compSettings.invoice_suffix.trim() : '';
-
+      const seenInvNumbers = new Set();
       for (const row of existingInvs) {
-        if (row.invoice_number) {
-          let invStr = String(row.invoice_number).trim();
-          if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
-            invStr = invStr.slice(0, -suffixToStrip.length).trim();
-          }
-          const match = invStr.match(/(\d+)(?:[^\d]*)$/);
-          if (match) {
-            const num = parseInt(match[1], 10);
-            if (!isNaN(num) && num > maxSeq) maxSeq = num;
-          }
-        }
+        if (!row.invoice_number) continue;
+        seenInvNumbers.add(String(row.invoice_number).trim());
+        if (!doesInvoiceRowMatchRule(row, compSettings, allRules)) continue;
+        const num = extractSeqFromInvoiceNumber(row.invoice_number, compSettings);
+        if (num !== null && num > maxSeq) maxSeq = num;
       }
 
-      // Also check sales table for counter invoices
+      // Also check sales table for any orphaned counter invoices not yet mirrored in invoices
       let existingSales = [];
       try {
         existingSales = fromDateStr
           ? await sql`
-              SELECT invoice_number, invoice_date FROM sales
+              SELECT id, invoice_number, invoice_date, sale_date, party_type, supply_type as billing_type,
+                     customer_name, is_custom, custom_type
+              FROM sales
               WHERE company_id = ANY(${familyCompIds})
                 AND (invoice_date >= ${fromDateStr} OR sale_date >= ${fromDateStr})
                 AND invoice_number IS NOT NULL AND invoice_number != ''
               ORDER BY id DESC LIMIT 1000
             `
           : await sql`
-              SELECT invoice_number, invoice_date FROM sales
+              SELECT id, invoice_number, invoice_date, sale_date, party_type, supply_type as billing_type,
+                     customer_name, is_custom, custom_type
+              FROM sales
               WHERE company_id = ANY(${familyCompIds})
                 AND invoice_number IS NOT NULL AND invoice_number != ''
               ORDER BY id DESC LIMIT 1000
@@ -434,23 +741,18 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
       }
 
       for (const row of existingSales) {
-        if (row.invoice_number) {
-          let invStr = String(row.invoice_number).trim();
-          if (suffixToStrip && invStr.endsWith(suffixToStrip)) {
-            invStr = invStr.slice(0, -suffixToStrip.length).trim();
-          }
-          const match = invStr.match(/(\d+)(?:[^\d]*)$/);
-          if (match) {
-            const num = parseInt(match[1], 10);
-            if (!isNaN(num) && num > maxSeq) maxSeq = num;
-          }
-        }
+        if (!row.invoice_number) continue;
+        const invTrim = String(row.invoice_number).trim();
+        if (seenInvNumbers.has(invTrim)) continue; // Already checked via invoices table
+        if (!doesInvoiceRowMatchRule(row, compSettings, allRules)) continue;
+        const num = extractSeqFromInvoiceNumber(invTrim, compSettings);
+        if (num !== null && num > maxSeq) maxSeq = num;
       }
 
       let nextSeq = (maxSeq >= startNum) ? (maxSeq + 1) : startNum;
       let invNo = formatInvoiceNumber(compSettings, nextSeq, targetDateStr, targetCompName);
 
-      // Collision avoidance safety loop
+      // Collision avoidance safety loop across all invoices in this company family
       try {
         let collision = await sql`
           SELECT id FROM invoices 
@@ -458,7 +760,7 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
           LIMIT 1
         `;
         let attempts = 0;
-        while (collision.length > 0 && attempts < 100) {
+        while (collision.length > 0 && attempts < 200) {
           nextSeq++;
           invNo = formatInvoiceNumber(compSettings, nextSeq, targetDateStr, targetCompName);
           collision = await sql`
@@ -470,7 +772,15 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
         }
       } catch (_) {}
 
-      return { invNo, nextSeq, familyInfo, settings: compSettings };
+      return {
+        invNo,
+        nextSeq,
+        familyInfo,
+        settings: compSettings,
+        matchedRule: compSettings,
+        seriesKey: compSettings.series_key || 'all::all',
+        isExplicitCustomSeriesRule
+      };
     }
   }
 
@@ -511,12 +821,22 @@ async function getNextFamilyInvoiceNumber(sql, compId, dateVal) {
 
   const nextSeq = maxSeq + 1;
   const invNo = `${comp4Letter}${ddmmyy}-${String(nextSeq).padStart(3, '0')}`;
-  return { invNo, nextSeq, familyInfo };
+  return {
+    invNo,
+    nextSeq,
+    familyInfo,
+    settings: compSettings,
+    matchedRule: compSettings,
+    seriesKey: compSettings?.series_key || 'all::all',
+    isExplicitCustomSeriesRule: false
+  };
 }
 
-// ── Resequence Invoices (with Configured Format & Start Number) ──
-async function resequenceInvoices(sql, compId = null, fromDateOverride = null) {
+// ── Resequence Invoices (Per-Series, Respecting Manual Edits & Effective Dates) ──
+async function resequenceInvoices(sql, compId = null, fromDateOverride = null, seriesKeyFilter = null) {
   try {
+    await ensureInvoiceSeriesSchema(sql);
+
     try {
       await sql`
         UPDATE sales s
@@ -532,19 +852,16 @@ async function resequenceInvoices(sql, compId = null, fromDateOverride = null) {
 
     let targetFamilies = [];
 
-    if (compId && compId !== "all" && !isNaN(parseInt(compId))) {
-      const familyInfo = await getCompanyFamilyInfo(sql, parseInt(compId));
-      if (familyInfo) {
-        targetFamilies.push(familyInfo);
-      }
+    if (compId && compId !== "all" && !isNaN(parseInt(compId, 10))) {
+      const familyInfo = await getCompanyFamilyInfo(sql, parseInt(compId, 10));
+      if (familyInfo) targetFamilies.push(familyInfo);
     } else {
       const allComps = await sql`SELECT id, name, parent_company_id, gstin, pan FROM companies ORDER BY id ASC`;
       const processedCompIds = new Set();
 
       for (const comp of allComps) {
-        const cId = parseInt(comp.id);
+        const cId = parseInt(comp.id, 10);
         if (processedCompIds.has(cId)) continue;
-
         const familyInfo = await getCompanyFamilyInfo(sql, cId);
         if (familyInfo) {
           targetFamilies.push(familyInfo);
@@ -560,74 +877,117 @@ async function resequenceInvoices(sql, compId = null, fromDateOverride = null) {
     for (const family of targetFamilies) {
       if (!family.familyCompIds || family.familyCompIds.length === 0) continue;
 
-      // Fetch company invoice settings
-      let compSettings = null;
-      try {
-        const cRows = await sql`
-          SELECT id, name, gstin, invoice_format_enabled, invoice_prefix, invoice_year_format,
-                 invoice_month_format, invoice_date_format, invoice_separator,
-                 invoice_padding_digits, invoice_start_number, invoice_from_date,
-                 invoice_suffix, invoice_custom_template
-          FROM companies
-          WHERE id = ${family.rootParentId}
-        `;
-        if (cRows.length > 0) compSettings = cRows[0];
-      } catch (_) {}
+      const loaded = await loadCompanyInvoiceRules(sql, family.rootParentId, family);
+      const allRules = loaded.rules || [];
+      if (allRules.length === 0) continue;
 
-      const effectiveFromDate = fromDateOverride || (compSettings?.invoice_from_date ? new Date(compSettings.invoice_from_date).toISOString().split('T')[0] : null);
+      // Fetch all candidate invoices for this family (skip manually overridden Superadmin numbers)
+      const allInvs = await sql`
+        SELECT i.id, i.company_id, i.sale_id, i.invoice_date, i.created_at, i.invoice_number,
+               i.series_key, i.party_type, i.billing_type, COALESCE(i.is_manual_number, false) as is_manual_number,
+               s.party_type as sale_party_type, s.supply_type as sale_supply_type,
+               s.customer_name, s.is_custom, s.custom_type
+        FROM invoices i
+        LEFT JOIN sales s ON i.sale_id = s.id
+        WHERE i.company_id = ANY(${family.familyCompIds})
+          AND COALESCE(i.is_manual_number, false) = false
+        ORDER BY COALESCE(i.invoice_date, i.created_at) ASC, i.id ASC
+      `;
 
-      const invoices = effectiveFromDate
-        ? await sql`
-            SELECT i.id, i.company_id, i.sale_id, i.invoice_date, i.created_at, i.invoice_number,
-                   s.is_custom
-            FROM invoices i
-            LEFT JOIN sales s ON i.sale_id = s.id
-            WHERE i.company_id = ANY(${family.familyCompIds})
-              AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-              AND (i.invoice_date >= ${effectiveFromDate} OR i.created_at >= ${effectiveFromDate})
-            ORDER BY COALESCE(i.invoice_date, i.created_at) ASC, i.id ASC
-          `
-        : await sql`
-            SELECT i.id, i.company_id, i.sale_id, i.invoice_date, i.created_at, i.invoice_number,
-                   s.is_custom
-            FROM invoices i
-            LEFT JOIN sales s ON i.sale_id = s.id
-            WHERE i.company_id = ANY(${family.familyCompIds})
-              AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-            ORDER BY COALESCE(i.invoice_date, i.created_at) ASC, i.id ASC
-          `;
+      if (allInvs.length === 0) continue;
 
-      if (invoices.length === 0) continue;
+      // Partition invoices into buckets keyed by their effective series rule
+      const buckets = new Map();
+      for (const inv of allInvs) {
+        const rawCustName = String(inv.customer_name || '').trim().toLowerCase();
+        const effParty = normalizePartyType(inv.party_type || inv.sale_party_type || (rawCustName === 'counter customer' ? 'counter' : 'customer'));
+        const effBilling = normalizeBillingType(inv.billing_type || inv.sale_supply_type || 'Direct Sale');
+        const isCustom = Boolean(inv.is_custom);
 
-      // Phase 1: Set temporary numbers to avoid UNIQUE constraint collisions
-      for (const inv of invoices) {
-        await sql`UPDATE invoices SET invoice_number = ${`TEMP-${inv.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`} WHERE id = ${inv.id}`;
+        let targetRule = null;
+        if (inv.series_key && allRules.some(r => r.series_key === inv.series_key)) {
+          targetRule = allRules.find(r => r.series_key === inv.series_key);
+        } else {
+          targetRule = resolveInvoiceSeriesRule(allRules, effParty, effBilling, isCustom, inv.custom_type);
+        }
+
+        // Skip custom invoices unless a dedicated Custom Invoice rule matches them (or custom rule specifically filtered)
+        if (isCustom && (!targetRule || targetRule.series_key === 'all::all') && (!seriesKeyFilter || !seriesKeyFilter.includes('Custom Invoice'))) {
+          continue;
+        }
+
+        if (!targetRule) continue;
+        if (seriesKeyFilter && targetRule.series_key !== seriesKeyFilter) continue;
+
+        const ruleFromDate = fromDateOverride || (targetRule.invoice_from_date ? new Date(targetRule.invoice_from_date).toISOString().split('T')[0] : null);
+        if (ruleFromDate) {
+          const invDateVal = inv.invoice_date || inv.created_at;
+          const invDateStr = invDateVal ? new Date(invDateVal).toISOString().split('T')[0] : null;
+          if (!invDateStr || invDateStr < ruleFromDate) continue;
+        }
+
+        if (!buckets.has(targetRule.series_key)) {
+          buckets.set(targetRule.series_key, { rule: targetRule, invoices: [] });
+        }
+        buckets.get(targetRule.series_key).invoices.push({ ...inv, _effParty: effParty, _effBilling: effBilling });
       }
 
-      // Phase 2: Set continuous sequential numbers using the configured format
-      const startNum = parseInt(compSettings?.invoice_start_number, 10) || 1;
-      let seq = startNum;
+      // Process each series bucket independently!
+      for (const { rule, invoices } of buckets.values()) {
+        if (!invoices || invoices.length === 0) continue;
 
-      for (const inv of invoices) {
-        const invDate = inv.invoice_date || inv.created_at;
-        let formattedNo;
-
-        if (compSettings && compSettings.invoice_format_enabled !== false) {
-          formattedNo = formatInvoiceNumber(compSettings, seq, invDate, family.rootName);
-        } else {
-          const ddmmyy = formatDdmmyy(invDate);
-          formattedNo = `${family.comp4Letter}${ddmmyy}-${String(seq).padStart(3, '0')}`;
+        // Phase 1: Temporary numbers to prevent intra-series UNIQUE collisions
+        for (const inv of invoices) {
+          await sql`
+            UPDATE invoices
+            SET invoice_number = ${`TEMP-${inv.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`}
+            WHERE id = ${inv.id}
+          `;
         }
 
-        await sql`UPDATE invoices SET invoice_number = ${formattedNo} WHERE id = ${inv.id}`;
-        if (inv.sale_id) {
-          await sql`UPDATE sales SET invoice_number = ${formattedNo} WHERE id = ${inv.sale_id}`;
-        }
+        // Phase 2: Assign continuous sequential numbers from this rule's start_number
+        const startNum = parseInt(rule.invoice_start_number, 10) || 1;
+        let seq = startNum;
 
-        if (!firstGeneratedNo) firstGeneratedNo = formattedNo;
-        lastGeneratedNo = formattedNo;
-        seq++;
-        totalUpdated++;
+        for (const inv of invoices) {
+          const invDate = inv.invoice_date || inv.created_at;
+          let formattedNo;
+          if (rule.invoice_format_enabled !== false) {
+            formattedNo = formatInvoiceNumber(rule, seq, invDate, family.rootName);
+          } else {
+            const ddmmyy = formatDdmmyy(invDate);
+            formattedNo = `${family.comp4Letter}${ddmmyy}-${String(seq).padStart(3, '0')}`;
+          }
+
+          // Guard against collision with manual numbers or other series
+          let attempts = 0;
+          while (attempts < 100) {
+            const dup = await sql`
+              SELECT id FROM invoices WHERE company_id = ${inv.company_id} AND invoice_number = ${formattedNo} AND id != ${inv.id} LIMIT 1
+            `;
+            if (dup.length === 0) break;
+            seq++;
+            formattedNo = formatInvoiceNumber(rule, seq, invDate, family.rootName);
+            attempts++;
+          }
+
+          await sql`
+            UPDATE invoices
+            SET invoice_number = ${formattedNo},
+                series_key = ${rule.series_key},
+                party_type = COALESCE(party_type, ${inv._effParty}),
+                billing_type = COALESCE(billing_type, ${inv._effBilling})
+            WHERE id = ${inv.id}
+          `;
+          if (inv.sale_id) {
+            await sql`UPDATE sales SET invoice_number = ${formattedNo} WHERE id = ${inv.sale_id}`;
+          }
+
+          if (!firstGeneratedNo) firstGeneratedNo = formattedNo;
+          lastGeneratedNo = formattedNo;
+          seq++;
+          totalUpdated++;
+        }
       }
     }
 
@@ -1007,9 +1367,17 @@ async function getNextFamilyReturnNumber(sql, compId) {
 }
 
 module.exports = {
+  ensureInvoiceSeriesSchema,
+  normalizePartyType,
+  normalizeBillingType,
+  makeSeriesKey,
   formatDdmmyy,
   getIndianFinancialYear,
   formatInvoiceNumber,
+  extractSeqFromInvoiceNumber,
+  loadCompanyInvoiceRules,
+  resolveInvoiceSeriesRule,
+  doesInvoiceRowMatchRule,
   getCompanyBrandKey,
   getCompanyFamilyInfo,
   getNextFamilyInvoiceNumber,

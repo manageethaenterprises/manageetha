@@ -58,6 +58,8 @@ module.exports = async function handler(req, res) {
       CREATE TABLE IF NOT EXISTS company_invoice_formats (
         id SERIAL PRIMARY KEY,
         company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+        party_type VARCHAR(50) DEFAULT 'all',
+        billing_type VARCHAR(80) DEFAULT 'all',
         prefix VARCHAR(50),
         year_format VARCHAR(30) DEFAULT 'FY_SHORT',
         month_format VARCHAR(20) DEFAULT 'NONE',
@@ -71,6 +73,35 @@ module.exports = async function handler(req, res) {
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
     `;
+    await sql`ALTER TABLE company_invoice_formats ADD COLUMN IF NOT EXISTS party_type VARCHAR(50) DEFAULT 'all';`;
+    await sql`ALTER TABLE company_invoice_formats ADD COLUMN IF NOT EXISTS billing_type VARCHAR(80) DEFAULT 'all';`;
+
+    // Live Per-Party & Per-Billing-Type Invoice Series Rules
+    await sql`
+      CREATE TABLE IF NOT EXISTS invoice_series_rules (
+        id SERIAL PRIMARY KEY,
+        company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+        party_type VARCHAR(50) NOT NULL DEFAULT 'all',
+        billing_type VARCHAR(80) NOT NULL DEFAULT 'all',
+        series_name VARCHAR(120),
+        invoice_format_enabled BOOLEAN DEFAULT true,
+        invoice_prefix VARCHAR(50) DEFAULT '',
+        invoice_separator VARCHAR(10) DEFAULT '/',
+        invoice_year_format VARCHAR(30) DEFAULT 'NONE',
+        invoice_month_format VARCHAR(20) DEFAULT 'NONE',
+        invoice_date_format VARCHAR(20) DEFAULT 'NONE',
+        invoice_padding_digits INT DEFAULT 0,
+        invoice_start_number INT DEFAULT 1,
+        invoice_from_date DATE DEFAULT CURRENT_DATE,
+        invoice_suffix VARCHAR(50),
+        invoice_custom_template VARCHAR(150),
+        is_active BOOLEAN DEFAULT true,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+      );
+    `;
+    await sql`ALTER TABLE invoice_series_rules DROP CONSTRAINT IF EXISTS inv_series_comp_party_bill_uniq`;
+    await sql`ALTER TABLE invoice_series_rules ADD CONSTRAINT inv_series_comp_party_bill_uniq UNIQUE (company_id, party_type, billing_type)`;
 
     // Financial Years
     await sql`
@@ -857,6 +888,10 @@ module.exports = async function handler(req, res) {
     `;
     await sql`ALTER TABLE invoices DROP CONSTRAINT IF EXISTS invoice_number_company_uniq`;
     await sql`ALTER TABLE invoices ADD CONSTRAINT invoice_number_company_uniq UNIQUE (company_id, invoice_number)`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS series_key VARCHAR(150);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS party_type VARCHAR(50);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS billing_type VARCHAR(80);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_manual_number BOOLEAN DEFAULT false;`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS delivery_challans (

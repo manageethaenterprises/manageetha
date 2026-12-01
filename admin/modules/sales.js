@@ -939,6 +939,27 @@ function validateAndCollectItemSerials(container, saleItems, actionName) {
   return itemSerials;
 }
 
+// ── Shared Helper: Fetch Live Invoice Number Preview by Company, Party Type & Billing Type ──
+async function fetchInvoiceNumberPreview({ companyId, partyType = 'customer', billingType = 'Direct Sale', date = '', isCustom = false, customType = '', seriesKey = '' }) {
+  try {
+    const params = new URLSearchParams({
+      action: 'preview-next-invoice-number',
+      company_id: String(companyId || 1),
+      party_type: partyType || 'customer',
+      billing_type: billingType || 'Direct Sale',
+      date: date || new Date().toISOString().split('T')[0]
+    });
+    if (isCustom) params.set('is_custom', 'true');
+    if (customType) params.set('custom_type', customType);
+    if (seriesKey) params.set('series_key', seriesKey);
+
+    const res = await fetch(`${API_BASE}/sales?${params.toString()}`, { headers: authHeaders() });
+    return await res.json();
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 // ── Helper Modal: Raise Tax Invoice ──
 async function openRaiseInvoiceModal(sale, onSuccess) {
   let saleDetails = sale;
@@ -954,32 +975,79 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
     console.error("Failed to load details for invoice modal:", e);
   }
 
+  const userObj = (typeof getUser === "function" ? getUser() : null) || (typeof currentUser !== "undefined" && currentUser ? currentUser : null) || JSON.parse(localStorage.getItem("erp_user") || "{}");
+  const isSuper = Boolean(userObj && (userObj.role === "superadmin" || userObj.username === "superadmin"));
+
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
   overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
 
-  const supplyStr = (saleDetails.supply_type || sale.supply_type || '').toLowerCase();
+  const currPartyType = saleDetails.party_type || sale.party_type || 'customer';
+  const currSupplyType = saleDetails.supply_type || sale.supply_type || 'Direct Sale';
+  const supplyStr = (currSupplyType || '').toLowerCase();
   const isSubsidy = supplyStr.includes('sub') || supplyStr.includes('dept') || supplyStr.includes('scheme');
   const currGrand = parseFloat(saleDetails.grand_total || sale.grand_total || sale.total_amount || 0);
 
   const itemsSerialHtml = renderItemSerialsSectionHtml(saleItems, "Delivery Challan");
 
   overlay.innerHTML = `
-    <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:620px;width:100%;max-height:90vh;overflow-y:auto;padding:24px;border:1px solid var(--border);box-shadow:0 20px 25px -5px rgba(0,0,0,0.3);">
+    <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:660px;width:100%;max-height:92vh;overflow-y:auto;padding:24px;border:1px solid var(--border);box-shadow:0 20px 25px -5px rgba(0,0,0,0.3);">
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;">
         <h3 style="font-size:17px;font-weight:700;color:var(--text1);margin:0;">🧾 Raise Tax Invoice — ${sale.challan_number ? `DC #${sale.challan_number}` : `Order #${sale.id}`}</h3>
         <button class="btn btn-sm btn-outline closeRaiseModal">&times;</button>
       </div>
 
-      <div style="background:var(--bg-secondary);padding:12px;border-radius:8px;border:1px solid var(--border);margin-bottom:16px;font-size:12px;">
+      <div style="background:var(--bg-secondary);padding:12px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;font-size:12px;">
         <div><strong>Customer:</strong> ${esc(saleDetails.customer_name || sale.customer_name || 'Counter Customer')} (${esc(saleDetails.cell_phone || sale.cell_phone || 'No phone')})</div>
         <div><strong>Order / DC Date:</strong> ${formatDate(saleDetails.sale_date || sale.sale_date)}</div>
-        <div><strong>Type of Supply:</strong> <span class="badge badge-info">${esc(saleDetails.supply_type || sale.supply_type || 'Direct Sale')}</span></div>
         <div><strong>Grand Total:</strong> <strong style="color:var(--primary);">${formatCurrency(currGrand)}</strong>${parseFloat(saleDetails.discount_amount || 0) > 0 ? ` <span style="font-size:11px;color:var(--warning);font-weight:700;">(-${formatCurrency(saleDetails.discount_amount)} disc)</span>` : ''}</div>
         ${sale.challan_number ? `<div><strong>Delivery Challan #:</strong> <span class="badge badge-purple">${esc(sale.challan_number)}</span></div>` : ''}
       </div>
 
       <form id="raiseInvoiceForm">
+        <!-- Billing Series & Party Customization -->
+        <div style="background:linear-gradient(135deg,rgba(99,102,241,0.08),rgba(16,185,129,0.06));border:1.5px solid rgba(99,102,241,0.3);padding:12px 14px;border-radius:10px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <span style="font-size:12px;font-weight:700;color:var(--primary);">🧾 Invoice Series &amp; Next Number Preview:</span>
+            <span id="raiseInvPreviewBadge" style="font-family:'Fira Code',Courier,monospace;font-size:14px;font-weight:800;color:#4f46e5;background:var(--bg-primary);padding:4px 12px;border-radius:6px;border:1px solid rgba(99,102,241,0.4);">Loading...</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-size:11.5px;font-weight:700;">Party Type</label>
+              <select id="raiseInvPartyType" class="form-select" style="font-size:12.5px;font-weight:600;">
+                <option value="customer" ${currPartyType === 'customer' ? 'selected' : ''}>👤 Registered / Walk-in Customer</option>
+                <option value="counter" ${currPartyType === 'counter' ? 'selected' : ''}>⚡ Counter Customer (Quick Bill)</option>
+                <option value="dealer" ${currPartyType === 'dealer' ? 'selected' : ''}>🏢 Registered Dealer</option>
+                <option value="supplier" ${currPartyType === 'supplier' ? 'selected' : ''}>🏭 Registered Supplier</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-size:11.5px;font-weight:700;">Billing / Supply Type</label>
+              <select id="raiseInvSupplyType" class="form-select" style="font-size:12.5px;font-weight:600;">
+                <option value="Direct Sale" ${currSupplyType === 'Direct Sale' ? 'selected' : ''}>Direct Sale</option>
+                <option value="Dealer Sale" ${currSupplyType === 'Dealer Sale' ? 'selected' : ''}>Dealer Sale</option>
+                <option value="Sub Dealer" ${currSupplyType === 'Sub Dealer' ? 'selected' : ''}>Sub Dealer</option>
+                <option value="Department Subsidy Scheme" ${currSupplyType === 'Department Subsidy Scheme' ? 'selected' : ''}>Department Subsidy Scheme</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:${isSuper ? '1fr 1fr' : '1fr'};gap:10px;align-items:end;">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-size:11.5px;font-weight:700;">Active Invoice Series Rule</label>
+              <select id="raiseInvSeriesSelect" class="form-select" style="font-size:12px;">
+                <option value="">⚡ Auto-Match by Party &amp; Billing Type</option>
+              </select>
+            </div>
+            ${isSuper ? `
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11.5px;font-weight:700;">👑 Custom Invoice # Override (Optional)</label>
+                <input type="text" id="raiseInvCustomNo" class="form-input" placeholder="Leave blank for auto-sequence" style="font-size:12px;font-family:monospace;">
+              </div>
+            ` : ''}
+          </div>
+          <div id="raiseInvRuleMetaText" style="font-size:11px;color:var(--text3);margin-top:6px;">Detecting matched series rule...</div>
+        </div>
+
         <div class="form-group" style="margin-bottom:12px;">
           <label class="form-label" style="font-weight:700;">Invoice Date *</label>
           <input type="date" id="raiseInvDate" class="form-input" value="${new Date().toISOString().split('T')[0]}" required style="font-weight:600;">
@@ -1031,6 +1099,42 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
   overlay.querySelectorAll(".closeRaiseModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
   attachUnlockSerialListeners(overlay);
 
+  let seriesDropdownPopulated = false;
+  async function updateRaiseInvPreview() {
+    const pT = overlay.querySelector("#raiseInvPartyType")?.value || 'customer';
+    const bT = overlay.querySelector("#raiseInvSupplyType")?.value || 'Direct Sale';
+    const dV = overlay.querySelector("#raiseInvDate")?.value || new Date().toISOString().split('T')[0];
+    const sSel = overlay.querySelector("#raiseInvSeriesSelect");
+    const forcedKey = sSel?.value || '';
+
+    const dataPrev = await fetchInvoiceNumberPreview({
+      companyId: saleDetails.company_id || sale.company_id || 1,
+      partyType: pT,
+      billingType: bT,
+      date: dV,
+      seriesKey: forcedKey
+    });
+
+    if (dataPrev && dataPrev.success) {
+      const badge = overlay.querySelector("#raiseInvPreviewBadge");
+      const metaTxt = overlay.querySelector("#raiseInvRuleMetaText");
+      if (badge) badge.textContent = dataPrev.preview_invoice_no || '—';
+      if (metaTxt && dataPrev.matched_rule) {
+        metaTxt.innerHTML = `✅ Matched Rule: <strong>${esc(dataPrev.matched_rule.match_scope_label)}</strong> (${esc(dataPrev.matched_rule.series_key)}) &bull; Seq <strong>#${dataPrev.next_seq}</strong>`;
+      }
+      if (!seriesDropdownPopulated && sSel && Array.isArray(dataPrev.available_series)) {
+        seriesDropdownPopulated = true;
+        sSel.innerHTML = `<option value="">⚡ Auto-Match by Party &amp; Billing Type</option>` +
+          dataPrev.available_series.map(r => `<option value="${esc(r.series_key)}">${esc(r.party_type.toUpperCase())} × ${esc(r.billing_type)}${r.invoice_prefix ? ` [${esc(r.invoice_prefix)}]` : ''}</option>`).join("");
+      }
+    }
+  }
+
+  ["#raiseInvPartyType", "#raiseInvSupplyType", "#raiseInvSeriesSelect", "#raiseInvDate"].forEach(sel => {
+    overlay.querySelector(sel)?.addEventListener("change", updateRaiseInvPreview);
+  });
+  updateRaiseInvPreview();
+
   overlay.querySelector("#raiseInvoiceForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btnSub = overlay.querySelector("#btnSubmitRaiseInv");
@@ -1042,10 +1146,18 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
 
     const invDate = overlay.querySelector("#raiseInvDate").value;
     const editableGrandTotal = isSubsidy ? parseFloat(overlay.querySelector("#raiseEditGrandTotal")?.value || 0) : null;
+    const chosenPartyType = overlay.querySelector("#raiseInvPartyType")?.value || currPartyType;
+    const chosenBillingType = overlay.querySelector("#raiseInvSupplyType")?.value || currSupplyType;
+    const chosenSeriesKey = overlay.querySelector("#raiseInvSeriesSelect")?.value || null;
+    const customManualNo = isSuper ? (overlay.querySelector("#raiseInvCustomNo")?.value.trim() || null) : null;
 
     const payload = {
       sale_id: sale.id,
       invoice_date: invDate,
+      party_type: chosenPartyType,
+      billing_type: chosenBillingType,
+      series_key: chosenSeriesKey,
+      custom_invoice_number: customManualNo,
       custom_grand_total: editableGrandTotal,
       item_serials: itemSerials
     };
@@ -1308,7 +1420,7 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
               🧾 Tax Invoice Number *
             </label>
             <input type="text" id="editInvNumber" class="form-input" value="${esc(inv.invoice_number)}" required style="font-weight:700;font-family:'Fira Code',Courier,monospace;color:var(--primary);">
-            <div style="font-size:11px;color:var(--text3);margin-top:3px;">e.g. 790, GE/26-27/0001, or custom sequence.</div>
+            <div style="font-size:11px;color:var(--text3);margin-top:3px;">e.g. 101, INV/26-27/0001, or custom sequence.</div>
           </div>
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-weight:700;color:var(--text1);">
@@ -3320,6 +3432,16 @@ function openCustomInvoiceModal(onSuccess) {
             <input type="text" class="form-input" value="${esc(matchedComp.name || 'MANASWINI ENTERPRISES')}" readonly style="background:var(--bg1); width:100%; box-sizing:border-box; font-size:13px; padding:7px 10px; font-weight:600;">
           </div>
         </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:rgba(99,102,241,0.06);border:1px solid rgba(99,102,241,0.25);border-radius:8px;padding:10px 14px;margin-bottom:16px;">
+          <div>
+            <span style="font-size:11.5px;font-weight:700;color:var(--primary);">🧾 Next Custom Invoice Preview:</span>
+            <span id="custInvLiveNoPreview" style="font-family:'Fira Code',Courier,monospace;font-size:14px;font-weight:800;color:#4f46e5;margin-left:8px;">Loading...</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="font-size:11px;font-weight:600;color:var(--text2);margin:0;">Custom No (Optional):</label>
+            <input type="text" id="custInvCustomNoInput" class="form-input" placeholder="Leave blank for auto" style="width:170px;font-size:12px;padding:4px 8px;font-family:monospace;">
+          </div>
+        </div>
 
         <!-- Dealers Sales Commission Calculator (Shown only when type === dealers_commission) -->
         <div id="dealerCommissionSection" style="display:none; margin-bottom:16px; border:1.5px solid #3b82f6; background:#eff6ff; padding:16px; border-radius:10px; box-shadow:0 4px 6px -1px rgba(59,130,246,0.1);">
@@ -3454,6 +3576,25 @@ function openCustomInvoiceModal(onSuccess) {
   const dealerSec = document.getElementById("dealerCommissionSection");
   const sameConsigneeCb = document.getElementById("custSameConsignee");
   const itemsTbody = document.getElementById("custItemsTbody");
+
+  async function refreshCustomInvPreview() {
+    const prevEl = document.getElementById("custInvLiveNoPreview");
+    if (!prevEl) return;
+    const res = await fetchInvoiceNumberPreview({
+      companyId: activeCompId,
+      partyType: 'all',
+      billingType: 'Custom Invoice',
+      date: document.getElementById("custInvDate")?.value || new Date().toISOString().split('T')[0],
+      isCustom: true,
+      customType: invTypeSel?.value || 'salary'
+    });
+    if (res && res.success) {
+      prevEl.textContent = res.preview_invoice_no || 'Auto';
+    }
+  }
+  refreshCustomInvPreview();
+  invTypeSel?.addEventListener("change", refreshCustomInvPreview);
+  document.getElementById("custInvDate")?.addEventListener("change", refreshCustomInvPreview);
 
   sameConsigneeCb.addEventListener("change", () => {
     if (sameConsigneeCb.checked) {
@@ -3950,7 +4091,8 @@ function openCustomInvoiceModal(onSuccess) {
       action: "create-custom-invoice",
       company_id: activeCompId,
       custom_type: type,
-      invoice_date: invDate,
+      invoice_number: document.getElementById("custInvCustomNoInput")?.value.trim() || null,
+      sale_date: invDate,
       receiver_name: recName,
       receiver_address: recAddr,
       receiver_state: recState,
@@ -5369,14 +5511,70 @@ async function loadSalesPOSSubTab() {
             </div>
           ` : ''}
 
-          <div class="form-group" style="background:var(--bg-secondary);padding:8px 10px;border-radius:6px;border:1px solid var(--border);margin-bottom:12px;">
-            <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:4px;">👤 Party / Billing Recipient Type *</label>
-            <select id="posPartyType" class="form-select" style="font-weight:600;">
-              <option value="customer" selected>👤 Registered / Walk-in Customer</option>
-              <option value="counter">⚡ Counter Customer (Quick Bill)</option>
-              <option value="dealer">🏢 Registered Dealer</option>
-              <option value="supplier">🏭 Registered Supplier</option>
-            </select>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;background:var(--bg-secondary);padding:10px;border-radius:8px;border:1px solid var(--border);">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:4px;font-size:11.5px;">👤 Party / Recipient Type *</label>
+              <select id="posPartyType" class="form-select" style="font-weight:600;font-size:12.5px;">
+                <option value="customer" selected>👤 Registered / Walk-in Customer</option>
+                <option value="counter">⚡ Counter Customer (Quick Bill)</option>
+                <option value="dealer">🏢 Registered Dealer</option>
+                <option value="supplier">🏭 Registered Supplier</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:4px;font-size:11.5px;">🧾 Billing / Supply Type *</label>
+              <select id="posSupplyType" class="form-select" style="font-weight:600;font-size:12.5px;">
+                <option value="Direct Sale">🛒 Direct Sale</option>
+                <option value="Dealer Sale">🏢 Dealer Sale</option>
+                <option value="Sub Dealer">🤝 Sub Dealer</option>
+                <option value="Department Subsidy Scheme">🏛️ Department Subsidy Scheme</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- DYNAMIC INVOICE SERIES & BILLING CUSTOMIZATION BOX -->
+          <div id="posBillingSeriesBox" style="background:linear-gradient(135deg,rgba(99,102,241,0.08),rgba(16,185,129,0.06));border:1.5px solid rgba(99,102,241,0.3);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;font-weight:700;color:var(--primary);">🧾 Next Invoice #:</span>
+                <span id="posLiveInvPreviewText" style="font-family:'Fira Code',Courier,monospace;font-size:13.5px;font-weight:800;color:#4f46e5;background:var(--bg-primary);padding:2px 9px;border-radius:5px;border:1px solid rgba(99,102,241,0.4);">Loading...</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span id="posLiveRuleBadge" class="badge badge-info" style="font-size:10.5px;font-weight:700;">Auto Series</span>
+                ${isSuper ? `<button type="button" id="posOpenSeriesCfgBtn" class="btn btn-xs btn-outline-primary" style="font-size:10.5px;padding:2px 7px;font-weight:700;" title="Configure series rule for this Party & Billing Type in Super Panel">⚙️ Series</button>` : ''}
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px;">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;font-weight:700;margin-bottom:2px;">📄 Billing Document Action *</label>
+                <select id="posBillingDocMode" class="form-select" style="font-size:11.5px;font-weight:700;padding:5px 8px;">
+                  <option value="auto_order">✅ Confirm Order &amp; Pay Receipt</option>
+                  <option value="direct_invoice">🧾 Direct Tax Invoice Now</option>
+                  <option value="direct_dc">🚚 Confirm &amp; Issue DC Now</option>
+                  <option value="invoice_and_dc">🧾+🚚 Tax Invoice + DC Now</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;font-weight:700;margin-bottom:2px;">📅 Bill / Invoice Date *</label>
+                <input type="date" id="posSaleDate" class="form-input" value="${new Date().toISOString().split('T')[0]}" style="font-size:12px;font-weight:600;padding:5px 8px;">
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:${isSuper ? '1fr 1fr' : '1fr'};gap:8px;">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;font-weight:600;margin-bottom:2px;">🗂️ Invoice Series Selection</label>
+                <select id="posSeriesSelect" class="form-select" style="font-size:11.5px;padding:4px 8px;">
+                  <option value="">⚡ Auto-Match by Party &amp; Billing Type</option>
+                </select>
+              </div>
+              ${isSuper ? `
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label" style="font-size:11px;font-weight:600;margin-bottom:2px;">👑 Custom Inv # Override</label>
+                  <input type="text" id="posManualInvNo" class="form-input" placeholder="Leave blank for auto-seq" style="font-size:11.5px;padding:4px 8px;font-family:monospace;">
+                </div>
+              ` : ''}
+            </div>
           </div>
 
           <div id="posCustBlock">
@@ -5508,27 +5706,16 @@ async function loadSalesPOSSubTab() {
             </div>
           </div>
 
-          <div class="form-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;">
-            <div class="form-group">
-              <label class="form-label" style="font-size:11px;">Type of Supply</label>
-              <select id="posSupplyType" class="form-select" style="width:100%;box-sizing:border-box;">
-                <option value="Direct Sale">Direct Sale</option>
-                <option value="Sub Dealer">Sub Dealer</option>
-                <option value="Dealer Sale">Dealer Sale</option>
-                <option value="Department Subsidy Scheme">Department Subsidy Scheme</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label" style="font-size:11px;">Payment Mode *</label>
-              <select id="posPayMode" class="form-select" style="width:100%;box-sizing:border-box;">
-                <option value="cash">💵 Cash</option>
-                <option value="bank">🏦 Bank Transfer</option>
-                <option value="upi">📱 UPI</option>
-                <option value="finance">🏢 Finance (Bajaj / TVS)</option>
-                <option value="credit">📑 Credit (Advance + Company Credit)</option>
-                <option value="split" style="font-weight:700;color:#7c3aed;">⚡ Split / Multi-Mode (Cash + UPI + Bank)</option>
-              </select>
-            </div>
+          <div class="form-group">
+            <label class="form-label" style="font-size:11px;">Payment Mode *</label>
+            <select id="posPayMode" class="form-select" style="width:100%;box-sizing:border-box;">
+              <option value="cash">💵 Cash</option>
+              <option value="bank">🏦 Bank Transfer</option>
+              <option value="upi">📱 UPI</option>
+              <option value="finance">🏢 Finance (Bajaj / TVS)</option>
+              <option value="credit">📑 Credit (Advance + Company Credit)</option>
+              <option value="split" style="font-weight:700;color:#7c3aed;">⚡ Split / Multi-Mode (Cash + UPI + Bank)</option>
+            </select>
           </div>
 
           <!-- HYPOTHICATION (AVAILABLE FOR ALL PAYMENT MODES) -->
@@ -5763,12 +5950,119 @@ async function loadSalesPOSSubTab() {
   leadByInput?.addEventListener("input", checkLeadIncDisplay);
   leadPhoneInput?.addEventListener("input", checkLeadIncDisplay);
 
+  let lastPosPreviewInvNo = '';
+  let lastPosAvailableSeries = [];
+  let userManuallyPickedDocMode = false;
+
+  async function refreshPosInvoicePreview(resetSeriesOverride = false) {
+    const pSel = document.getElementById("posPartyType");
+    const sSel = document.getElementById("posSupplyType");
+    const dInp = document.getElementById("posSaleDate");
+    const cSel = document.getElementById("posCompanySelect");
+    const seriesSel = document.getElementById("posSeriesSelect");
+    const prevTxt = document.getElementById("posLiveInvPreviewText");
+    const ruleBadge = document.getElementById("posLiveRuleBadge");
+
+    if (resetSeriesOverride && seriesSel) seriesSel.value = "";
+
+    const targetComp = isSuper
+      ? parseInt(cSel?.value || (selectedCompanyId !== "all" ? selectedCompanyId : (currentCompanies[0]?.id || 1)), 10)
+      : activeCompId;
+
+    const pType = pSel?.value || 'customer';
+    const bType = sSel?.value || 'Direct Sale';
+    const bDate = dInp?.value || new Date().toISOString().split('T')[0];
+    const forcedKey = seriesSel?.value || '';
+
+    if (prevTxt) prevTxt.textContent = "Calculating...";
+
+    const res = await fetchInvoiceNumberPreview({
+      companyId: targetComp,
+      partyType: pType,
+      billingType: bType,
+      date: bDate,
+      seriesKey: forcedKey
+    });
+
+    if (res && res.success) {
+      lastPosPreviewInvNo = res.preview_invoice_no || '';
+      lastPosAvailableSeries = res.available_series || [];
+
+      if (prevTxt) prevTxt.textContent = lastPosPreviewInvNo || 'Auto';
+      if (ruleBadge && res.matched_rule) {
+        const mr = res.matched_rule;
+        const pLbl = mr.party_type === 'all' ? 'All Parties' : mr.party_type.toUpperCase();
+        const bLbl = mr.billing_type === 'all' ? 'All Types' : mr.billing_type;
+        ruleBadge.textContent = mr.series_key === 'all::all'
+          ? `Default Series (#${res.next_seq})`
+          : `${pLbl} × ${bLbl} (#${res.next_seq})`;
+      }
+
+      if (seriesSel) {
+        const curVal = seriesSel.value;
+        seriesSel.innerHTML = `<option value="">⚡ Auto-Match by Party &amp; Billing Type</option>` +
+          lastPosAvailableSeries.map(r => `<option value="${esc(r.series_key)}">${esc(r.party_type.toUpperCase())} × ${esc(r.billing_type)}${r.invoice_prefix ? ` [${esc(r.invoice_prefix)}]` : ''}</option>`).join("");
+        if (curVal && lastPosAvailableSeries.some(r => r.series_key === curVal)) {
+          seriesSel.value = curVal;
+        }
+      }
+      updateSubmitButtonTextOnly();
+    } else if (prevTxt) {
+      prevTxt.textContent = "Auto";
+    }
+  }
+
+  function getPosSubmitButtonLabel(isLossOverride = false) {
+    const modeSel = document.getElementById("posBillingDocMode");
+    const pType = document.getElementById("posPartyType")?.value || 'customer';
+    const docMode = modeSel?.value || (pType === 'counter' ? 'direct_invoice' : 'auto_order');
+    const previewSuffix = lastPosPreviewInvNo ? ` (${lastPosPreviewInvNo})` : '';
+
+    if (isLossOverride) {
+      if (docMode === 'direct_invoice' || pType === 'counter') return `⚠️ Generate Tax Invoice${previewSuffix} at a Loss (Superadmin Override)`;
+      if (docMode === 'invoice_and_dc') return `⚠️ Generate Tax Invoice${previewSuffix} & DC at a Loss (Superadmin Override)`;
+      if (docMode === 'direct_dc') return `⚠️ Issue Delivery Challan at a Loss (Superadmin Override)`;
+      return `⚠️ Confirm Order at a Loss (Superadmin Override)`;
+    }
+
+    if (docMode === 'invoice_and_dc') return `🧾+🚚 Generate Tax Invoice${previewSuffix} & Issue DC`;
+    if (docMode === 'direct_invoice' || pType === 'counter') return `🧾 Complete Sale & Generate Tax Invoice${previewSuffix}`;
+    if (docMode === 'direct_dc') return `🚚 Confirm Order & Issue Delivery Challan`;
+    return `✅ Confirm Order & Issue Payment Receipt`;
+  }
+
+  function updateSubmitButtonTextOnly() {
+    const submitBtn = document.getElementById("posSubmitBtn");
+    if (!submitBtn || submitBtn.disabled) return;
+    const isLossStyled = submitBtn.style.background && submitBtn.style.background.includes("d97706");
+    submitBtn.innerHTML = getPosSubmitButtonLabel(Boolean(isLossStyled));
+  }
+
   const supplyTypeSelect = document.getElementById("posSupplyType");
   const schemeSubFields = document.getElementById("schemeSubFields");
   supplyTypeSelect?.addEventListener("change", () => {
     const sVal = (supplyTypeSelect.value || '').toLowerCase();
     if (schemeSubFields) {
       schemeSubFields.style.display = (sVal.includes("sub") || sVal.includes("dept") || sVal.includes("scheme")) ? "block" : "none";
+    }
+    refreshPosInvoicePreview();
+  });
+
+  document.getElementById("posSaleDate")?.addEventListener("change", () => refreshPosInvoicePreview());
+  document.getElementById("posSeriesSelect")?.addEventListener("change", () => refreshPosInvoicePreview());
+  document.getElementById("posBillingDocMode")?.addEventListener("change", () => {
+    userManuallyPickedDocMode = true;
+    updateSubmitButtonTextOnly();
+    updateCartUI();
+  });
+  document.getElementById("posOpenSeriesCfgBtn")?.addEventListener("click", () => {
+    const compIdVal = document.getElementById("posCompanySelect")?.value || activeCompId;
+    const pType = document.getElementById("posPartyType")?.value || 'customer';
+    const bType = document.getElementById("posSupplyType")?.value || 'Direct Sale';
+    if (window.openSuperPanelSeriesRule) {
+      window.openSuperPanelSeriesRule(compIdVal, pType, bType);
+    } else if (window.switchTab) {
+      window.switchTab('sa_superpanel');
     }
   });
 
@@ -6080,13 +6374,46 @@ async function loadSalesPOSSubTab() {
     partyTypeSel.value = savedPartyType;
     applyPartyTypeUI(savedPartyType);
 
+    const docModeSel = document.getElementById("posBillingDocMode");
+    if (docModeSel && savedPartyType === "counter") {
+      docModeSel.value = "direct_invoice";
+    }
+
     partyTypeSel.addEventListener("change", () => {
-      localStorage.setItem("pos_party_type", partyTypeSel.value);
+      const nextParty = partyTypeSel.value;
+      localStorage.setItem("pos_party_type", nextParty);
       resetPartyFormFields();
-      applyPartyTypeUI(partyTypeSel.value);
+
+      // Smart pairing for Billing / Supply Type & Billing Document Mode
+      const supSel = document.getElementById("posSupplyType");
+      if (supSel) {
+        if (nextParty === "dealer" && supSel.value === "Direct Sale") {
+          supSel.value = "Dealer Sale";
+        } else if ((nextParty === "customer" || nextParty === "counter") && supSel.value === "Dealer Sale") {
+          supSel.value = "Direct Sale";
+        }
+        const sVal = (supSel.value || '').toLowerCase();
+        if (schemeSubFields) {
+          schemeSubFields.style.display = (sVal.includes("sub") || sVal.includes("dept") || sVal.includes("scheme")) ? "block" : "none";
+        }
+      }
+
+      if (docModeSel) {
+        if (nextParty === "counter") {
+          docModeSel.value = "direct_invoice";
+          userManuallyPickedDocMode = false;
+        } else if (!userManuallyPickedDocMode) {
+          docModeSel.value = "auto_order";
+        }
+      }
+
+      applyPartyTypeUI(nextParty);
+      refreshPosInvoicePreview(true);
       updateCartUI();
     });
   }
+
+  refreshPosInvoicePreview();
 
   const posdealerSel = document.getElementById("posdealerId");
   if (posdealerSel) {
@@ -6264,6 +6591,7 @@ async function loadSalesPOSSubTab() {
 
       if (comps.length > 0) {
         renderCompOptions(comps);
+        refreshPosInvoicePreview(true);
       } else {
         fetch(`${API_BASE}/setup?action=companies`, { headers: authHeaders() })
           .then(r => r.json())
@@ -6271,6 +6599,7 @@ async function loadSalesPOSSubTab() {
             if (data.success && data.companies) {
               window.currentCompanies = data.companies;
               renderCompOptions(data.companies);
+              refreshPosInvoicePreview(true);
             }
           })
           .catch(() => { });
@@ -6281,6 +6610,7 @@ async function loadSalesPOSSubTab() {
         localStorage.setItem("selectedCompanyId", selectedCompanyId);
         const topSel = document.getElementById("companySelect");
         if (topSel) topSel.value = selectedCompanyId;
+        refreshPosInvoicePreview(true);
         loadSalesPOSSubTab();
       });
     }
@@ -6741,11 +7071,7 @@ async function loadSalesPOSSubTab() {
       const btnSubmit = document.getElementById("posSubmitBtn");
       if (btnSubmit) {
         btnSubmit.disabled = true;
-        const partyTypeVal = document.getElementById("posPartyType")?.value;
-        const isCounterParty = partyTypeVal === "counter";
-        btnSubmit.innerHTML = isCounterParty
-          ? `🧾 Complete Sale & Direct Generate Tax Invoice`
-          : `Sell & Print Delivery Challana`;
+        btnSubmit.innerHTML = getPosSubmitButtonLabel(false);
       }
 
       const taxableEl = document.getElementById("posTaxableText");
@@ -7108,9 +7434,7 @@ async function loadSalesPOSSubTab() {
           submitBtn.style.cursor = "pointer";
           submitBtn.style.background = "linear-gradient(135deg, #d97706, #b45309)";
           submitBtn.style.color = "#ffffff";
-          submitBtn.innerHTML = isCounterParty
-            ? `⚠️ Generate Tax Invoice at a Loss (Superadmin Authorized Override)`
-            : `⚠️ Confirm Order at a Loss (Superadmin Authorized Override)`;
+          submitBtn.innerHTML = getPosSubmitButtonLabel(true);
         }
       } else {
         if (noticeEl) {
@@ -7147,9 +7471,7 @@ async function loadSalesPOSSubTab() {
         submitBtn.style.cursor = "pointer";
         submitBtn.style.background = "";
         submitBtn.style.color = "";
-        submitBtn.innerHTML = isCounterParty
-          ? `🧾 Complete Sale & Direct Generate Tax Invoice`
-          : `✅ Confirm Order & Issue Payment Receipt`;
+        submitBtn.innerHTML = getPosSubmitButtonLabel(false);
       }
     }
 
@@ -8292,6 +8614,25 @@ async function loadSalesPOSSubTab() {
 
     const party_type = document.getElementById("posPartyType")?.value || "customer";
     const isCounterParty = (party_type === "counter");
+    const billingDocMode = isCounterParty
+      ? "direct_invoice"
+      : (document.getElementById("posBillingDocMode")?.value || "auto_order");
+    const shouldGenerateTaxInvoice = isCounterParty || billingDocMode === "direct_invoice" || billingDocMode === "invoice_and_dc";
+    const shouldGenerateDc = !isCounterParty && (billingDocMode === "direct_dc" || billingDocMode === "invoice_and_dc");
+    const saleDateVal = document.getElementById("posSaleDate")?.value || new Date().toISOString().split("T")[0];
+    const forcedSeriesKey = document.getElementById("posSeriesSelect")?.value || null;
+    const manualInvNo = isSuperAdminUser ? (document.getElementById("posManualInvNo")?.value || "").trim() : "";
+    const pendingAfterPay = Math.max(0, finalGrand - paidAmtVal);
+
+    if (shouldGenerateDc && !isSuperAdminUser) {
+      if (!shouldGenerateTaxInvoice && pendingAfterPay > 0.01) {
+        return showToast(`🔒 Cannot issue Delivery Challan without Tax Invoice when pending balance is ${formatCurrency(pendingAfterPay)}. Collect 100% payment, choose "Tax Invoice + DC", or ask Superadmin.`, "error");
+      }
+      if (shouldGenerateTaxInvoice && pendingAfterPay > 10000) {
+        return showToast(`🔒 Cannot issue Delivery Challan with pending balance of ${formatCurrency(pendingAfterPay)} (> ₹10,000 threshold). Only Superadmin can bypass.`, "error");
+      }
+    }
+
     const customer_gstin = isCounterParty ? "" : (document.getElementById("posCustGstin")?.value || "").trim().toUpperCase();
     const dealer_id = party_type === "dealer" ? (document.getElementById("posdealerId")?.value || null) : null;
     const supplier_id = party_type === "supplier" ? (document.getElementById("posSupplierId")?.value || null) : null;
@@ -8337,6 +8678,11 @@ async function loadSalesPOSSubTab() {
     const payload = {
       company_id: targetCompId,
       party_type: party_type,
+      sale_date: saleDateVal,
+      series_key: forcedSeriesKey || null,
+      generate_tax_invoice: shouldGenerateTaxInvoice,
+      generate_dc: shouldGenerateDc,
+      custom_invoice_number: manualInvNo || null,
       customer_gstin: customer_gstin,
       dealer_id: dealer_id,
       supplier_id: supplier_id,
@@ -8383,7 +8729,10 @@ async function loadSalesPOSSubTab() {
     };
 
     const posSubmitBtn = document.getElementById("posSubmitBtn");
-    setButtonLoading(posSubmitBtn, true, isCounterParty ? "Generating Tax Invoice..." : "Confirming Order...");
+    const loadingText = shouldGenerateTaxInvoice && shouldGenerateDc
+      ? "Generating Invoice & DC..."
+      : (shouldGenerateTaxInvoice ? "Generating Tax Invoice..." : (shouldGenerateDc ? "Issuing Delivery Challan..." : "Confirming Order..."));
+    setButtonLoading(posSubmitBtn, true, loadingText);
 
     try {
       const res = await fetch(`${API_BASE}/sales?action=create`, {
@@ -8393,25 +8742,36 @@ async function loadSalesPOSSubTab() {
       });
       const data = await res.json();
       if (data.success) {
-        const isDirectInv = data.is_direct_invoice || (data.sale && data.sale.invoice_number);
+        const isDirectInv = Boolean(data.is_direct_invoice || (data.sale && data.sale.invoice_number));
+        const hasDcIssued = Boolean(data.challan_number || (data.sale && data.sale.challan_number));
         const invNum = data.invoice_number || (data.sale && data.sale.invoice_number);
+        const dcNum = data.challan_number || (data.sale && data.sale.challan_number);
 
-        if (isDirectInv) {
-          showToast(`Tax Invoice #${invNum || data.sale.id} generated directly for Counter Customer!`, "success");
+        if (isDirectInv && hasDcIssued) {
+          showToast(`Tax Invoice #${invNum || data.sale.id} & Delivery Challan #${dcNum} generated successfully!`, "success");
+        } else if (isDirectInv) {
+          showToast(`Tax Invoice #${invNum || data.sale.id} generated directly!`, "success");
+        } else if (hasDcIssued) {
+          showToast(`Order #${data.sale.id} confirmed & Delivery Challan #${dcNum} issued!`, "success");
         } else {
           showToast(`Order #${data.sale.id} confirmed successfully! Payment Receipt issued.`, "success");
         }
 
-        // Fetch full sale details for accurate dual printing
+        // Fetch full sale details for accurate printing
         const rDetails = await fetch(`${API_BASE}/sales?action=get-details&id=${data.sale.id}`, { headers: authHeaders() });
         const dDetails = await rDetails.json();
+        const detailSale = dDetails.success ? dDetails.sale : data.sale;
+        const detailItems = dDetails.success ? dDetails.items : cart;
+        const detailPayments = dDetails.success ? dDetails.payments : (data.payments || []);
+        const detailReturns = dDetails.success ? dDetails.returns : [];
 
         if (isDirectInv) {
-          if (dDetails.success) {
-            printTaxInvoice(dDetails.sale, dDetails.items, dDetails.payments, dDetails.returns);
-          } else {
-            printTaxInvoice(data.sale, cart);
+          printTaxInvoice(detailSale, detailItems, detailPayments, detailReturns);
+          if (hasDcIssued) {
+            printDeliveryChallan(detailSale, detailItems, detailPayments, detailReturns);
           }
+        } else if (hasDcIssued) {
+          printDeliveryChallan(detailSale, detailItems, detailPayments, detailReturns);
         } else {
           // Confirm Order: Issue and print Payment Receipt instead of DC!
           // Delivery Challan can be raised on demand from Invoices section.
@@ -8443,6 +8803,19 @@ async function loadSalesPOSSubTab() {
         activateSplitMode(false);
         splitRowsData = [];
         document.getElementById("posCheckoutForm").reset();
+
+        // Restore persisted Party Type & default billing/date/series preview after form reset
+        const restoredParty = localStorage.getItem("pos_party_type") || "customer";
+        const pSelReset = document.getElementById("posPartyType");
+        if (pSelReset) pSelReset.value = restoredParty;
+        applyPartyTypeUI(restoredParty);
+        const docModeReset = document.getElementById("posBillingDocMode");
+        if (docModeReset) docModeReset.value = restoredParty === "counter" ? "direct_invoice" : "auto_order";
+        const saleDateReset = document.getElementById("posSaleDate");
+        if (saleDateReset) saleDateReset.value = new Date().toISOString().split("T")[0];
+        const manualInvReset = document.getElementById("posManualInvNo");
+        if (manualInvReset) manualInvReset.value = "";
+
         ['note2000', 'note500', 'note200', 'note100', 'note50', 'note20', 'note10'].forEach(id => {
           const el = document.getElementById(id);
           if (el) el.value = '';
@@ -8453,6 +8826,7 @@ async function loadSalesPOSSubTab() {
         schemeSubFields.style.display = "none";
         leadIncGrp.style.display = "none";
         updateCartUI();
+        refreshPosInvoicePreview(true);
       } else {
         const errMsg = data.details ? (data.error + ": " + data.details) : (data.error || "Failed to process sale");
         showToast(errMsg, "error");
@@ -8926,12 +9300,20 @@ async function loadInvoicesSubTab() {
           const hasInvoiceNo = i.invoice_number && String(i.invoice_number).trim() !== '';
 
           const custPhone = i.customer_phone || i.cell_phone || '';
+          const pTypeKey = String(i.party_type || (isCounterSale ? 'counter' : 'customer')).toLowerCase();
+          const pTypeLabel = pTypeKey === 'counter' ? '⚡ Counter' : (pTypeKey === 'dealer' ? '🏢 Dealer' : (pTypeKey === 'supplier' ? '🏭 Supplier' : '👤 Customer'));
+          const bTypeLabel = i.billing_type || i.supply_type || 'Direct Sale';
 
           return `
           <tr>
             <td>
               <span class="badge badge-purple">${esc(i.invoice_number || 'N/A')}</span>
               ${i.is_custom ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;text-transform:uppercase;">${esc(i.custom_type || 'Custom')}</span>` : ''}
+              ${i.is_manual_number ? `<span class="badge badge-warning" style="margin-left:4px;font-size:9.5px;" title="Manual Invoice # Override">Manual</span>` : ''}
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;">${pTypeLabel}</span>
+                <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;color:var(--primary);border-color:rgba(99,102,241,0.35);" title="Series: ${esc(i.series_key || 'all::all')}">${esc(bTypeLabel)}</span>
+              </div>
             </td>
             <td><span class="badge badge-outline" style="font-weight:600;">${esc(i.company_name || 'Main')}</span></td>
             <td>${formatDate(i.invoice_date)}</td>

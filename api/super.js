@@ -2,6 +2,12 @@ const { getSQL } = require('../shared/db');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const {
+  ensureInvoiceSeriesSchema,
+  normalizePartyType,
+  normalizeBillingType,
+  makeSeriesKey,
+  loadCompanyInvoiceRules,
+  resolveInvoiceSeriesRule,
   getCompanyFamilyInfo,
   formatInvoiceNumber,
   getNextFamilyInvoiceNumber,
@@ -418,6 +424,9 @@ module.exports = async function handler(req, res) {
       try {
         const companyId = req.query.company_id || req.body?.company_id || user.company_id || 1;
         const cId = !isNaN(parseInt(companyId)) ? parseInt(companyId) : 1;
+        const reqPartyType = normalizePartyType(req.query.party_type || req.body?.party_type || 'all');
+        const reqBillingType = normalizeBillingType(req.query.billing_type || req.body?.billing_type || 'all');
+        const reqSeriesKey = makeSeriesKey(reqPartyType, reqBillingType);
 
         // Auto-migrate schema if needed
         try {
@@ -432,23 +441,7 @@ module.exports = async function handler(req, res) {
           await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
           await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
           await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
-          await sql`
-            CREATE TABLE IF NOT EXISTS company_invoice_formats (
-              id SERIAL PRIMARY KEY,
-              company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-              prefix VARCHAR(50),
-              year_format VARCHAR(30) DEFAULT 'FY_SHORT',
-              month_format VARCHAR(20) DEFAULT 'NONE',
-              date_format VARCHAR(20) DEFAULT 'NONE',
-              separator VARCHAR(10) DEFAULT '/',
-              padding_digits INT DEFAULT 4,
-              start_number INT DEFAULT 1,
-              from_date DATE DEFAULT CURRENT_DATE,
-              suffix VARCHAR(50),
-              custom_template VARCHAR(150),
-              created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-            );
-          `;
+          await ensureInvoiceSeriesSchema(sql);
         } catch (migErr) {
           console.warn("Invoice schema migration notice:", migErr.message);
         }
@@ -461,34 +454,18 @@ module.exports = async function handler(req, res) {
         const familyInfo = await getCompanyFamilyInfo(sql, cId);
         const isChild = Boolean(familyInfo?.rootParentId && familyInfo.rootParentId !== cId);
 
-        // If child branch, inherit configuration from root parent entity
-        let effectiveComp = c;
-        let isInherited = false;
-        if (isChild) {
-          try {
-            const pRows = await sql`SELECT * FROM companies WHERE id = ${familyInfo.rootParentId}`;
-            if (pRows && pRows.length > 0) {
-              const p = pRows[0];
-              effectiveComp = {
-                ...p,
-                ...c,
-                invoice_format_enabled: p.invoice_format_enabled !== false,
-                invoice_prefix: (p.invoice_prefix !== undefined && p.invoice_prefix !== null) ? p.invoice_prefix : (c.invoice_prefix || ''),
-                invoice_year_format: p.invoice_year_format || c.invoice_year_format || 'NONE',
-                invoice_separator: p.invoice_separator !== undefined ? p.invoice_separator : c.invoice_separator,
-                invoice_padding_digits: p.invoice_padding_digits !== undefined ? p.invoice_padding_digits : c.invoice_padding_digits,
-                invoice_start_number: p.invoice_start_number || c.invoice_start_number || 1,
-                invoice_from_date: p.invoice_from_date || c.invoice_from_date
-              };
-              isInherited = true;
-            }
-          } catch (_) {}
-        }
+        const loaded = await loadCompanyInvoiceRules(sql, cId, familyInfo);
+        const allRules = loaded.rules || [];
+
+        const exactRule = allRules.find(r => r.series_key === reqSeriesKey && !r.is_default_fallback) || null;
+        const resolvedRule = resolveInvoiceSeriesRule(allRules, reqPartyType, reqBillingType, reqBillingType === 'Custom Invoice')
+          || allRules.find(r => r.series_key === 'all::all')
+          || c;
 
         let fromDateClean = '2026-04-01';
-        if (effectiveComp.invoice_from_date) {
+        if (resolvedRule && resolvedRule.invoice_from_date) {
           try {
-            const d = new Date(effectiveComp.invoice_from_date);
+            const d = new Date(resolvedRule.invoice_from_date);
             if (!isNaN(d.getTime())) fromDateClean = d.toISOString().split('T')[0];
           } catch (_) {}
         }
@@ -497,24 +474,35 @@ module.exports = async function handler(req, res) {
           company_id: c.id,
           company_name: c.name,
           company_gstin: c.gstin || '',
-          invoice_format_enabled: effectiveComp.invoice_format_enabled !== false,
-          invoice_prefix: effectiveComp.invoice_prefix !== null && effectiveComp.invoice_prefix !== undefined ? effectiveComp.invoice_prefix : '',
-          invoice_separator: effectiveComp.invoice_separator !== undefined && effectiveComp.invoice_separator !== null ? effectiveComp.invoice_separator : '/',
-          invoice_year_format: effectiveComp.invoice_year_format !== undefined && effectiveComp.invoice_year_format !== null ? effectiveComp.invoice_year_format : 'NONE',
-          invoice_month_format: effectiveComp.invoice_month_format || 'NONE',
-          invoice_date_format: effectiveComp.invoice_date_format || 'NONE',
-          invoice_padding_digits: effectiveComp.invoice_padding_digits !== null && effectiveComp.invoice_padding_digits !== undefined ? parseInt(effectiveComp.invoice_padding_digits, 10) : 0,
-          invoice_start_number: effectiveComp.invoice_start_number !== null && effectiveComp.invoice_start_number !== undefined ? parseInt(effectiveComp.invoice_start_number, 10) : 1,
+          party_type: reqPartyType,
+          billing_type: reqBillingType,
+          series_key: reqSeriesKey,
+          series_name: exactRule?.series_name || resolvedRule?.series_name || '',
+          exact_rule_exists: Boolean(exactRule) || (reqSeriesKey === 'all::all'),
+          resolved_from_key: resolvedRule?.series_key || 'all::all',
+          resolved_from_label: resolvedRule?.match_scope_label || 'Company Default Series',
+          invoice_format_enabled: resolvedRule.invoice_format_enabled !== false,
+          invoice_prefix: resolvedRule.invoice_prefix !== null && resolvedRule.invoice_prefix !== undefined ? resolvedRule.invoice_prefix : '',
+          invoice_separator: resolvedRule.invoice_separator !== undefined && resolvedRule.invoice_separator !== null ? resolvedRule.invoice_separator : '/',
+          invoice_year_format: resolvedRule.invoice_year_format !== undefined && resolvedRule.invoice_year_format !== null ? resolvedRule.invoice_year_format : 'NONE',
+          invoice_month_format: resolvedRule.invoice_month_format || 'NONE',
+          invoice_date_format: resolvedRule.invoice_date_format || 'NONE',
+          invoice_padding_digits: resolvedRule.invoice_padding_digits !== null && resolvedRule.invoice_padding_digits !== undefined ? parseInt(resolvedRule.invoice_padding_digits, 10) : 0,
+          invoice_start_number: resolvedRule.invoice_start_number !== null && resolvedRule.invoice_start_number !== undefined ? parseInt(resolvedRule.invoice_start_number, 10) : 1,
           invoice_from_date: fromDateClean,
-          invoice_suffix: effectiveComp.invoice_suffix || '',
-          invoice_custom_template: effectiveComp.invoice_custom_template || ''
+          invoice_suffix: resolvedRule.invoice_suffix || '',
+          invoice_custom_template: resolvedRule.invoice_custom_template || ''
         };
 
-        // Get next sequence and formatted preview
-        let invNo = "GE/26-27/0001";
+        // Get next sequence and formatted preview for THIS exact rule selection
+        let invNo = "1";
         let nextSeq = settings.invoice_start_number || 1;
         try {
-          const resSeq = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+          const resSeq = await getNextFamilyInvoiceNumber(sql, cId, new Date(), {
+            partyType: reqPartyType,
+            billingType: reqBillingType,
+            isCustom: reqBillingType === 'Custom Invoice'
+          });
           if (resSeq) {
             invNo = resSeq.invNo;
             nextSeq = resSeq.nextSeq;
@@ -530,15 +518,95 @@ module.exports = async function handler(req, res) {
           ? familyInfo.familyCompIds.map(x => parseInt(x))
           : [cId];
 
-        // Active invoices count on/after from_date across the family
+        // Build summary of ALL active series rules for this company family
+        const allRulesSummary = [];
+        for (const r of allRules) {
+          let rFromDate = '2026-04-01';
+          if (r.invoice_from_date) {
+            try {
+              const rd = new Date(r.invoice_from_date);
+              if (!isNaN(rd.getTime())) rFromDate = rd.toISOString().split('T')[0];
+            } catch (_) {}
+          }
+          let rNextPreview = formatInvoiceNumber(r, r.invoice_start_number || 1, new Date(), c.name);
+          let rNextSeq = r.invoice_start_number || 1;
+          try {
+            const seqRes = await getNextFamilyInvoiceNumber(sql, cId, new Date(), {
+              forcedSeriesKey: r.series_key,
+              partyType: r.party_type,
+              billingType: r.billing_type,
+              isCustom: r.billing_type === 'Custom Invoice'
+            });
+            if (seqRes) {
+              rNextPreview = seqRes.invNo;
+              rNextSeq = seqRes.nextSeq;
+            }
+          } catch (_) {}
+
+          let rCount = 0;
+          try {
+            if (r.series_key === 'all::all') {
+              const cntR = await sql`
+                SELECT COUNT(*)::int as count FROM invoices
+                WHERE company_id = ANY(${targetCompIds})
+                  AND (series_key IS NULL OR series_key = '' OR series_key = 'all::all')
+                  AND (invoice_date >= ${rFromDate} OR created_at >= ${rFromDate})
+              `;
+              rCount = cntR[0]?.count || 0;
+            } else {
+              const cntR = await sql`
+                SELECT COUNT(*)::int as count FROM invoices
+                WHERE company_id = ANY(${targetCompIds})
+                  AND series_key = ${r.series_key}
+                  AND (invoice_date >= ${rFromDate} OR created_at >= ${rFromDate})
+              `;
+              rCount = cntR[0]?.count || 0;
+            }
+          } catch (_) {}
+
+          allRulesSummary.push({
+            id: r.id || null,
+            series_key: r.series_key,
+            party_type: r.party_type,
+            billing_type: r.billing_type,
+            series_name: r.series_name || '',
+            invoice_prefix: r.invoice_prefix || '',
+            invoice_separator: r.invoice_separator || '/',
+            invoice_year_format: r.invoice_year_format || 'NONE',
+            invoice_month_format: r.invoice_month_format || 'NONE',
+            invoice_date_format: r.invoice_date_format || 'NONE',
+            invoice_padding_digits: r.invoice_padding_digits ?? 0,
+            invoice_start_number: r.invoice_start_number ?? 1,
+            invoice_from_date: rFromDate,
+            invoice_suffix: r.invoice_suffix || '',
+            invoice_custom_template: r.invoice_custom_template || '',
+            preview_invoice_no: rNextPreview,
+            next_seq: rNextSeq,
+            active_count: rCount,
+            is_default: r.series_key === 'all::all'
+          });
+        }
+
+        // Active invoices count on/after from_date for selected rule
         let activeCount = 0;
         try {
-          const countRows = await sql`
-            SELECT COUNT(*)::int as count FROM invoices 
-            WHERE company_id = ANY(${targetCompIds}) 
-              AND (invoice_date >= ${settings.invoice_from_date} OR created_at >= ${settings.invoice_from_date})
-          `;
-          activeCount = countRows[0]?.count || 0;
+          if (reqSeriesKey === 'all::all') {
+            const countRows = await sql`
+              SELECT COUNT(*)::int as count FROM invoices 
+              WHERE company_id = ANY(${targetCompIds})
+                AND (series_key IS NULL OR series_key = '' OR series_key = 'all::all')
+                AND (invoice_date >= ${settings.invoice_from_date} OR created_at >= ${settings.invoice_from_date})
+            `;
+            activeCount = countRows[0]?.count || 0;
+          } else {
+            const countRows = await sql`
+              SELECT COUNT(*)::int as count FROM invoices 
+              WHERE company_id = ANY(${targetCompIds})
+                AND series_key = ${reqSeriesKey}
+                AND (invoice_date >= ${settings.invoice_from_date} OR created_at >= ${settings.invoice_from_date})
+            `;
+            activeCount = countRows[0]?.count || 0;
+          }
         } catch (_) {}
 
         // Sibling / Child branch details for UI multi-branch info
@@ -551,20 +619,25 @@ module.exports = async function handler(req, res) {
           `;
         } catch (_) {}
 
-        // Fetch recent 5 invoices across the family
+        // Fetch recent invoices across the family with party & billing context
         let recentInvoices = [];
         try {
           recentInvoices = await sql`
-            SELECT id, company_id, invoice_number, invoice_date, grand_total, created_at 
-            FROM invoices 
-            WHERE company_id = ANY(${targetCompIds}) AND invoice_number IS NOT NULL AND invoice_number != ''
-            ORDER BY id DESC LIMIT 5
+            SELECT i.id, i.company_id, i.sale_id, i.invoice_number, i.invoice_date, i.grand_total, i.created_at,
+                   i.series_key,
+                   COALESCE(i.party_type, s.party_type, 'customer') as party_type,
+                   COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type
+            FROM invoices i
+            LEFT JOIN sales s ON i.sale_id = s.id
+            WHERE i.company_id = ANY(${targetCompIds}) AND i.invoice_number IS NOT NULL AND i.invoice_number != ''
+            ORDER BY i.id DESC LIMIT 10
           `;
         } catch (_) {}
 
         return res.status(200).json({
           success: true,
           settings,
+          all_rules: allRulesSummary,
           next_seq: nextSeq,
           preview_invoice_no: invNo,
           char_count: charCount,
@@ -577,7 +650,7 @@ module.exports = async function handler(req, res) {
             shared_gstin: familyInfo.sharedGstin,
             is_multi_branch: targetCompIds.length > 1,
             family_branches: siblingComps,
-            is_inherited: isInherited
+            is_inherited: isChild
           }
         });
       } catch (err) {
@@ -591,6 +664,9 @@ module.exports = async function handler(req, res) {
       const {
         company_id,
         apply_to_family,
+        party_type,
+        billing_type,
+        series_name,
         invoice_format_enabled,
         invoice_prefix,
         invoice_separator,
@@ -607,6 +683,13 @@ module.exports = async function handler(req, res) {
       if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
       const cId = parseInt(company_id);
 
+      await ensureInvoiceSeriesSchema(sql);
+
+      const pTypeVal = normalizePartyType(party_type || 'all');
+      const bTypeVal = normalizeBillingType(billing_type || 'all');
+      const seriesKeyVal = makeSeriesKey(pTypeVal, bTypeVal);
+      const isDefaultRule = (pTypeVal === 'all' && bTypeVal === 'all');
+
       const prefixVal = invoice_prefix !== undefined && invoice_prefix !== null ? String(invoice_prefix).trim() : '';
       const sepVal = invoice_separator !== undefined && invoice_separator !== null ? String(invoice_separator) : '/';
       const yearFmtVal = invoice_year_format || 'NONE';
@@ -617,6 +700,7 @@ module.exports = async function handler(req, res) {
       const fromDateVal = invoice_from_date ? new Date(invoice_from_date).toISOString().split('T')[0] : '2026-04-01';
       const suffixVal = invoice_suffix ? String(invoice_suffix).trim() : null;
       const customTplVal = invoice_custom_template ? String(invoice_custom_template).trim() : null;
+      const seriesNameVal = series_name ? String(series_name).trim() : null;
       const enabledVal = invoice_format_enabled !== false;
 
       // Get family info to apply to branch entities sharing parent/GSTIN
@@ -626,7 +710,34 @@ module.exports = async function handler(req, res) {
         ? familyInfo.familyCompIds
         : [cId];
 
-      // Ensure columns exist
+      // Prevent duplicate sample format collision across different active series on the same company (GST unique invoice # rule)
+      try {
+        const existingLoaded = await loadCompanyInvoiceRules(sql, cId, familyInfo);
+        const testRuleObj = {
+          invoice_prefix: prefixVal,
+          invoice_separator: sepVal,
+          invoice_year_format: yearFmtVal,
+          invoice_month_format: monthFmtVal,
+          invoice_date_format: dateFmtVal,
+          invoice_padding_digits: padDigitsVal,
+          invoice_suffix: suffixVal || '',
+          invoice_custom_template: customTplVal || ''
+        };
+        const sampleNumNew = formatInvoiceNumber(testRuleObj, 1, fromDateVal, existingLoaded.compName);
+        const conflicting = (existingLoaded.rules || []).find(r => {
+          if (r.series_key === seriesKeyVal) return false;
+          // Ignore synthesized default if no non-default rule exists yet and we are saving a non-default rule? No, check it too!
+          const sampleOther = formatInvoiceNumber(r, 1, fromDateVal, existingLoaded.compName);
+          return sampleOther === sampleNumNew;
+        });
+        if (conflicting) {
+          return res.status(400).json({
+            error: `Format Conflict with "${conflicting.party_type} / ${conflicting.billing_type}" (${sampleNumNew}). Under GST rules, each separate series must have a unique Prefix, Suffix, or Format pattern (e.g. CNT/, DLR/, SUB/).`
+          });
+        }
+      } catch (_) {}
+
+      // Ensure columns exist on companies
       try {
         await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
         await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
@@ -641,49 +752,69 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
       } catch (_) {}
 
-      // Update company and all child/sibling branches in this family
-      await sql`
-        UPDATE companies SET
-          invoice_format_enabled = ${enabledVal},
-          invoice_prefix = ${prefixVal},
-          invoice_separator = ${sepVal},
-          invoice_year_format = ${yearFmtVal},
-          invoice_month_format = ${monthFmtVal},
-          invoice_date_format = ${dateFmtVal},
-          invoice_padding_digits = ${padDigitsVal},
-          invoice_start_number = ${startNumVal},
-          invoice_from_date = ${fromDateVal},
-          invoice_suffix = ${suffixVal},
-          invoice_custom_template = ${customTplVal}
-        WHERE id = ANY(${targetIds})
-      `;
+      // If this is the Company Default rule (all::all), sync companies table columns
+      if (isDefaultRule) {
+        await sql`
+          UPDATE companies SET
+            invoice_format_enabled = ${enabledVal},
+            invoice_prefix = ${prefixVal},
+            invoice_separator = ${sepVal},
+            invoice_year_format = ${yearFmtVal},
+            invoice_month_format = ${monthFmtVal},
+            invoice_date_format = ${dateFmtVal},
+            invoice_padding_digits = ${padDigitsVal},
+            invoice_start_number = ${startNumVal},
+            invoice_from_date = ${fromDateVal},
+            invoice_suffix = ${suffixVal},
+            invoice_custom_template = ${customTplVal}
+          WHERE id = ANY(${targetIds})
+        `;
+      }
+
+      // Upsert into live invoice_series_rules for each target company
+      for (const tId of targetIds) {
+        await sql`
+          INSERT INTO invoice_series_rules (
+            company_id, party_type, billing_type, series_name,
+            invoice_format_enabled, invoice_prefix, invoice_separator,
+            invoice_year_format, invoice_month_format, invoice_date_format,
+            invoice_padding_digits, invoice_start_number, invoice_from_date,
+            invoice_suffix, invoice_custom_template, is_active, updated_at
+          ) VALUES (
+            ${tId}, ${pTypeVal}, ${bTypeVal}, ${seriesNameVal},
+            ${enabledVal}, ${prefixVal}, ${sepVal},
+            ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
+            ${padDigitsVal}, ${startNumVal}, ${fromDateVal},
+            ${suffixVal}, ${customTplVal}, true, NOW()
+          )
+          ON CONFLICT (company_id, party_type, billing_type)
+          DO UPDATE SET
+            series_name = EXCLUDED.series_name,
+            invoice_format_enabled = EXCLUDED.invoice_format_enabled,
+            invoice_prefix = EXCLUDED.invoice_prefix,
+            invoice_separator = EXCLUDED.invoice_separator,
+            invoice_year_format = EXCLUDED.invoice_year_format,
+            invoice_month_format = EXCLUDED.invoice_month_format,
+            invoice_date_format = EXCLUDED.invoice_date_format,
+            invoice_padding_digits = EXCLUDED.invoice_padding_digits,
+            invoice_start_number = EXCLUDED.invoice_start_number,
+            invoice_from_date = EXCLUDED.invoice_from_date,
+            invoice_suffix = EXCLUDED.invoice_suffix,
+            invoice_custom_template = EXCLUDED.invoice_custom_template,
+            is_active = true,
+            updated_at = NOW()
+        `;
+      }
 
       // Log into audit trail for each target company
       try {
-        await sql`
-          CREATE TABLE IF NOT EXISTS company_invoice_formats (
-            id SERIAL PRIMARY KEY,
-            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-            prefix VARCHAR(50),
-            year_format VARCHAR(30) DEFAULT 'FY_SHORT',
-            month_format VARCHAR(20) DEFAULT 'NONE',
-            date_format VARCHAR(20) DEFAULT 'NONE',
-            separator VARCHAR(10) DEFAULT '/',
-            padding_digits INT DEFAULT 4,
-            start_number INT DEFAULT 1,
-            from_date DATE DEFAULT CURRENT_DATE,
-            suffix VARCHAR(50),
-            custom_template VARCHAR(150),
-            created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-          );
-        `;
         for (const tId of targetIds) {
           await sql`
             INSERT INTO company_invoice_formats (
-              company_id, prefix, year_format, month_format, date_format,
+              company_id, party_type, billing_type, prefix, year_format, month_format, date_format,
               separator, padding_digits, start_number, from_date, suffix, custom_template
             ) VALUES (
-              ${tId}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
+              ${tId}, ${pTypeVal}, ${bTypeVal}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
               ${sepVal}, ${padDigitsVal}, ${startNumVal}, ${fromDateVal}, ${suffixVal}, ${customTplVal}
             )
           `;
@@ -692,27 +823,33 @@ module.exports = async function handler(req, res) {
         console.warn("Audit format log warning:", logErr.message);
       }
 
-      // Auto-resequence existing invoices from effective date if requested
+      // Auto-resequence existing invoices from effective date if requested (scoped to THIS series)
       if (req.body.resequence_now === true) {
         try {
-          await resequenceInvoices(sql, cId, fromDateVal);
+          await resequenceInvoices(sql, cId, fromDateVal, seriesKeyVal);
         } catch (rErr) {
           console.warn("Auto-resequence on save notice:", rErr.message);
         }
       }
 
-      // Compute fresh next preview
-      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+      // Compute fresh next preview for this series
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date(), {
+        partyType: pTypeVal,
+        billingType: bTypeVal,
+        isCustom: bTypeVal === 'Custom Invoice'
+      });
       const charCount = invNo ? invNo.length : 0;
       const isGstCompliant = charCount <= 16;
 
+      const scopeLabel = isDefaultRule ? 'Company Default Series' : `${pTypeVal.toUpperCase()} / ${bTypeVal}`;
       const successMsg = targetIds.length > 1
-        ? `Invoice format & continuous sequence saved and applied to all ${targetIds.length} branches under GST: ${familyInfo.sharedGstin || 'Family'}!`
-        : `Invoice format and sequence for effective date ${fromDateVal} onwards saved successfully!`;
+        ? `Series [${scopeLabel}] saved and applied to all ${targetIds.length} branches under GST: ${familyInfo.sharedGstin || 'Family'}!`
+        : `Series [${scopeLabel}] effective ${fromDateVal} onwards saved successfully!`;
 
       return res.status(200).json({
         success: true,
         message: successMsg,
+        series_key: seriesKeyVal,
         target_company_ids: targetIds,
         next_seq: nextSeq,
         preview_invoice_no: invNo,
@@ -721,14 +858,54 @@ module.exports = async function handler(req, res) {
       });
     }
 
+    else if (action === 'delete-company-invoice-series') {
+      if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
+      const { company_id, party_type, billing_type, apply_to_family } = req.body;
+      if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
+      const cId = parseInt(company_id, 10);
+      const pTypeVal = normalizePartyType(party_type || 'all');
+      const bTypeVal = normalizeBillingType(billing_type || 'all');
+
+      if (pTypeVal === 'all' && bTypeVal === 'all') {
+        return res.status(400).json({ error: 'Cannot delete the Company Default fallback series.' });
+      }
+
+      await ensureInvoiceSeriesSchema(sql);
+      const familyInfo = await getCompanyFamilyInfo(sql, cId);
+      const shouldApplyFamily = (apply_to_family !== false);
+      const targetIds = (shouldApplyFamily && familyInfo?.familyCompIds?.length > 0)
+        ? familyInfo.familyCompIds
+        : [cId];
+
+      await sql`
+        DELETE FROM invoice_series_rules
+        WHERE company_id = ANY(${targetIds})
+          AND party_type = ${pTypeVal}
+          AND billing_type = ${bTypeVal}
+      `;
+
+      return res.status(200).json({
+        success: true,
+        message: `Series rule [${pTypeVal.toUpperCase()} / ${bTypeVal}] deleted! Future bills for this combination will fall back to parent/default series.`
+      });
+    }
+
     else if (action === 'resequence-company-invoices') {
       if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
-      const { company_id, from_date } = req.body;
+      const { company_id, from_date, party_type, billing_type, all_series } = req.body;
       if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
       const cId = parseInt(company_id);
 
-      const result = await resequenceInvoices(sql, cId, from_date || null);
-      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+      const pTypeVal = normalizePartyType(party_type || 'all');
+      const bTypeVal = normalizeBillingType(billing_type || 'all');
+      const seriesFilter = all_series ? null : makeSeriesKey(pTypeVal, bTypeVal);
+
+      const result = await resequenceInvoices(sql, cId, from_date || null, seriesFilter);
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date(), {
+        partyType: pTypeVal,
+        billingType: bTypeVal,
+        isCustom: bTypeVal === 'Custom Invoice'
+      });
 
       return res.status(200).json({
         success: true,
@@ -751,6 +928,7 @@ module.exports = async function handler(req, res) {
       const invObj = invRows[0];
       const compId = invObj.company_id;
       const saleId = invObj.sale_id;
+      const seriesFilter = invObj.series_key || null;
 
       // Delete from invoices
       await sql`DELETE FROM invoices WHERE id = ${invId}`;
@@ -762,10 +940,16 @@ module.exports = async function handler(req, res) {
         } catch (_) {}
       }
 
-      // Re-align remaining sequence across the family
-      await resequenceInvoices(sql, compId);
+      // Re-align remaining sequence strictly within this invoice's series
+      await resequenceInvoices(sql, compId, null, seriesFilter);
 
-      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, compId, new Date());
+      const pTypeVal = invObj.party_type || 'all';
+      const bTypeVal = invObj.billing_type || 'all';
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, compId, new Date(), {
+        partyType: pTypeVal,
+        billingType: bTypeVal,
+        isCustom: bTypeVal === 'Custom Invoice'
+      });
       return res.status(200).json({
         success: true,
         message: `Invoice #${invObj.invoice_number} deleted and sequence re-aligned!`,
@@ -776,32 +960,73 @@ module.exports = async function handler(req, res) {
 
     else if (action === 'reset-company-invoice-sequence') {
       if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
-      const { company_id, start_number, from_date } = req.body;
+      const { company_id, start_number, from_date, party_type, billing_type } = req.body;
       if (!company_id) return res.status(400).json({ error: 'Company ID is required' });
       const cId = parseInt(company_id, 10);
       const startNumVal = parseInt(start_number, 10) || 1;
-      const fromDateVal = from_date ? new Date(from_date).toISOString().split('T')[0] : '2026-11-30';
+      const fromDateVal = from_date ? new Date(from_date).toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
+
+      await ensureInvoiceSeriesSchema(sql);
+      const pTypeVal = normalizePartyType(party_type || 'all');
+      const bTypeVal = normalizeBillingType(billing_type || 'all');
+      const seriesKeyVal = makeSeriesKey(pTypeVal, bTypeVal);
+      const isDefaultRule = (pTypeVal === 'all' && bTypeVal === 'all');
 
       const familyInfo = await getCompanyFamilyInfo(sql, cId);
       const targetIds = (familyInfo?.familyCompIds && familyInfo.familyCompIds.length > 0)
         ? familyInfo.familyCompIds
         : [cId];
 
-      // Update start_number and from_date across the family
-      await sql`
-        UPDATE companies SET
-          invoice_start_number = ${startNumVal},
-          invoice_from_date = ${fromDateVal}
-        WHERE id = ANY(${targetIds})
-      `;
+      // Update companies table if resetting default rule
+      if (isDefaultRule) {
+        await sql`
+          UPDATE companies SET
+            invoice_start_number = ${startNumVal},
+            invoice_from_date = ${fromDateVal}
+          WHERE id = ANY(${targetIds})
+        `;
+      }
 
-      // Resequence all invoices from effective date to strictly start from start_number
-      const reseqRes = await resequenceInvoices(sql, cId, fromDateVal);
-      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date());
+      // Ensure rule row exists / updates cleanly in invoice_series_rules
+      const loaded = await loadCompanyInvoiceRules(sql, cId, familyInfo);
+      const existingRule = (loaded.rules || []).find(r => r.series_key === seriesKeyVal)
+        || resolveInvoiceSeriesRule(loaded.rules || [], pTypeVal, bTypeVal)
+        || {};
+
+      for (const tId of targetIds) {
+        await sql`
+          INSERT INTO invoice_series_rules (
+            company_id, party_type, billing_type, series_name,
+            invoice_format_enabled, invoice_prefix, invoice_separator,
+            invoice_year_format, invoice_month_format, invoice_date_format,
+            invoice_padding_digits, invoice_start_number, invoice_from_date,
+            invoice_suffix, invoice_custom_template, is_active, updated_at
+          ) VALUES (
+            ${tId}, ${pTypeVal}, ${bTypeVal}, ${existingRule.series_name || null},
+            ${existingRule.invoice_format_enabled !== false}, ${existingRule.invoice_prefix || ''}, ${existingRule.invoice_separator || '/'},
+            ${existingRule.invoice_year_format || 'NONE'}, ${existingRule.invoice_month_format || 'NONE'}, ${existingRule.invoice_date_format || 'NONE'},
+            ${existingRule.invoice_padding_digits ?? 0}, ${startNumVal}, ${fromDateVal},
+            ${existingRule.invoice_suffix || null}, ${existingRule.invoice_custom_template || null}, true, NOW()
+          )
+          ON CONFLICT (company_id, party_type, billing_type)
+          DO UPDATE SET
+            invoice_start_number = EXCLUDED.invoice_start_number,
+            invoice_from_date = EXCLUDED.invoice_from_date,
+            updated_at = NOW()
+        `;
+      }
+
+      // Resequence invoices ONLY in this series from effective date
+      const reseqRes = await resequenceInvoices(sql, cId, fromDateVal, seriesKeyVal);
+      const { invNo, nextSeq } = await getNextFamilyInvoiceNumber(sql, cId, new Date(), {
+        partyType: pTypeVal,
+        billingType: bTypeVal,
+        isCustom: bTypeVal === 'Custom Invoice'
+      });
 
       return res.status(200).json({
         success: true,
-        message: `Sequence reset to #${startNumVal} starting from ${fromDateVal} successfully!`,
+        message: `Series [${pTypeVal.toUpperCase()} / ${bTypeVal}] sequence reset to #${startNumVal} starting from ${fromDateVal}!`,
         resequence_result: reseqRes,
         next_seq: nextSeq,
         next_preview: invNo

@@ -5761,7 +5761,7 @@ async function loadSalesPOSSubTab() {
               <button type="button" id="posFillRemainingCard" class="btn btn-xs" style="background:#fce7f3;color:#9d174d;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #fbcfe8;cursor:pointer;">💳 Rest to Card</button>
               <button type="button" id="posSplit5050Btn" class="btn btn-xs" style="background:#f1f5f9;color:#334155;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #cbd5e1;cursor:pointer;">⚖️ Split 50/50</button>
               <label style="font-size:11px;font-weight:700;color:#6d28d9;display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-left:auto;background:#ede9fe;padding:2px 8px;border-radius:4px;border:1px solid #c4b5fd;">
-                <input type="checkbox" id="posSplitAutoBalanceToggle" checked style="cursor:pointer;accent-color:#7c3aed;">
+                <input type="checkbox" id="posSplitAutoBalanceToggle" style="cursor:pointer;accent-color:#7c3aed;">
                 <span>⚡ Auto-balance</span>
               </label>
             </div>
@@ -6312,6 +6312,26 @@ async function loadSalesPOSSubTab() {
       posCellPhoneInp.placeholder = modeCfg.phonePh || "10-digit Phone *";
     }
     if (addressLabel) addressLabel.textContent = modeCfg.addrLbl || "Billing Address";
+
+    const supSelEl = document.getElementById("posSupplyType");
+    if (supSelEl) {
+      const prevSupVal = supSelEl.value || "Direct Sale";
+      const allSupplyOpts = [
+        { val: "Direct Sale", label: "🛒 Direct Sale" },
+        { val: "Dealer Sale", label: "🏢 Dealer Sale" },
+        { val: "Sub Dealer", label: "🤝 Sub Dealer" },
+        { val: "Department Subsidy Scheme", label: "🏛️ Department Subsidy Scheme" }
+      ];
+      const allowedSupplyOpts = pType === "counter"
+        ? allSupplyOpts.filter(o => o.val !== "Department Subsidy Scheme")
+        : allSupplyOpts;
+      supSelEl.innerHTML = allowedSupplyOpts.map(o => `<option value="${o.val}">${o.label}</option>`).join("");
+      supSelEl.value = allowedSupplyOpts.some(o => o.val === prevSupVal) ? prevSupVal : "Direct Sale";
+      if (schemeSubFields) {
+        const sLow = (supSelEl.value || "").toLowerCase();
+        schemeSubFields.style.display = (sLow.includes("sub") || sLow.includes("dept") || sLow.includes("scheme")) ? "block" : "none";
+      }
+    }
 
     updateSavedCustTag(
       document.getElementById("posCustId")?.value
@@ -7722,20 +7742,25 @@ async function loadSalesPOSSubTab() {
         paySubContainer.innerHTML = "";
       }
 
-      // If splitRowsData has 0 rows or all 0 amounts, seed it intelligently
-      const currentPaid = parseFloat(document.getElementById("posPaidAmtInput")?.value || 0);
+      const autoBalChk = document.getElementById("posSplitAutoBalanceToggle");
+      const isAutoBalEnabled = Boolean(autoBalChk && autoBalChk.checked);
+
+      // Keep split row amounts manual (0) by default when Auto-balance is OFF
       const hasNonZero = (splitRowsData || []).some(r => r.amount > 0);
       if (!hasNonZero) {
-        if (currentPaid > 0 && currentPaid < grandVal - 0.01) {
-          splitRowsData = [
-            { mode: "cash", amount: currentPaid, ref: "" },
-            { mode: "upi", amount: Math.max(0, Math.round((grandVal - currentPaid) * 100) / 100), ref: "" }
-          ];
-        } else if (grandVal > 0) {
-          splitRowsData = [
-            { mode: "cash", amount: Math.round(grandVal * 100) / 100, ref: "" },
-            { mode: "upi", amount: 0, ref: "" }
-          ];
+        if (isAutoBalEnabled && grandVal > 0) {
+          const currentPaid = parseFloat(document.getElementById("posPaidAmtInput")?.value || 0);
+          if (currentPaid > 0 && currentPaid < grandVal - 0.01) {
+            splitRowsData = [
+              { mode: "cash", amount: currentPaid, ref: "" },
+              { mode: "upi", amount: Math.max(0, Math.round((grandVal - currentPaid) * 100) / 100), ref: "" }
+            ];
+          } else {
+            splitRowsData = [
+              { mode: "cash", amount: Math.round(grandVal * 100) / 100, ref: "" },
+              { mode: "upi", amount: 0, ref: "" }
+            ];
+          }
         } else {
           splitRowsData = [
             { mode: "cash", amount: 0, ref: "" },
@@ -7749,6 +7774,8 @@ async function loadSalesPOSSubTab() {
     } else {
       if (splitSection) splitSection.style.display = "none";
       if (singleSection) singleSection.style.display = "block";
+      const autoBalChk = document.getElementById("posSplitAutoBalanceToggle");
+      if (autoBalChk) autoBalChk.checked = false;
       if (toggleBtn) {
         toggleBtn.innerHTML = "⚡ Split / Multi-Mode";
         toggleBtn.style.background = "#ede9fe";
@@ -7811,7 +7838,7 @@ async function loadSalesPOSSubTab() {
         splitRowsData[i].amount = val;
 
         const autoBalToggle = document.getElementById("posSplitAutoBalanceToggle");
-        const isAutoBal = autoBalToggle ? autoBalToggle.checked : true;
+        const isAutoBal = Boolean(autoBalToggle && autoBalToggle.checked);
 
         if (isAutoBal && splitRowsData.length === 2) {
           const otherIdx = (i === 0 ? 1 : 0);
@@ -7851,7 +7878,7 @@ async function loadSalesPOSSubTab() {
         if (splitRowsData[i]) {
           splitRowsData.splice(i, 1);
           const autoBalToggle = document.getElementById("posSplitAutoBalanceToggle");
-          const isAutoBal = autoBalToggle ? autoBalToggle.checked : true;
+          const isAutoBal = Boolean(autoBalToggle && autoBalToggle.checked);
           const grandVal = parseFloat(document.getElementById("posGrandTotalInput")?.value || 0);
           if (isAutoBal && splitRowsData.length === 1) {
             splitRowsData[0].amount = grandVal;
@@ -7983,7 +8010,8 @@ async function loadSalesPOSSubTab() {
     else if (!usedModes.includes('card')) nextMode = 'card';
     else nextMode = 'cheque';
 
-    splitRowsData.push({ mode: nextMode, amount: rem, ref: '' });
+    const isAutoBal = Boolean(document.getElementById("posSplitAutoBalanceToggle")?.checked);
+    splitRowsData.push({ mode: nextMode, amount: isAutoBal ? rem : 0, ref: '' });
     renderSplitRows();
     updateSplitUI(grandVal);
 
@@ -8024,7 +8052,7 @@ async function loadSalesPOSSubTab() {
         }
 
         const autoBalToggle = document.getElementById("posSplitAutoBalanceToggle");
-        const isAutoBal = autoBalToggle ? autoBalToggle.checked : true;
+        const isAutoBal = Boolean(autoBalToggle && autoBalToggle.checked);
         const grandVal = parseFloat(document.getElementById("posGrandTotalInput")?.value || 0);
 
         if (isAutoBal && splitRowsData.length === 2) {

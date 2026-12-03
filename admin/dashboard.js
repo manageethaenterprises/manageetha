@@ -642,80 +642,121 @@ function renderUserInfo() {
 
 // ═══════════════ RENDER SIDEBAR MENUS ═══════════════
 
+function getOpenNavGroupKeys() {
+  try {
+    const raw = localStorage.getItem("erp_open_nav_groups");
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveOpenNavGroupKeys(keysSet) {
+  try {
+    localStorage.setItem("erp_open_nav_groups", JSON.stringify([...keysSet]));
+  } catch (_) {}
+}
+
+function setNavGroupOpen(groupEl, shouldOpen, persist = true) {
+  if (!groupEl) return;
+  groupEl.classList.toggle("is-open", shouldOpen);
+  const btn = groupEl.querySelector(".nav-category");
+  const panel = groupEl.querySelector(".nav-group-items");
+  if (btn) btn.setAttribute("aria-expanded", String(shouldOpen));
+  if (panel) panel.setAttribute("aria-hidden", String(!shouldOpen));
+
+  if (persist) {
+    const openSet = new Set();
+    document.querySelectorAll("#sidebarNav .nav-group.is-open").forEach((el) => {
+      if (el.dataset.cat) openSet.add(el.dataset.cat);
+    });
+    saveOpenNavGroupKeys(openSet);
+  }
+}
+
 function renderSidebar() {
   const nav = document.getElementById("sidebarNav");
   nav.innerHTML = "";
 
-  if (currentUser.role === "superadmin") {
-    // Superadmin sees all menus grouped by category (excluding module Today Tasks)
-    const grouped = {};
-    currentMenus.forEach((m) => {
-      const isTodayTask = (m.menu_label && m.menu_label.toLowerCase().includes("today task")) ||
-                          (m.menu_key && m.menu_key.toLowerCase().includes("today_tasks"));
-      if (isTodayTask) return;
-
-      const catKey = m.category_key || "general";
-      if (!grouped[catKey]) {
-        grouped[catKey] = { label: m.category_label || catKey, icon: m.category_icon || "📋", items: [] };
-      }
-      grouped[catKey].items.push(m);
-    });
-
-    Object.entries(grouped).forEach(([catKey, cat]) => {
-      if (!cat.items || cat.items.length === 0) return;
-      nav.innerHTML += `<div class="nav-category" data-cat="${esc(catKey)}">${cat.icon ? `<span class="nav-cat-icon">${esc(cat.icon)}</span>` : ''}<span class="nav-cat-label">${esc(cat.label)}</span></div>`;
-      cat.items.forEach((m) => {
-        const cleanKey = esc((m.menu_key || '').trim());
-        nav.innerHTML += `
-          <a href="#" class="nav-item" data-tab="${cleanKey}" data-cat="${esc(catKey)}" title="${esc(m.menu_label)}">
-            <span class="nav-icon">${esc(m.icon)}</span>
-            <span class="nav-item-text">${esc(m.menu_label)}</span>
-          </a>`;
-      });
-    });
-  } else {
-    // Regular roles — show mapped menus (keep only 1 Today Tasks menu item)
-    if (currentMenus.length === 0) {
-      nav.innerHTML = `<div class="empty-state" style="padding:20px;"><p style="color:#64748b;font-size:12px;">No menus assigned to your role. Contact your administrator.</p></div>`;
-      return;
-    }
-
-    const grouped = {};
-    let seenTodayTasks = false;
-
-    currentMenus.forEach((m) => {
-      const isTodayTask = m.menu_label === "Today Tasks" || (m.menu_key && m.menu_key.includes("today_tasks"));
-      if (isTodayTask) {
-        if (seenTodayTasks) return; // Deduplicate Today Tasks
-        seenTodayTasks = true;
-      }
-
-      const catKey = m.category_key || "general";
-      if (!grouped[catKey]) {
-        grouped[catKey] = { label: m.category_label || catKey, icon: m.category_icon || "📋", items: [] };
-      }
-      grouped[catKey].items.push(m);
-    });
-
-    Object.entries(grouped).forEach(([catKey, cat]) => {
-      if (cat.items.length === 0) return;
-      nav.innerHTML += `<div class="nav-category" data-cat="${esc(catKey)}">${cat.icon ? `<span class="nav-cat-icon">${esc(cat.icon)}</span>` : ''}<span class="nav-cat-label">${esc(cat.label)}</span></div>`;
-      cat.items.forEach((m) => {
-        const cleanKey = esc((m.menu_key || '').trim());
-        nav.innerHTML += `
-          <a href="#" class="nav-item" data-tab="${cleanKey}" data-cat="${esc(catKey)}" title="${esc(m.menu_label)}">
-            <span class="nav-icon">${esc(m.icon)}</span>
-            <span class="nav-item-text">${esc(m.menu_label)}</span>
-          </a>`;
-      });
-    });
+  const isSuper = currentUser.role === "superadmin";
+  if (!isSuper && currentMenus.length === 0) {
+    nav.innerHTML = `<div class="empty-state" style="padding:20px;"><p style="color:#64748b;font-size:12px;">No menus assigned to your role. Contact your administrator.</p></div>`;
+    return;
   }
 
-  // Add divider + logout
-  nav.innerHTML += `<div class="nav-divider"></div>`;
-  nav.innerHTML += `<a href="#" class="nav-item" id="navLogout" title="Logout"><span class="nav-icon">🚪</span> <span class="nav-item-text">Logout</span></a>`;
+  const grouped = {};
+  let seenTodayTasks = false;
 
-  // Attach click handlers
+  currentMenus.forEach((m) => {
+    const isTodayTask = (m.menu_label && m.menu_label.toLowerCase().includes("today task")) ||
+                        (m.menu_key && m.menu_key.toLowerCase().includes("today_tasks"));
+    if (isTodayTask) {
+      if (isSuper) return; // Superadmin excludes module Today Tasks
+      if (seenTodayTasks) return; // Deduplicate Today Tasks for regular roles
+      seenTodayTasks = true;
+    }
+
+    const catKey = m.category_key || "general";
+    if (!grouped[catKey]) {
+      grouped[catKey] = { label: m.category_label || catKey, icon: m.category_icon || "📋", items: [] };
+    }
+    grouped[catKey].items.push(m);
+  });
+
+  const groupEntries = Object.entries(grouped).filter(([, cat]) => cat.items && cat.items.length > 0);
+  const savedOpen = getOpenNavGroupKeys();
+  const routeKey = (activeTab || localStorage.getItem("currentRoute") || "").trim();
+
+  let html = "";
+  groupEntries.forEach(([catKey, cat], idx) => {
+    const hasActiveItem = routeKey && cat.items.some((m) => (m.menu_key || "").trim() === routeKey);
+    const shouldOpen = savedOpen !== null
+      ? (savedOpen.has(catKey) || hasActiveItem)
+      : (hasActiveItem || (!routeKey && idx === 0));
+    const safePanelId = `navGroup_${catKey.replace(/[^a-zA-Z0-9_-]/g, "_")}_${idx}`;
+
+    const itemsHtml = cat.items.map((m) => {
+      const cleanKey = esc((m.menu_key || "").trim());
+      return `
+        <a href="#" class="nav-item" data-tab="${cleanKey}" data-cat="${esc(catKey)}" title="${esc(m.menu_label)}">
+          <span class="nav-icon">${esc(m.icon)}</span>
+          <span class="nav-item-text">${esc(m.menu_label)}</span>
+        </a>`;
+    }).join("");
+
+    html += `
+      <div class="nav-group${shouldOpen ? " is-open" : ""}" data-cat="${esc(catKey)}">
+        <button type="button" class="nav-category" data-cat="${esc(catKey)}" aria-expanded="${shouldOpen ? "true" : "false"}" aria-controls="${safePanelId}">
+          <span class="nav-cat-main">
+            ${cat.icon ? `<span class="nav-cat-icon">${esc(cat.icon)}</span>` : ""}
+            <span class="nav-cat-label">${esc(cat.label)}</span>
+          </span>
+          <span class="nav-cat-chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="nav-group-items" id="${safePanelId}" aria-hidden="${shouldOpen ? "false" : "true"}">
+          <div class="nav-group-inner">${itemsHtml}</div>
+        </div>
+      </div>`;
+  });
+
+  // Add divider + logout
+  html += `<div class="nav-divider"></div>`;
+  html += `<a href="#" class="nav-item" id="navLogout" title="Logout"><span class="nav-icon">🚪</span> <span class="nav-item-text">Logout</span></a>`;
+  nav.innerHTML = html;
+
+  // Collapsible group dropdown handlers
+  nav.querySelectorAll(".nav-category").forEach((catBtn) => {
+    catBtn.addEventListener("click", () => {
+      const groupEl = catBtn.closest(".nav-group");
+      if (!groupEl) return;
+      const isOpen = groupEl.classList.contains("is-open");
+      setNavGroupOpen(groupEl, !isOpen, true);
+    });
+  });
+
+  // Attach item click handlers
   nav.querySelectorAll(".nav-item[data-tab]").forEach((item) => {
     item.addEventListener("click", (e) => {
       e.preventDefault();
@@ -1045,9 +1086,8 @@ function switchTab(tabKey) {
 
   const contentArea = document.getElementById("contentArea");
 
-  // Update sidebar active item & highlight active module category header
+  // Update sidebar active item & ensure its dropdown group is opened
   document.querySelectorAll(".nav-item").forEach((el) => el.classList.remove("active"));
-  document.querySelectorAll(".nav-category").forEach((el) => el.classList.remove("active-category"));
 
   let activeNav = document.querySelector(`.nav-item[data-tab="${cleanKey}"]`);
   if (!activeNav) {
@@ -1065,24 +1105,15 @@ function switchTab(tabKey) {
   if (activeNav) {
     activeNav.classList.add("active");
 
-    const catKey = activeNav.dataset.cat;
-    if (catKey) {
-      const activeCat = document.querySelector(`.nav-category[data-cat="${catKey}"]`);
-      if (activeCat) activeCat.classList.add("active-category");
-    } else {
-      let prev = activeNav.previousElementSibling;
-      while (prev && !prev.classList.contains("nav-category")) {
-        prev = prev.previousElementSibling;
-      }
-      if (prev && prev.classList.contains("nav-category")) {
-        prev.classList.add("active-category");
-      }
+    const parentGroup = activeNav.closest(".nav-group");
+    if (parentGroup && !parentGroup.classList.contains("is-open")) {
+      setNavGroupOpen(parentGroup, true, true);
     }
 
     // Auto scroll active menu item into view in sidebarNav
     setTimeout(() => {
-      activeNav.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 80);
+      activeNav.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 120);
   }
 
   // Update page title neatly
@@ -1107,12 +1138,8 @@ function switchTab(tabKey) {
   const overlayEl = document.getElementById("sidebarOverlay");
   if (sidebarEl) sidebarEl.classList.remove("open");
   if (overlayEl) overlayEl.classList.remove("open");
-  if (window.innerWidth <= 1024) {
-    const mt = document.getElementById("menuToggle");
-    if (mt) {
-      mt.setAttribute("aria-expanded", "false");
-      mt.title = "Open Navigation Menu";
-    }
+  if (typeof window._syncSidebarToggleUI === "function") {
+    window._syncSidebarToggleUI();
   }
 
   // Show loading
@@ -1145,7 +1172,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261203_v1";
+const ERP_MODULE_VERSION = "20261203_v2";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1434,22 +1461,20 @@ function initSidebarToggle() {
 
   function updateSidebarToggleUI() {
     const desktop = isDesktop();
-    const collapsed = desktop
-      ? document.body.classList.contains("sidebar-collapsed")
-      : !(sidebar && sidebar.classList.contains("open"));
+    const isOpen = desktop
+      ? !document.body.classList.contains("sidebar-collapsed")
+      : Boolean(sidebar && sidebar.classList.contains("open"));
 
     if (menuToggleBtn) {
+      menuToggleBtn.textContent = isOpen ? "✕" : "☰";
       menuToggleBtn.title = desktop
-        ? (collapsed ? "Expand Sidebar" : "Collapse Sidebar (Full Screen Width)")
-        : (collapsed ? "Open Navigation Menu" : "Close Navigation Menu");
-      menuToggleBtn.setAttribute("aria-expanded", String(!collapsed));
-    }
-    if (sidebarCloseBtn) {
-      sidebarCloseBtn.textContent = desktop ? "«" : "✕";
-      sidebarCloseBtn.title = desktop ? "Collapse Sidebar" : "Close Navigation Menu";
-      sidebarCloseBtn.setAttribute("aria-label", sidebarCloseBtn.title);
+        ? (isOpen ? "Collapse Sidebar (Full Screen Width)" : "Expand Sidebar")
+        : (isOpen ? "Close Navigation Menu" : "Open Navigation Menu");
+      menuToggleBtn.setAttribute("aria-expanded", String(isOpen));
+      menuToggleBtn.setAttribute("aria-label", menuToggleBtn.title);
     }
   }
+  window._syncSidebarToggleUI = updateSidebarToggleUI;
 
   function setDesktopCollapsed(collapsed) {
     document.body.classList.toggle("sidebar-collapsed", collapsed);
@@ -1502,11 +1527,7 @@ function initSidebarToggle() {
     sidebarCloseBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (isDesktop()) {
-        setDesktopCollapsed(true);
-      } else {
-        closeMobileSidebar();
-      }
+      closeMobileSidebar();
     });
   }
 

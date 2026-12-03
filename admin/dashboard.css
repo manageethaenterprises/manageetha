@@ -113,10 +113,10 @@ body {
 }
 
 .sidebar-header {
-  padding: 20px 20px 16px;
+  padding: 18px 14px 15px 18px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   border-bottom: 1px solid var(--border-dark);
   position: relative;
 }
@@ -141,9 +141,14 @@ body {
 .brand-text {
   font-family: 'Outfit', sans-serif;
   font-weight: 700;
-  font-size: 16px;
+  font-size: 15.5px;
   color: #fff;
-  line-height: 1.2;
+  line-height: 1.25;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .brand-text span {
@@ -151,18 +156,32 @@ body {
   font-size: 11px;
   color: var(--text3);
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-close {
-  display: none;
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  background: none;
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   color: #94a3b8;
-  font-size: 18px;
+  font-size: 15px;
+  line-height: 1;
   cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+.sidebar-close:hover {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: var(--primary-light);
+  color: #fff;
 }
 
 .sidebar-nav {
@@ -439,12 +458,42 @@ body {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  transition: margin-left 0.3s ease;
+  transition: margin-left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .sidebar {
-  transition: transform 0.3s ease, width 0.3s ease;
+  transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), width 0.25s ease;
   z-index: 1050 !important;
+}
+
+@media (min-width: 1025px) {
+  body.sidebar-collapsed .sidebar {
+    transform: translateX(-100%);
+    pointer-events: none;
+    visibility: hidden;
+    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 0.25s;
+  }
+
+  body:not(.sidebar-collapsed) .sidebar {
+    visibility: visible;
+    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 0s;
+  }
+
+  body.sidebar-collapsed .main-content {
+    margin-left: 0;
+  }
+
+  body.sidebar-collapsed .menu-toggle {
+    background: var(--primary-glow);
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+
+  body.sidebar-collapsed .menu-toggle:hover {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+  }
 }
 
 .sidebar-overlay {
@@ -1981,7 +2030,7 @@ body.dark-mode ::-webkit-scrollbar-corner {
   }
 
   .sidebar-close {
-    display: block;
+    display: inline-flex;
   }
 
   .main-content {
@@ -1989,7 +2038,7 @@ body.dark-mode ::-webkit-scrollbar-corner {
   }
 
   .menu-toggle {
-    display: block;
+    display: flex !important;
   }
 
   .topbar {

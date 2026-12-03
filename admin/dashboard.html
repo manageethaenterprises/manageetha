@@ -13,11 +13,18 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
   <link rel="shortcut icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/admin/dashboard.css?v=20261124_v7">
+  <link rel="stylesheet" href="/admin/dashboard.css?v=20261203_v1">
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
+  <script>
+    try {
+      if (localStorage.getItem("erp_sidebar_collapsed") === "true" && window.innerWidth > 1024) {
+        document.body.classList.add("sidebar-collapsed");
+      }
+    } catch (_) {}
+  </script>
   <!-- SIDEBAR BACKDROP OVERLAY -->
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
 
@@ -29,7 +36,7 @@
         Business ERP
         <span id="portalLabel">Dashboard</span>
       </div>
-      <button class="sidebar-close" id="sidebarClose">✕</button>
+      <button class="sidebar-close" id="sidebarClose" title="Collapse Sidebar" aria-label="Collapse Sidebar">«</button>
     </div>
     <nav class="sidebar-nav" id="sidebarNav">
       <!-- Menus injected dynamically by JS based on role -->
@@ -106,6 +113,6 @@
     </div>
   </div>
 
-  <script src="/admin/dashboard.js?v=20261201_v3"></script>
+  <script src="/admin/dashboard.js?v=20261203_v1"></script>
 </body>
 </html>

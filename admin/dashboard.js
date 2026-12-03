@@ -1107,6 +1107,13 @@ function switchTab(tabKey) {
   const overlayEl = document.getElementById("sidebarOverlay");
   if (sidebarEl) sidebarEl.classList.remove("open");
   if (overlayEl) overlayEl.classList.remove("open");
+  if (window.innerWidth <= 1024) {
+    const mt = document.getElementById("menuToggle");
+    if (mt) {
+      mt.setAttribute("aria-expanded", "false");
+      mt.title = "Open Navigation Menu";
+    }
+  }
 
   // Show loading
   contentArea.innerHTML = `<div class="loading-spinner"><div class="spinner"></div> Loading...</div>`;
@@ -1138,7 +1145,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261201_v3";
+const ERP_MODULE_VERSION = "20261203_v1";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1419,46 +1426,97 @@ initTheme();
 // ═══════════════ SIDEBAR TOGGLE & ANYWHERE CLICK TO CLOSE ═══════════════
 
 function initSidebarToggle() {
-  const isCollapsed = localStorage.getItem("erp_sidebar_collapsed") === "true";
-  if (isCollapsed && window.innerWidth > 1024) {
-    document.body.classList.add("sidebar-collapsed");
-  }
-
   const menuToggleBtn = document.getElementById("menuToggle");
   const sidebar = document.getElementById("sidebar");
   const overlay = document.getElementById("sidebarOverlay");
+  const sidebarCloseBtn = document.getElementById("sidebarClose");
+  const isDesktop = () => window.innerWidth > 1024;
 
-  function closeSidebar() {
+  function updateSidebarToggleUI() {
+    const desktop = isDesktop();
+    const collapsed = desktop
+      ? document.body.classList.contains("sidebar-collapsed")
+      : !(sidebar && sidebar.classList.contains("open"));
+
+    if (menuToggleBtn) {
+      menuToggleBtn.title = desktop
+        ? (collapsed ? "Expand Sidebar" : "Collapse Sidebar (Full Screen Width)")
+        : (collapsed ? "Open Navigation Menu" : "Close Navigation Menu");
+      menuToggleBtn.setAttribute("aria-expanded", String(!collapsed));
+    }
+    if (sidebarCloseBtn) {
+      sidebarCloseBtn.textContent = desktop ? "«" : "✕";
+      sidebarCloseBtn.title = desktop ? "Collapse Sidebar" : "Close Navigation Menu";
+      sidebarCloseBtn.setAttribute("aria-label", sidebarCloseBtn.title);
+    }
+  }
+
+  function setDesktopCollapsed(collapsed) {
+    document.body.classList.toggle("sidebar-collapsed", collapsed);
+    try {
+      localStorage.setItem("erp_sidebar_collapsed", collapsed ? "true" : "false");
+    } catch (_) {}
+    updateSidebarToggleUI();
+  }
+
+  function closeMobileSidebar() {
     if (sidebar) sidebar.classList.remove("open");
     if (overlay) overlay.classList.remove("open");
+    updateSidebarToggleUI();
   }
+
+  function syncSidebarForViewport() {
+    if (isDesktop()) {
+      let savedCollapsed = false;
+      try {
+        savedCollapsed = localStorage.getItem("erp_sidebar_collapsed") === "true";
+      } catch (_) {}
+      document.body.classList.toggle("sidebar-collapsed", savedCollapsed);
+      if (sidebar) sidebar.classList.remove("open");
+      if (overlay) overlay.classList.remove("open");
+    } else {
+      document.body.classList.remove("sidebar-collapsed");
+    }
+    updateSidebarToggleUI();
+  }
+
+  syncSidebarForViewport();
+  window.addEventListener("resize", syncSidebarForViewport);
 
   if (menuToggleBtn) {
     menuToggleBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const isMobile = window.innerWidth <= 1024;
-      if (isMobile) {
-        const willOpen = !sidebar.classList.contains("open");
-        sidebar.classList.toggle("open", willOpen);
+      if (!isDesktop()) {
+        const willOpen = sidebar ? !sidebar.classList.contains("open") : false;
+        if (sidebar) sidebar.classList.toggle("open", willOpen);
         if (overlay) overlay.classList.toggle("open", willOpen);
+        updateSidebarToggleUI();
       } else {
-        document.body.classList.toggle("sidebar-collapsed");
-        const nowCollapsed = document.body.classList.contains("sidebar-collapsed");
-        localStorage.setItem("erp_sidebar_collapsed", nowCollapsed ? "true" : "false");
+        setDesktopCollapsed(!document.body.classList.contains("sidebar-collapsed"));
       }
     });
   }
 
-  // Close when clicking backdrop overlay or close icon
-  if (overlay) overlay.addEventListener("click", closeSidebar);
-  on("sidebarClose", "click", closeSidebar);
+  if (sidebarCloseBtn) {
+    sidebarCloseBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isDesktop()) {
+        setDesktopCollapsed(true);
+      } else {
+        closeMobileSidebar();
+      }
+    });
+  }
 
-  // Close sidebar on anywhere click on page
+  // Close mobile drawer when clicking backdrop overlay or anywhere outside
+  if (overlay) overlay.addEventListener("click", closeMobileSidebar);
+
   document.addEventListener("click", (e) => {
     if (sidebar && sidebar.classList.contains("open")) {
       if (!sidebar.contains(e.target) && menuToggleBtn && !menuToggleBtn.contains(e.target)) {
-        closeSidebar();
+        closeMobileSidebar();
       }
     }
   });

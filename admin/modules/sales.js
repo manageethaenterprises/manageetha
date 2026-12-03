@@ -1019,7 +1019,7 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
             <span style="font-size:12px;font-weight:700;color:var(--primary);">🧾 Invoice Series &amp; Next Number Preview:</span>
             <span id="raiseInvPreviewBadge" style="font-family:'Fira Code',Courier,monospace;font-size:14px;font-weight:800;color:#4f46e5;background:var(--bg-primary);padding:4px 12px;border-radius:6px;border:1px solid rgba(99,102,241,0.4);">Loading...</span>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:${isSuper ? '8px' : '0'};">
             <div class="form-group" style="margin:0;">
               <label class="form-label" style="font-size:11.5px;font-weight:700;">Party Type</label>
               <select id="raiseInvPartyType" class="form-select" style="font-size:12.5px;font-weight:600;">
@@ -1039,21 +1039,21 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
               </select>
             </div>
           </div>
-          <div style="display:grid;grid-template-columns:${isSuper ? '1fr 1fr' : '1fr'};gap:10px;align-items:end;">
-            <div class="form-group" style="margin:0;">
-              <label class="form-label" style="font-size:11.5px;font-weight:700;">Active Invoice Series Rule</label>
-              <select id="raiseInvSeriesSelect" class="form-select" style="font-size:12px;">
-                <option value="">⚡ Auto-Match by Party &amp; Billing Type</option>
-              </select>
-            </div>
-            ${isSuper ? `
+          ${isSuper ? `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:end;">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11.5px;font-weight:700;">Active Invoice Series Rule</label>
+                <select id="raiseInvSeriesSelect" class="form-select" style="font-size:12px;">
+                  <option value="">⚡ Auto-Match by Party &amp; Billing Type</option>
+                </select>
+              </div>
               <div class="form-group" style="margin:0;">
                 <label class="form-label" style="font-size:11.5px;font-weight:700;">👑 Custom Invoice # Override (Optional)</label>
                 <input type="text" id="raiseInvCustomNo" class="form-input" placeholder="Leave blank for auto-sequence" style="font-size:12px;font-family:monospace;">
               </div>
-            ` : ''}
-          </div>
-          <div id="raiseInvRuleMetaText" style="font-size:11px;color:var(--text3);margin-top:6px;">Detecting matched series rule...</div>
+            </div>
+            <div id="raiseInvRuleMetaText" style="font-size:11px;color:var(--text3);margin-top:6px;">Detecting matched series rule...</div>
+          ` : ''}
         </div>
 
         <div class="form-group" style="margin-bottom:12px;">
@@ -1121,7 +1121,7 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
     const bT = overlay.querySelector("#raiseInvSupplyType")?.value || 'Direct Sale';
     const dV = overlay.querySelector("#raiseInvDate")?.value || new Date().toISOString().split('T')[0];
     const sSel = overlay.querySelector("#raiseInvSeriesSelect");
-    const forcedKey = sSel?.value || '';
+    const forcedKey = isSuper ? (sSel?.value || '') : '';
 
     const dataPrev = await fetchInvoiceNumberPreview({
       companyId: saleDetails.company_id || sale.company_id || 1,
@@ -1164,7 +1164,7 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
     const editableGrandTotal = isSubsidy ? parseFloat(overlay.querySelector("#raiseEditGrandTotal")?.value || 0) : null;
     const chosenPartyType = overlay.querySelector("#raiseInvPartyType")?.value || currPartyType;
     const chosenBillingType = overlay.querySelector("#raiseInvSupplyType")?.value || currSupplyType;
-    const chosenSeriesKey = overlay.querySelector("#raiseInvSeriesSelect")?.value || null;
+    const chosenSeriesKey = isSuper ? (overlay.querySelector("#raiseInvSeriesSelect")?.value || null) : null;
     const customManualNo = isSuper ? (overlay.querySelector("#raiseInvCustomNo")?.value.trim() || null) : null;
     const raiseTermsVal = (overlay.querySelector("#raiseInvTermsInput")?.value || "").trim();
 

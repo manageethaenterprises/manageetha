@@ -1979,7 +1979,7 @@ module.exports = async function handler(req, res) {
 
       const effPartyType = normalizePartyType(req.body.party_type || sale.party_type || 'customer');
       const effBillingType = normalizeBillingType(req.body.billing_type || sale.supply_type || 'Direct Sale');
-      const forcedSeriesKey = req.body.series_key || null;
+      const forcedSeriesKey = user.role === "superadmin" ? (req.body.series_key || null) : null;
 
       // Sequential invoice number scoped by Party Type & Billing Type (and family GSTIN)
       let invSeqRes = await getNextFamilyInvoiceNumber(sql, compId, invDate, {

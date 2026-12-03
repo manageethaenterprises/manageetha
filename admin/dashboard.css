@@ -86,7 +86,7 @@
 html,
 body {
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
@@ -497,6 +497,7 @@ body {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: visible;
   transition: margin-left 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -549,9 +550,10 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
+  position: -webkit-sticky;
   position: sticky;
   top: 0;
-  z-index: 1000;
+  z-index: 1030;
   box-shadow: var(--shadow-sm);
   flex-wrap: nowrap;
   gap: 12px;
@@ -712,8 +714,7 @@ body {
 .content-area {
   flex: 1;
   padding: 28px;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: clip;
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -2400,9 +2401,9 @@ body.dark-mode ::-webkit-scrollbar-corner {
   html,
   body {
     font-size: 11px !important;
-    overflow-x: hidden !important;
+    overflow-x: clip !important;
     max-width: 100vw !important;
-    width: 100vw !important;
+    width: 100% !important;
   }
   .sub-content-area {
     padding: 4px 2px !important;
@@ -2704,8 +2705,8 @@ body.dark-mode ::-webkit-scrollbar-corner {
 
 /* ═══════════════ GLOBAL MOBILE RESPONSIVE ENGINE (320px & BELOW) ═══════════════ */
 html, body {
-  max-width: 100vw;
-  overflow-x: hidden;
+  max-width: 100%;
+  overflow-x: clip !important;
 }
 
 #app, .app-container, .main-content, .content-area, #contentArea, .card, .sub-content-area {

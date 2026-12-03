@@ -5538,7 +5538,7 @@ async function loadSalesPOSSubTab() {
                 <span id="posSavedCustTag" style="font-size:10px;font-weight:700;color:var(--text3);"></span>
               </div>
               <input type="text" id="posCustName" class="form-input" placeholder="Search or enter name..." required autocomplete="off" style="padding:7px 10px;font-size:13px;">
-              <div id="posLiveCustDropdown" style="position:absolute;top:100%;left:0;right:0;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;z-index:9999;box-shadow:0 4px 16px rgba(0,0,0,0.2);display:none;"></div>
+              <div id="posLiveCustDropdown" style="position:absolute;top:100%;left:0;right:0;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;z-index:900;box-shadow:0 4px 16px rgba(0,0,0,0.2);display:none;"></div>
             </div>
             <div class="form-group" style="margin:0;">
               <label class="form-label" id="posPhoneLabel" style="margin-bottom:3px;font-size:11.5px;">Phone No. *</label>
@@ -5708,7 +5708,7 @@ async function loadSalesPOSSubTab() {
               </div>
 
               <!-- FLOATING MULTI-SELECT DROPDOWN MENU -->
-              <div id="posProdDropdownMenu" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:1050;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,0.18);max-height:360px;overflow:hidden;flex-direction:column;">
+              <div id="posProdDropdownMenu" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:900;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,0.18);max-height:360px;overflow:hidden;flex-direction:column;">
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 12px;background:var(--bg-secondary);border-bottom:1px solid var(--border);font-size:12px;flex-wrap:wrap;gap:6px;">
                   <div style="display:flex;align-items:center;gap:8px;">
                     <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--text1);margin:0;font-size:12px;">

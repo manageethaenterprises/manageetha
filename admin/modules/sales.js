@@ -5408,22 +5408,225 @@ async function loadSalesPOSSubTab() {
     posHomeState = "Andhra Pradesh";
   }
 
+  const todayDisplayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric" });
+
   subContent.innerHTML = `
-    <div class="pos-layout-grid">
-      <!-- LEFT: ITEM SELECTION & CART -->
-      <div class="pos-cart-col" style="min-width:0;max-width:100%;box-sizing:border-box;">
-        <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin-bottom:12px;">Billing Cart</h3>
-        
-        <div class="pos-prod-bar" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;background:var(--bg-secondary);padding:12px;border-radius:10px;border:1px solid var(--border);box-shadow:0 2px 4px rgba(0,0,0,0.02);box-sizing:border-box;width:100%;max-width:100%;">
-          <div class="pos-scan-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;width:100%;">
-            <div style="position:relative;flex:1;min-width:180px;">
+    <form id="posCheckoutForm" class="pos-vyapar-sheet">
+      <!-- 1. TOP PARTY & INVOICE HEADER (VYAPAR-STYLE SPLIT) -->
+      <div class="pos-top-grid">
+        <!-- TOP-LEFT: PARTY / CUSTOMER CARD -->
+        <div class="pos-panel-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1;min-width:240px;">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:3px;font-size:11px;">👤 Party / Recipient Type *</label>
+                <select id="posPartyType" class="form-select" style="font-weight:600;font-size:12.5px;padding:6px 10px;">
+                  <option value="customer" selected>👤 Registered / Walk-in Customer</option>
+                  <option value="counter">⚡ Counter Customer (Quick Bill)</option>
+                  <option value="dealer">🏢 Registered Dealer</option>
+                  <option value="supplier">🏭 Registered Supplier</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:3px;font-size:11px;">🧾 Billing / Supply Type *</label>
+                <select id="posSupplyType" class="form-select" style="font-weight:600;font-size:12.5px;padding:6px 10px;">
+                  <option value="Direct Sale">🛒 Direct Sale</option>
+                  <option value="Dealer Sale">🏢 Dealer Sale</option>
+                  <option value="Sub Dealer">🤝 Sub Dealer</option>
+                  <option value="Department Subsidy Scheme">🏛️ Department Subsidy Scheme</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" id="posCounterMoreBtn" class="btn btn-xs btn-outline" style="display:none;font-size:11px;padding:4px 9px;font-weight:700;white-space:nowrap;" title="Optional GSTIN / Father / Lead / Transport fields">
+              ➕ More Info
+            </button>
+          </div>
+
+          <div id="posCustBlock" style="margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+              <label class="form-label" style="margin:0;font-weight:700;color:var(--primary);font-size:11.5px;">Select Registered Customer</label>
+              <button type="button" class="btn btn-xs btn-outline" id="quickAddCustBtn" style="font-size:11px;padding:3px 9px;">+ Add New Customer</button>
+            </div>
+            <select id="posCustId" class="form-select" style="padding:6px 10px;font-size:12.5px;"></select>
+          </div>
+
+          <div id="posdealerBlock" style="display:none;margin-bottom:8px;">
+            <label class="form-label" style="font-weight:700;color:var(--primary);font-size:11.5px;margin-bottom:3px;">🏢 Select Registered Dealer *</label>
+            <select id="posdealerId" class="form-select" style="padding:6px 10px;font-size:12.5px;"></select>
+          </div>
+
+          <div id="posSupplierBlock" style="display:none;margin-bottom:8px;">
+            <label class="form-label" style="font-weight:700;color:var(--primary);font-size:11.5px;margin-bottom:3px;">🏭 Select Registered Supplier *</label>
+            <select id="posSupplierId" class="form-select" style="padding:6px 10px;font-size:12.5px;"></select>
+          </div>
+
+          <!-- PRIMARY VYAPAR 3-FIELD CUSTOMER ROW -->
+          <div class="pos-vyapar-fields-3">
+            <div class="form-group" style="position:relative;margin:0;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:3px;">
+                <label class="form-label" id="posNameLabel" style="margin:0;font-size:11.5px;">Customer Name *</label>
+                <span id="posSavedCustTag" style="font-size:10px;font-weight:700;color:var(--text3);"></span>
+              </div>
+              <input type="text" id="posCustName" class="form-input" placeholder="Search or enter name..." required autocomplete="off" style="padding:7px 10px;font-size:13px;">
+              <div id="posLiveCustDropdown" style="position:absolute;top:100%;left:0;right:0;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;z-index:9999;box-shadow:0 4px 16px rgba(0,0,0,0.2);display:none;"></div>
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" id="posPhoneLabel" style="margin-bottom:3px;font-size:11.5px;">Phone No. *</label>
+              <input type="text" id="posCellPhone" class="form-input" placeholder="10-digit Phone *" required style="padding:7px 10px;font-size:13px;">
+            </div>
+            <div class="form-group" id="posBillingAddrGroup" style="margin:0;">
+              <label class="form-label" id="posAddressLabel" style="margin-bottom:3px;font-size:11.5px;">Billing Address</label>
+              <input type="text" id="posVillage" class="form-input" placeholder="Village / City / Area (Optional)" style="padding:7px 10px;font-size:13px;">
+            </div>
+          </div>
+
+          <!-- SECONDARY / OPTIONAL DETAILS (SHOWN BY DEFAULT FOR NON-COUNTER, TOGGLED FOR COUNTER) -->
+          <div id="posExtraCustFields" style="margin-top:8px;">
+            <div class="pos-vyapar-fields-3">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;margin-bottom:3px;">Father Name</label>
+                <input type="text" id="posFatherName" class="form-input" placeholder="e.g. Venkata Rao" style="padding:6px 10px;font-size:12.5px;">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;margin-bottom:3px;">Mandal / State</label>
+                <input type="text" id="posMandal" class="form-input" placeholder="e.g. Ramachandrapuram" style="padding:6px 10px;font-size:12.5px;">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;margin-bottom:3px;">Party GSTIN / UIN</label>
+                <input type="text" id="posCustGstin" class="form-input" placeholder="e.g. 37AAAAA0000A1Z5" style="font-family:monospace;text-transform:uppercase;padding:6px 10px;font-size:12.5px;">
+              </div>
+            </div>
+          </div>
+
+          <!-- VIP FREQUENT CUSTOMER LOYALTY PERKS BANNER (10+ Purchases in FY) -->
+          <div id="posVipLoyaltyContainer" style="display:none;margin-top:10px;">
+            <div style="background:linear-gradient(135deg, #fffbe3 0%, #fef3c7 100%);border:2px solid #f59e0b;padding:10px 12px;border-radius:10px;">
+              <div style="font-weight:800;color:#92400e;font-size:12.5px;display:flex;align-items:center;justify-content:space-between;">
+                <span>🌟 VIP LOYAL CUSTOMER DETECTED!</span>
+                <span id="posVipCountBadge" style="background:#b45309;color:#fff;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;">10+ Purchases in FY</span>
+              </div>
+              <div style="font-size:11.5px;color:#78350f;margin-top:3px;">
+                This customer has made <strong id="posVipPurchasesText">10 purchases</strong> in this Financial Year! Eligible for VIP Perks & Extra Loyalty Discount.
+              </div>
+              <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label" style="color:#78350f;font-weight:700;font-size:11px;">🎁 Select Free Gift / Perk</label>
+                  <select id="posVipGiftSelect" class="form-select" style="font-size:12px;padding:5px;">
+                    <option value="">-- No Gift Selected --</option>
+                    <option value="🧰 Complimentary Maintenance Kit">🧰 Free Maintenance Kit</option>
+                    <option value="🛢️ Free Engine Oil Bottle">🛢️ Free Engine Oil Bottle</option>
+                    <option value="🪖 VIP Safety Helmet">🪖 VIP Safety Helmet / Accessory</option>
+                    <option value="🎟️ ₹500 Loyalty Gift Voucher">🎟️ ₹500 Loyalty Gift Voucher</option>
+                    <option value="🎁 Special Custom Gift">🎁 Special Custom Gift</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label" style="color:#78350f;font-weight:700;font-size:11px;">🏷️ Extra VIP Loyalty Discount (%)</label>
+                  <input type="number" id="posVipExtraDiscInp" class="form-input" placeholder="e.g. 5" min="0" max="100" style="font-size:12px;padding:5px;">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="posLeadBlock" style="margin-top:8px;">
+            <div class="form-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:8px;">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-weight:700;font-size:11px;">👤 Lead Generated By</label>
+                <input type="text" id="posLeadBy" class="form-input" placeholder="Sales Executive / Lead Name" style="width:100%;box-sizing:border-box;padding:6px 10px;font-size:12px;">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-weight:700;font-size:11px;">📞 Lead Phone Number</label>
+                <input type="tel" id="posLeadPhone" class="form-input" placeholder="10-digit Phone" maxlength="15" style="width:100%;box-sizing:border-box;padding:6px 10px;font-size:12px;">
+              </div>
+            </div>
+
+            <div class="form-group" id="leadIncGroup" style="display:none;background:#fef2f2;padding:8px;border-radius:6px;border:1px dashed #fca5a5;margin-top:6px;">
+              <label class="form-label" style="color:#991b1b;font-weight:700;font-size:11.5px;">💰 Lead Generator Incentive Amount (₹)</label>
+              <input type="number" step="0.01" id="posLeadIncentive" class="form-input" value="0.00" placeholder="0.00" style="padding:5px 8px;">
+            </div>
+          </div>
+        </div>
+
+        <!-- TOP-RIGHT: INVOICE NUMBER, DATE & SUPPLY STATE CARD -->
+        <div class="pos-panel-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+          ${isSuper ? `
+            <div class="form-group" style="background:var(--bg-secondary);padding:7px 10px;border-radius:6px;border:1px solid var(--border);margin:0;">
+              <label class="form-label" style="color:var(--primary);font-weight:700;font-size:11px;margin-bottom:3px;">🏢 Target Company (Superadmin)</label>
+              <select id="posCompanySelect" class="form-select" style="padding:5px 8px;font-size:12.5px;"></select>
+            </div>
+          ` : ''}
+
+          <!-- ROLE-BASED INVOICE NUMBER PREVIEW -->
+          <div id="posBillingSeriesBox" style="background:linear-gradient(135deg,rgba(99,102,241,0.08),rgba(16,185,129,0.06));border:1.5px solid rgba(99,102,241,0.3);border-radius:8px;padding:9px 12px;margin:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;font-weight:700;color:var(--primary);">🧾 Next Invoice #:</span>
+                <span id="posLiveInvPreviewText" style="font-family:'Fira Code',Courier,monospace;font-size:13.5px;font-weight:800;color:#4f46e5;background:var(--bg-primary);padding:2px 9px;border-radius:5px;border:1px solid rgba(99,102,241,0.4);">Loading...</span>
+              </div>
+              ${isSuper ? `
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span id="posLiveRuleBadge" class="badge badge-info" style="font-size:10.5px;font-weight:700;">Auto Series</span>
+                  <button type="button" id="posOpenSeriesCfgBtn" class="btn btn-xs btn-outline-primary" style="font-size:10.5px;padding:2px 7px;font-weight:700;" title="Configure series rule for this Party & Billing Type in Super Panel">⚙️ Series</button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:end;">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-size:11px;margin-bottom:3px;">📅 Invoice Date</label>
+              <div style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-secondary);font-size:12.5px;font-weight:700;color:var(--text1);white-space:nowrap;">${todayDisplayStr}</div>
+            </div>
+            <div class="form-group" id="posSupplyStateGroup" style="margin:0;">
+              <label class="form-label" style="font-size:11px;margin-bottom:3px;">State of Supply *</label>
+              <select id="posSupplyState" class="form-select" style="padding:6px 8px;font-size:12.5px;">
+                ${typeof generateIndianStateOptionsHtml === 'function' ? generateIndianStateOptionsHtml(posHomeState, posHomeState) : `<option value="${esc(posHomeState)}" selected>${esc(posHomeState)} (Same State - Intra State)</option>`}
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group" id="posWarrantyGroup" style="margin:0;">
+            <label class="form-label" style="font-weight:700;color:var(--primary);font-size:11px;margin-bottom:3px;">🛡️ Warranty Term / Period *</label>
+            <select id="posWarrantyTerm" class="form-select" style="font-weight:700;border-color:var(--primary);padding:6px 8px;font-size:12px;">
+              <option value="1_year" selected>🛡️ 1 Year Warranty (12 Months - Standard)</option>
+              <option value="1_month">1 Month Warranty (1 Month)</option>
+              <option value="3_months">3 Months Warranty (3 Months)</option>
+              <option value="6_months">6 Months Warranty (6 Months)</option>
+              <option value="2_years">2 Years Warranty (24 Months)</option>
+              <option value="3_years">3 Years Warranty (36 Months)</option>
+              <option value="no_warranty">🚫 No Warranty (0 Months)</option>
+            </select>
+          </div>
+
+          <!-- DYNAMIC SCHEME FIELDS -->
+          <div id="schemeSubFields" style="display:none;padding:8px;background:var(--bg-secondary);border:1px dashed var(--border);border-radius:6px;">
+            <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;">Department Name</label>
+                <input type="text" id="posSchemeDept" class="form-input" placeholder="e.g. Agriculture / Sericulture" style="padding:5px 8px;font-size:12px;">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;">Application Number</label>
+                <input type="text" id="posSchemeAppNo" class="form-input" placeholder="e.g. APP-2026-8821" style="padding:5px 8px;font-size:12px;">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. MIDDLE FULL-WIDTH ITEM ENTRY & LINE-ITEMS TABLE (VYAPAR-STYLE) -->
+      <div class="pos-panel-card pos-cart-col">
+        <div class="pos-prod-bar">
+          <div class="pos-scan-row">
+            <div style="position:relative;flex:1;min-width:200px;">
               <input type="text" id="posBarcodeScannerInput" class="form-input" placeholder="Scan Barcode / SKU with Machine Scanner (Auto-Scan Ready)..." style="font-weight:700;font-size:13px;border:2px solid var(--primary);background:var(--bg-primary);padding-left:36px;color:var(--text1);width:100%;box-sizing:border-box;" autocomplete="off">
               <span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:16px;">📷</span>
             </div>
             <button type="button" class="btn btn-primary" id="posBarcodeScanBtn" style="white-space:nowrap;font-weight:700;padding:8px 14px;background:linear-gradient(135deg,var(--primary),#3b82f6);color:#fff;border:none;">⚡ Scan / Add</button>
             <span id="posScannerStatusBadge" class="badge badge-success" style="font-size:11.5px;padding:7px 11px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,0.05);background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;" title="Hardware scanner is active anywhere on this screen without needing to click with mouse"><span style="width:8px;height:8px;border-radius:50%;background:#10b981;display:inline-block;box-shadow:0 0 8px #10b981;"></span> Auto-Scan Active</span>
           </div>
-          <div class="pos-select-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;width:100%;position:relative;">
+
+          <div class="pos-select-row">
             <!-- CUSTOM SEARCHABLE MULTI-SELECT DROPDOWN CONTAINER -->
             <div id="posProdDropdownWrapper" style="position:relative;flex:2;min-width:260px;box-sizing:border-box;">
               <div style="position:relative;display:flex;align-items:center;">
@@ -5436,7 +5639,6 @@ async function loadSalesPOSSubTab() {
 
               <!-- FLOATING MULTI-SELECT DROPDOWN MENU -->
               <div id="posProdDropdownMenu" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:1050;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,0.18);max-height:360px;overflow:hidden;flex-direction:column;">
-                <!-- TOP ACTION BAR -->
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 12px;background:var(--bg-secondary);border-bottom:1px solid var(--border);font-size:12px;flex-wrap:wrap;gap:6px;">
                   <div style="display:flex;align-items:center;gap:8px;">
                     <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--text1);margin:0;font-size:12px;">
@@ -5450,12 +5652,7 @@ async function loadSalesPOSSubTab() {
                     <button type="button" id="posCloseDropdownBtn" style="background:transparent;border:none;cursor:pointer;font-size:16px;line-height:1;color:var(--text3);padding:0 4px;" title="Close list">&times;</button>
                   </div>
                 </div>
-
-                <!-- PRODUCT ITEMS LIST -->
-                <div id="posProdListContainer" style="overflow-y:auto;max-height:260px;padding:4px 0;">
-                </div>
-
-                <!-- FOOTER FOR MULTI-SELECT CONFIRMATION -->
+                <div id="posProdListContainer" style="overflow-y:auto;max-height:260px;padding:4px 0;"></div>
                 <div id="posDropdownFooter" style="display:none;padding:8px 12px;background:var(--bg-secondary);border-top:1px solid var(--border);justify-content:space-between;align-items:center;">
                   <span id="posFooterSelectedSummary" style="font-weight:700;font-size:12px;color:var(--primary);">0 products selected</span>
                   <button type="button" class="btn btn-primary btn-sm" id="posAddSelectedDropdownBtn" style="font-weight:700;padding:5px 14px;background:linear-gradient(135deg,var(--primary),#3b82f6);color:#fff;border:none;">
@@ -5471,429 +5668,215 @@ async function loadSalesPOSSubTab() {
 
             <div class="pos-btn-group" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex:0 0 auto;">
               <input type="number" id="posQty" class="form-input" value="1" min="1" placeholder="Qty" style="width:65px;text-align:center;font-weight:700;box-sizing:border-box;" title="Quantity per item">
-              <button class="btn btn-primary" id="posAddBtn" style="white-space:nowrap;font-weight:700;padding:8px 14px;">+ Add Item</button>
+              <button type="button" class="btn btn-primary" id="posAddBtn" style="white-space:nowrap;font-weight:700;padding:8px 14px;">+ Add Item</button>
               <button type="button" class="btn btn-outline" id="posAddCustomBtn" style="white-space:nowrap;font-weight:700;padding:8px 12px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border:none;">+ Custom Item</button>
             </div>
           </div>
         </div>
 
-        <div class="pos-cart-table-wrapper" style="width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:8px;border:1px solid var(--border);background:var(--bg-primary);box-sizing:border-box;margin-bottom:6px;">
-          <table class="data-table pos-cart-table" style="width:100%;min-width:780px;border-collapse:collapse;margin:0;">
+        <div class="pos-cart-table-wrapper">
+          <table class="data-table pos-cart-table">
             <thead>
               <tr style="background:var(--bg-secondary);">
-                <th style="min-width:160px;padding:10px 12px;">Product & Serial No</th>
-                <th style="width:80px;text-align:center;padding:10px 8px;">Qty</th>
-                <th style="width:85px;text-align:center;padding:10px 8px;">Discount</th>
-                <th style="min-width:105px;text-align:right;padding:10px 8px;" title="Click/type to edit individual Rate Excl. Tax">Rate (Excl) ✏️</th>
-                <th style="width:60px;text-align:center;padding:10px 8px;">GST %</th>
-                <th style="min-width:110px;text-align:right;padding:10px 8px;" title="Click/type to edit individual Line Total (similar to Grand Total)">Total ✏️</th>
-                <th style="width:40px;text-align:center;padding:10px 6px;">Act</th>
+                <th style="min-width:210px;"># &amp; Item / Serial No</th>
+                <th style="width:115px;text-align:center;">Qty</th>
+                <th style="width:125px;text-align:right;" title="Click/type to edit individual Rate Excl. Tax">Price/Unit (Excl) ✏️</th>
+                <th style="width:130px;text-align:center;">Discount (% / ₹)</th>
+                <th style="width:110px;text-align:right;">Tax (GST)</th>
+                <th style="width:120px;text-align:right;" title="Click/type to edit individual Line Total">Amount ✏️</th>
+                <th style="width:42px;text-align:center;">Act</th>
               </tr>
             </thead>
             <tbody id="cartTableBody">
-              <tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text3);">Cart is empty. Add products above.</td></tr>
+              <tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text3);">Cart is empty. Scan or add products above to begin billing.</td></tr>
             </tbody>
+            <tfoot id="cartTableFoot" style="display:none;"></tfoot>
           </table>
         </div>
-        <div class="pos-cart-scroll-hint" style="font-size:11px;color:var(--text3);margin-bottom:10px;display:flex;align-items:center;justify-content:flex-end;gap:4px;">
+        <div class="pos-cart-scroll-hint" style="font-size:11px;color:var(--text3);margin-top:4px;align-items:center;justify-content:flex-end;gap:4px;">
           <span>⇄ Swipe horizontally to see all cart columns</span>
         </div>
       </div>
 
-      <!-- RIGHT: CUSTOMER & DELIVERY CHALLAN DETAILS -->
-      <div class="card pos-checkout-card" style="background:var(--bg-primary);border:1px solid var(--border);max-height:85vh;overflow-y:auto;box-sizing:border-box;min-width:0;max-width:100%;">
-        <h3 style="font-size:15px;font-weight:600;color:var(--text1);margin-bottom:12px;">Delivery Challana & Customer Details</h3>
-        <form id="posCheckoutForm">
-          ${isSuper ? `
-            <div class="form-group" style="background:var(--bg-secondary);padding:8px;border-radius:6px;border:1px solid var(--border);margin-bottom:10px;">
-              <label class="form-label" style="color:var(--primary);font-weight:700;">🏢 Target Company (Superadmin)</label>
-              <select id="posCompanySelect" class="form-select"></select>
-            </div>
-          ` : ''}
-
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;background:var(--bg-secondary);padding:10px;border-radius:8px;border:1px solid var(--border);">
+      <!-- 3. BOTTOM PAYMENT & SUMMARY GRID (VYAPAR-STYLE) -->
+      <div class="pos-bottom-grid">
+        <!-- BOTTOM-LEFT: PAYMENT TYPE & SETTLEMENT -->
+        <div class="pos-panel-card">
+          <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;margin-bottom:10px;">
             <div class="form-group" style="margin:0;">
-              <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:4px;font-size:11.5px;">👤 Party / Recipient Type *</label>
-              <select id="posPartyType" class="form-select" style="font-weight:600;font-size:12.5px;">
-                <option value="customer" selected>👤 Registered / Walk-in Customer</option>
-                <option value="counter">⚡ Counter Customer (Quick Bill)</option>
-                <option value="dealer">🏢 Registered Dealer</option>
-                <option value="supplier">🏭 Registered Supplier</option>
+              <label class="form-label" style="font-size:11.5px;font-weight:700;margin-bottom:3px;">💳 Payment Type *</label>
+              <select id="posPayMode" class="form-select" style="width:100%;box-sizing:border-box;font-weight:600;">
+                <option value="cash">💵 Cash</option>
+                <option value="bank">🏦 Bank Transfer</option>
+                <option value="upi">📱 UPI</option>
+                <option value="finance">🏢 Finance (Bajaj / TVS)</option>
+                <option value="credit">📑 Credit (Advance + Company Credit)</option>
+                <option value="split" style="font-weight:700;color:#7c3aed;">⚡ Split / Multi-Mode (Cash + UPI + Bank)</option>
               </select>
             </div>
-            <div class="form-group" style="margin:0;">
-              <label class="form-label" style="font-weight:700;color:var(--primary);margin-bottom:4px;font-size:11.5px;">🧾 Billing / Supply Type *</label>
-              <select id="posSupplyType" class="form-select" style="font-weight:600;font-size:12.5px;">
-                <option value="Direct Sale">🛒 Direct Sale</option>
-                <option value="Dealer Sale">🏢 Dealer Sale</option>
-                <option value="Sub Dealer">🤝 Sub Dealer</option>
-                <option value="Department Subsidy Scheme">🏛️ Department Subsidy Scheme</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- DYNAMIC INVOICE SERIES PREVIEW BOX -->
-          <div id="posBillingSeriesBox" style="background:linear-gradient(135deg,rgba(99,102,241,0.08),rgba(16,185,129,0.06));border:1.5px solid rgba(99,102,241,0.3);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span style="font-size:11.5px;font-weight:700;color:var(--primary);">🧾 Next Invoice #:</span>
-                <span id="posLiveInvPreviewText" style="font-family:'Fira Code',Courier,monospace;font-size:13.5px;font-weight:800;color:#4f46e5;background:var(--bg-primary);padding:2px 9px;border-radius:5px;border:1px solid rgba(99,102,241,0.4);">Loading...</span>
-              </div>
-              ${isSuper ? `
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <span id="posLiveRuleBadge" class="badge badge-info" style="font-size:10.5px;font-weight:700;">Auto Series</span>
-                  <button type="button" id="posOpenSeriesCfgBtn" class="btn btn-xs btn-outline-primary" style="font-size:10.5px;padding:2px 7px;font-weight:700;" title="Configure series rule for this Party & Billing Type in Super Panel">⚙️ Series</button>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-
-          <div id="posCustBlock">
-            <div class="form-group">
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
-                <label class="form-label" style="margin:0;font-weight:700;color:var(--primary);">Select Registered Customer</label>
-                <button type="button" class="btn btn-sm btn-outline" id="quickAddCustBtn">+ Add New Customer</button>
-              </div>
-              <select id="posCustId" class="form-select"></select>
-            </div>
-          </div>
-
-          <div id="posdealerBlock" style="display:none;margin-bottom:12px;">
-            <div class="form-group">
-              <label class="form-label" style="font-weight:700;color:var(--primary);">🏢 Select Registered Dealer *</label>
-              <select id="posdealerId" class="form-select"></select>
-            </div>
-          </div>
-
-          <div id="posSupplierBlock" style="display:none;margin-bottom:12px;">
-            <div class="form-group">
-              <label class="form-label" style="font-weight:700;color:var(--primary);">🏭 Select Registered Supplier *</label>
-              <select id="posSupplierId" class="form-select"></select>
-            </div>
-          </div>
-
-          <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
-            <div class="form-group" style="position:relative;">
-              <label class="form-label" id="posNameLabel">Customer Name *</label>
-              <input type="text" id="posCustName" class="form-input" placeholder="Type customer name..." required autocomplete="off">
-              <div id="posLiveCustDropdown" style="position:absolute;top:100%;left:0;right:0;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;max-height:220px;overflow-y:auto;z-index:9999;box-shadow:0 4px 16px rgba(0,0,0,0.2);display:none;"></div>
-            </div>
-            <div class="form-group">
-              <label class="form-label" id="posPhoneLabel">Cell / Contact Phone *</label>
-              <input type="text" id="posCellPhone" class="form-input" placeholder="9848123456" required>
-            </div>
-          </div>
-
-          <div id="posExtraCustFields">
-            <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
-              <div class="form-group">
-                <label class="form-label">Father Name</label>
-                <input type="text" id="posFatherName" class="form-input" placeholder="e.g. Venkata Rao">
-              </div>
-              <div class="form-group">
-                <label class="form-label">Village / Address</label>
-                <input type="text" id="posVillage" class="form-input" placeholder="e.g. Ramachandrapuram">
-              </div>
-            </div>
-
-            <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
-              <div class="form-group">
-                <label class="form-label">Mandal / State</label>
-                <input type="text" id="posMandal" class="form-input" placeholder="e.g. Ramachandrapuram">
-              </div>
-              <div class="form-group">
-                <label class="form-label">Party GSTIN / UIN</label>
-                <input type="text" id="posCustGstin" class="form-input" placeholder="e.g. 37AAAAA0000A1Z5" style="font-family:monospace;text-transform:uppercase;">
-              </div>
-            </div>
-          </div>
-
-          <div class="form-grid" id="posStateAndWarrantyRow" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
-            <div class="form-group" id="posSupplyStateGroup">
-              <label class="form-label">State of Supply (Sale State) *</label>
-              <select id="posSupplyState" class="form-select">
-                ${typeof generateIndianStateOptionsHtml === 'function' ? generateIndianStateOptionsHtml(posHomeState, posHomeState) : `<option value="${esc(posHomeState)}" selected>${esc(posHomeState)} (Same State - Intra State)</option>`}
-              </select>
-            </div>
-            <div class="form-group" id="posWarrantyGroup">
-              <label class="form-label" style="font-weight:700;color:var(--primary);">🛡️ Warranty Term / Period *</label>
-              <select id="posWarrantyTerm" class="form-select" style="font-weight:700;border-color:var(--primary);">
-                <option value="1_year" selected>🛡️ 1 Year Warranty (12 Months - Standard)</option>
-                <option value="1_month">1 Month Warranty (1 Month)</option>
-                <option value="3_months">3 Months Warranty (3 Months)</option>
-                <option value="6_months">6 Months Warranty (6 Months)</option>
-                <option value="2_years">2 Years Warranty (24 Months)</option>
-                <option value="3_years">3 Years Warranty (36 Months)</option>
-                <option value="no_warranty">🚫 No Warranty (0 Months)</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- VIP FREQUENT CUSTOMER LOYALTY PERKS BANNER (10+ Purchases in FY) -->
-          <div id="posVipLoyaltyContainer" style="display:none;margin-bottom:12px;">
-            <div style="background:linear-gradient(135deg, #fffbe3 0%, #fef3c7 100%);border:2px solid #f59e0b;padding:12px;border-radius:10px;">
-              <div style="font-weight:800;color:#92400e;font-size:13px;display:flex;align-items:center;justify-content:space-between;">
-                <span>🌟 VIP LOYAL CUSTOMER DETECTED!</span>
-                <span id="posVipCountBadge" style="background:#b45309;color:#fff;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:700;">10+ Purchases in FY</span>
-              </div>
-              <div style="font-size:12px;color:#78350f;margin-top:4px;">
-                This customer has made <strong id="posVipPurchasesText">10 purchases</strong> in this Financial Year! Eligible for VIP Perks & Extra Loyalty Discount.
-              </div>
-              <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
-                <div class="form-group" style="margin:0;">
-                  <label class="form-label" style="color:#78350f;font-weight:700;font-size:11px;">🎁 Select Free Gift / Perk</label>
-                  <select id="posVipGiftSelect" class="form-select" style="font-size:12px;padding:6px;">
-                    <option value="">-- No Gift Selected --</option>
-                    <option value="🧰 Complimentary Maintenance Kit">🧰 Free Maintenance Kit</option>
-                    <option value="🛢️ Free Engine Oil Bottle">🛢️ Free Engine Oil Bottle</option>
-                    <option value="🪖 VIP Safety Helmet">🪖 VIP Safety Helmet / Accessory</option>
-                    <option value="🎟️ ₹500 Loyalty Gift Voucher">🎟️ ₹500 Loyalty Gift Voucher</option>
-                    <option value="🎁 Special Custom Gift">🎁 Special Custom Gift</option>
-                  </select>
-                </div>
-                <div class="form-group" style="margin:0;">
-                  <label class="form-label" style="color:#78350f;font-weight:700;font-size:11px;">🏷️ Extra VIP Loyalty Discount (%)</label>
-                  <input type="number" id="posVipExtraDiscInp" class="form-input" placeholder="e.g. 5" min="0" max="100" style="font-size:12px;padding:6px;">
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div id="posLeadBlock">
-            <div class="form-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;margin-bottom:8px;">
-              <div class="form-group" style="margin:0;">
-                <label class="form-label" style="font-weight:700;font-size:11px;">👤 Lead Generated By</label>
-                <input type="text" id="posLeadBy" class="form-input" placeholder="Sales Executive / Lead Name" style="width:100%;box-sizing:border-box;">
-              </div>
-              <div class="form-group" style="margin:0;">
-                <label class="form-label" style="font-weight:700;font-size:11px;">📞 Lead Phone Number</label>
-                <input type="tel" id="posLeadPhone" class="form-input" placeholder="10-digit Phone" maxlength="15" style="width:100%;box-sizing:border-box;">
-              </div>
-            </div>
-
-            <div class="form-group" id="leadIncGroup" style="display:none;background:#fef2f2;padding:8px;border-radius:6px;border:1px dashed #fca5a5;margin-bottom:8px;">
-              <label class="form-label" style="color:#991b1b;font-weight:700;">💰 Lead Generator Incentive Amount (₹)</label>
-              <input type="number" step="0.01" id="posLeadIncentive" class="form-input" value="0.00" placeholder="0.00">
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label" style="font-size:11px;">Payment Mode *</label>
-            <select id="posPayMode" class="form-select" style="width:100%;box-sizing:border-box;">
-              <option value="cash">💵 Cash</option>
-              <option value="bank">🏦 Bank Transfer</option>
-              <option value="upi">📱 UPI</option>
-              <option value="finance">🏢 Finance (Bajaj / TVS)</option>
-              <option value="credit">📑 Credit (Advance + Company Credit)</option>
-              <option value="split" style="font-weight:700;color:#7c3aed;">⚡ Split / Multi-Mode (Cash + UPI + Bank)</option>
-            </select>
-          </div>
-
-          <!-- HYPOTHICATION (AVAILABLE FOR ALL PAYMENT MODES) -->
-          <div class="form-group" style="margin-bottom:12px;">
-            <label class="form-label" style="font-weight:700;color:var(--primary);display:flex;justify-content:space-between;align-items:center;">
-              <span>🏦 Hypothecation / Financer / Bank Details (for Quotation)</span>
-              <span style="font-size:11px;font-weight:normal;color:var(--text3);text-transform:none;">Appears on Quotation above table</span>
-            </label>
-            <input type="text" id="posHypothecation" class="form-input" placeholder="e.g. TVS CREDIT SERVICE LTD, VISHAKAPATNAM / SBI / FINANCER NAME" style="text-transform:uppercase;font-weight:700;">
-          </div>
-
-          <!-- INITIAL PAID AMOUNT & SETTLEMENT TYPE INPUT FOR ALL PAYMENT MODES -->
-          <div class="form-group" style="background:var(--bg-secondary);padding:14px;border-radius:10px;border:1.5px solid var(--primary-glow);margin:12px 0;">
-            <div style="font-size:12px;font-weight:800;color:var(--text1);letter-spacing:0.4px;text-transform:uppercase;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span>💵</span> <span>Payment Settlement & Initial Paid Amount *</span>
-              </div>
-              <button type="button" id="posToggleSplitBtn" class="btn btn-xs" style="background:#ede9fe;color:#6d28d9;border:1.5px solid #a78bfa;font-weight:800;border-radius:6px;padding:3px 10px;cursor:pointer;transition:all 0.2s;" title="Split bill across multiple payment modes (Cash + UPI + Bank)">
-                ⚡ Split / Multi-Mode
-              </button>
-            </div>
-
-            <div id="posSinglePayFields">
-              <div class="form-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;margin-bottom:8px;">
-                <div class="form-group" style="margin:0;">
-                  <label class="form-label" style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;text-transform:uppercase;">Settlement Type *</label>
-                  <select id="posSettlementType" class="form-select" style="font-size:12px;font-weight:700;height:38px;padding:6px 8px;border:1.5px solid var(--primary);border-radius:8px;cursor:pointer;background:var(--bg-primary);color:var(--primary);width:100%;box-sizing:border-box;">
-                    <option value="full" style="font-weight:700;color:#15803d;">✅ Full (100% Paid)</option>
-                    <option value="part" style="font-weight:700;color:#b45309;">⏳ Part / Advance</option>
-                  </select>
-                </div>
-
-                <div class="form-group" style="margin:0;">
-                  <label class="form-label" style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;text-transform:uppercase;">Initial Paid (₹) *</label>
-                  <input type="number" step="0.01" id="posPaidAmtInput" class="form-input" placeholder="0.00" style="font-size:14px;font-weight:800;height:38px;padding:6px 10px;border-radius:8px;color:var(--primary);background:var(--bg-primary);border:1.5px solid var(--border);width:100%;box-sizing:border-box;">
-                </div>
-              </div>
-
-              <div style="font-size:11.5px;color:var(--text3);margin-top:6px;font-weight:600;padding:6px 10px;background:var(--bg-primary);border-radius:6px;border:1px solid var(--border);" id="posPaidAmtHelp">
-                Enter initial amount customer paid now. Remaining balance will be tracked as pending outstanding.
-              </div>
-            </div>
-
-            <!-- MULTI-MODE SPLIT PAYMENTS CONTAINER -->
-            <div id="posSplitPaymentsSection" style="display:none;margin-top:8px;background:var(--bg-primary);border:1.5px solid #8b5cf6;border-radius:8px;padding:12px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;border-bottom:1px dashed var(--border);padding-bottom:6px;flex-wrap:wrap;gap:6px;">
-                <div style="font-weight:800;font-size:12px;color:#7c3aed;display:flex;align-items:center;gap:6px;">
-                  <span>⚡ Split Payments Breakdown:</span>
-                  <span class="badge" style="background:#ede9fe;color:#6d28d9;font-size:10px;padding:2px 6px;">Cash + UPI + Bank + Card</span>
-                </div>
-                <button type="button" id="posAddSplitRowBtn" class="btn btn-xs btn-outline" style="font-size:11px;font-weight:700;color:#6d28d9;border-color:#c4b5fd;background:transparent;cursor:pointer;">
-                  + Add Payment Mode
-                </button>
-              </div>
-
-              <div id="posSplitRowsList" style="display:flex;flex-direction:column;gap:8px;"></div>
-
-              <!-- Quick Actions -->
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
-                <span style="font-size:11px;font-weight:700;color:var(--text3);">⚡ Quick Fill Balance:</span>
-                <button type="button" id="posFillRemainingCash" class="btn btn-xs" style="background:#dcfce7;color:#15803d;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #86efac;cursor:pointer;" title="Set Cash to remaining balance">
-                  💵 Rest to Cash
-                </button>
-                <button type="button" id="posFillRemainingUpi" class="btn btn-xs" style="background:#e0e7ff;color:#4338ca;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #a5b4fc;cursor:pointer;" title="Set UPI to remaining balance">
-                  📱 Rest to UPI
-                </button>
-                <button type="button" id="posFillRemainingBank" class="btn btn-xs" style="background:#fef3c7;color:#b45309;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #fde68a;cursor:pointer;" title="Set Bank to remaining balance">
-                  🏦 Rest to Bank
-                </button>
-                <button type="button" id="posFillRemainingCard" class="btn btn-xs" style="background:#fce7f3;color:#9d174d;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #fbcfe8;cursor:pointer;" title="Set Card to remaining balance">
-                  💳 Rest to Card
-                </button>
-                <button type="button" id="posSplit5050Btn" class="btn btn-xs" style="background:#f1f5f9;color:#334155;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #cbd5e1;cursor:pointer;">
-                  ⚖️ Split 50/50
-                </button>
-                <label style="font-size:11px;font-weight:700;color:#6d28d9;display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-left:auto;background:#ede9fe;padding:2px 8px;border-radius:4px;border:1px solid #c4b5fd;" title="Automatically update the remaining mode amount when typing amounts">
-                  <input type="checkbox" id="posSplitAutoBalanceToggle" checked style="cursor:pointer;accent-color:#7c3aed;">
-                  <span>⚡ Auto-balance</span>
-                </label>
-              </div>
-
-              <!-- Split Live Status Bar -->
-              <div id="posSplitBalanceBar" style="margin-top:10px;padding:8px 10px;border-radius:6px;background:var(--bg-secondary);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;flex-wrap:wrap;gap:6px;">
-                <div>Total Paid: <span id="posSplitTotalPaidText" style="color:var(--success);font-weight:800;">₹0.00</span></div>
-                <div id="posSplitRemainingStatus" style="font-weight:800;">Remaining: ₹0.00</div>
-              </div>
-            </div>
-
-            <!-- CASH DENOMINATIONS BREAKDOWN -->
-            <div id="cashDenominationsContainer" style="margin-top:10px;padding:10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;">
-              <div style="font-size:12px;font-weight:700;color:var(--text1);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;">
-                <span>💵 Cash Notes Denominations Breakdown:</span>
-                <span style="font-size:11px;color:var(--primary);font-weight:700;" id="notesCalcSumText">Total: ₹0</span>
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;">
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">2000 ×</span>
-                  <input type="number" id="note2000" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">500 ×</span>
-                  <input type="number" id="note500" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">200 ×</span>
-                  <input type="number" id="note200" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">100 ×</span>
-                  <input type="number" id="note100" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">50 ×</span>
-                  <input type="number" id="note50" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">20 ×</span>
-                  <input type="number" id="note20" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-                <div style="display:flex;align-items:center;gap:4px;">
-                  <span style="width:60px;font-weight:600;font-size:11px;">10 ×</span>
-                  <input type="number" id="note10" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;">
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- DYNAMIC SCHEME FIELDS -->
-          <div id="schemeSubFields" style="display:none;margin-bottom:10px;padding:8px;background:var(--bg-secondary);border:1px dashed var(--border);border-radius:6px;">
-            <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;">
-              <div class="form-group">
-                <label class="form-label">Department Name</label>
-                <input type="text" id="posSchemeDept" class="form-input" placeholder="e.g. Agriculture / Sericulture">
-              </div>
-              <div class="form-group">
-                <label class="form-label">Application Number</label>
-                <input type="text" id="posSchemeAppNo" class="form-input" placeholder="e.g. APP-2026-8821">
-              </div>
-            </div>
+            <button type="button" id="posToggleSplitBtn" class="btn btn-sm" style="height:38px;background:#ede9fe;color:#6d28d9;border:1.5px solid #a78bfa;font-weight:800;border-radius:8px;padding:0 12px;cursor:pointer;white-space:nowrap;" title="Split bill across multiple payment modes">
+              + Split / Multi-Mode
+            </button>
           </div>
 
           <!-- DYNAMIC PAYMENT MODE SUB-FIELDS -->
-          <div id="dynamicPaySubFields" style="margin-bottom:12px;padding:10px;background:var(--bg-secondary);border:1px dashed var(--border);border-radius:6px;display:none;">
-            <!-- Rendered dynamically -->
-          </div>
+          <div id="dynamicPaySubFields" style="margin-bottom:10px;padding:10px;background:var(--bg-secondary);border:1px dashed var(--border);border-radius:6px;display:none;"></div>
 
-          <div class="form-grid" id="posTransporterBlock" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;">
-            <div class="form-group">
-              <label class="form-label" style="font-size:11px;">Transporter Name</label>
-              <input type="text" id="posTransName" class="form-input" placeholder="Driver / Transport" style="width:100%;box-sizing:border-box;">
-            </div>
-            <div class="form-group">
-              <label class="form-label" style="font-size:11px;">Vehicle Number</label>
-              <input type="text" id="posVehicleNo" class="form-input" placeholder="AP 39 V 1234" style="width:100%;box-sizing:border-box;">
-            </div>
-          </div>
-
-          <!-- BILLING DISCOUNT & TOTALS -->
-          <div style="margin-top:16px;padding:14px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;">
-            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;margin-bottom:10px;background:var(--bg-primary);padding:8px 10px;border-radius:6px;border:1px solid var(--border);">
+          <div id="posSinglePayFields" style="background:var(--bg-secondary);padding:11px 12px;border-radius:8px;border:1px solid var(--border);">
+            <div class="form-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));gap:8px;">
               <div class="form-group" style="margin:0;">
-                <label class="form-label" style="font-weight:700;color:var(--text1);font-size:11px;">🏷️ Overall Discount</label>
-                <div style="display:flex;gap:4px;">
-                  <input type="number" step="0.01" id="posDiscountAmtInput" class="form-input" value="0.00" placeholder="0.00" style="font-weight:700;padding:4px 6px;min-width:0;flex:1;box-sizing:border-box;">
-                  <select id="posDiscountType" class="form-select" style="width:55px;flex-shrink:0;font-weight:700;padding:4px;box-sizing:border-box;">
-                    <option value="flat">₹</option>
-                    <option value="percent">%</option>
-                  </select>
-                </div>
+                <label class="form-label" style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:3px;text-transform:uppercase;">Settlement Type *</label>
+                <select id="posSettlementType" class="form-select" style="font-size:12px;font-weight:700;height:36px;padding:5px 8px;border:1.5px solid var(--primary);border-radius:8px;cursor:pointer;background:var(--bg-primary);color:var(--primary);width:100%;box-sizing:border-box;">
+                  <option value="full" style="font-weight:700;color:#15803d;">✅ Full (100% Paid)</option>
+                  <option value="part" style="font-weight:700;color:#b45309;">⏳ Part / Advance</option>
+                </select>
               </div>
-              <div class="form-group" style="margin:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;">
-                <label class="form-label" style="font-weight:700;color:var(--text3);margin-bottom:2px;font-size:11px;">Discount Applied</label>
-                <span id="posDiscountAppliedText" style="font-size:13px;font-weight:800;color:var(--warning);">-₹0.00</span>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label" style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:3px;text-transform:uppercase;">Received / Paid (₹) *</label>
+                <input type="number" step="0.01" id="posPaidAmtInput" class="form-input" placeholder="0.00" style="font-size:14px;font-weight:800;height:36px;padding:5px 10px;border-radius:8px;color:var(--primary);background:var(--bg-primary);border:1.5px solid var(--border);width:100%;box-sizing:border-box;">
               </div>
             </div>
-
-            <div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;">
-              <span>Taxable Amount:</span>
-              <span id="posTaxableText">₹0.00</span>
+            <div style="font-size:11.5px;color:var(--text3);margin-top:8px;font-weight:600;padding:6px 10px;background:var(--bg-primary);border-radius:6px;border:1px solid var(--border);" id="posPaidAmtHelp">
+              Enter initial amount customer paid now. Remaining balance will be tracked as pending outstanding.
             </div>
-            <div id="posGstBreakdownArea">
-              <div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;">
-                <span>GST Total:</span>
-                <span id="posGstText">₹0.00</span>
-              </div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:700;color:var(--success);border-top:1px solid var(--border);padding-top:8px;margin-top:6px;flex-wrap:wrap;gap:8px;">
-              <span>Grand Total:</span>
-              <div style="display:flex;align-items:center;gap:4px;max-width:100%;">
-                <span style="font-weight:800;font-size:16px;">₹</span>
-                <input type="number" step="0.01" id="posGrandTotalInput" class="form-input" style="width:125px;max-width:calc(100% - 20px);font-size:15px;font-weight:800;color:var(--success);text-align:right;padding:4px 8px;border:2px solid var(--primary);box-sizing:border-box;" placeholder="0.00">
-              </div>
-            </div>
-            <div id="posMinCostNotice" style="margin-top:8px;font-size:12px;font-weight:700;padding:8px 12px;border-radius:6px;display:none;"></div>
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
+          <!-- MULTI-MODE SPLIT PAYMENTS CONTAINER -->
+          <div id="posSplitPaymentsSection" style="display:none;margin-top:8px;background:var(--bg-primary);border:1.5px solid #8b5cf6;border-radius:8px;padding:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;border-bottom:1px dashed var(--border);padding-bottom:6px;flex-wrap:wrap;gap:6px;">
+              <div style="font-weight:800;font-size:12px;color:#7c3aed;display:flex;align-items:center;gap:6px;">
+                <span>⚡ Split Payments Breakdown:</span>
+                <span class="badge" style="background:#ede9fe;color:#6d28d9;font-size:10px;padding:2px 6px;">Cash + UPI + Bank + Card</span>
+              </div>
+              <button type="button" id="posAddSplitRowBtn" class="btn btn-xs btn-outline" style="font-size:11px;font-weight:700;color:#6d28d9;border-color:#c4b5fd;background:transparent;cursor:pointer;">
+                + Add Payment Mode
+              </button>
+            </div>
+            <div id="posSplitRowsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
+              <span style="font-size:11px;font-weight:700;color:var(--text3);">⚡ Quick Fill Balance:</span>
+              <button type="button" id="posFillRemainingCash" class="btn btn-xs" style="background:#dcfce7;color:#15803d;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #86efac;cursor:pointer;">💵 Rest to Cash</button>
+              <button type="button" id="posFillRemainingUpi" class="btn btn-xs" style="background:#e0e7ff;color:#4338ca;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #a5b4fc;cursor:pointer;">📱 Rest to UPI</button>
+              <button type="button" id="posFillRemainingBank" class="btn btn-xs" style="background:#fef3c7;color:#b45309;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #fde68a;cursor:pointer;">🏦 Rest to Bank</button>
+              <button type="button" id="posFillRemainingCard" class="btn btn-xs" style="background:#fce7f3;color:#9d174d;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #fbcfe8;cursor:pointer;">💳 Rest to Card</button>
+              <button type="button" id="posSplit5050Btn" class="btn btn-xs" style="background:#f1f5f9;color:#334155;font-weight:700;font-size:10.5px;padding:3px 8px;border:1px solid #cbd5e1;cursor:pointer;">⚖️ Split 50/50</button>
+              <label style="font-size:11px;font-weight:700;color:#6d28d9;display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-left:auto;background:#ede9fe;padding:2px 8px;border-radius:4px;border:1px solid #c4b5fd;">
+                <input type="checkbox" id="posSplitAutoBalanceToggle" checked style="cursor:pointer;accent-color:#7c3aed;">
+                <span>⚡ Auto-balance</span>
+              </label>
+            </div>
+            <div id="posSplitBalanceBar" style="margin-top:10px;padding:8px 10px;border-radius:6px;background:var(--bg-secondary);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;flex-wrap:wrap;gap:6px;">
+              <div>Total Paid: <span id="posSplitTotalPaidText" style="color:var(--success);font-weight:800;">₹0.00</span></div>
+              <div id="posSplitRemainingStatus" style="font-weight:800;">Remaining: ₹0.00</div>
+            </div>
+          </div>
+
+          <!-- COLLAPSIBLE CASH DENOMINATIONS BREAKDOWN -->
+          <details id="posDenomDetails" class="pos-denom-details">
+            <summary class="pos-denom-summary">
+              <span>💵 Cash Notes Denominations Breakdown (Optional)</span>
+              <span style="font-size:11px;color:var(--primary);font-weight:700;" id="notesCalcSumText">Total: ₹0</span>
+            </summary>
+            <div id="cashDenominationsContainer" style="padding:10px;border-top:1px solid var(--border);">
+              <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(120px, 1fr));gap:6px;font-size:12px;">
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">2000 ×</span><input type="number" id="note2000" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">500 ×</span><input type="number" id="note500" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">200 ×</span><input type="number" id="note200" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">100 ×</span><input type="number" id="note100" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">50 ×</span><input type="number" id="note50" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">20 ×</span><input type="number" id="note20" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+                <div style="display:flex;align-items:center;gap:4px;"><span style="width:52px;font-weight:600;font-size:11px;">10 ×</span><input type="number" id="note10" class="form-input note-calc-inp" min="0" placeholder="0" style="padding:2px 6px;height:28px;font-size:12px;"></div>
+              </div>
+            </div>
+          </details>
+
+          <!-- HYPOTHECATION & TRANSPORTER (HIDDEN IN COUNTER MODE UNLESS EXPANDED) -->
+          <div id="posHypoBlock" style="margin-top:10px;">
+            <div class="form-group" style="margin-bottom:8px;">
+              <label class="form-label" style="font-weight:700;color:var(--primary);display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+                <span>🏦 Hypothecation / Financer / Bank Details</span>
+                <span style="font-size:10.5px;font-weight:normal;color:var(--text3);">Appears on Quotation</span>
+              </label>
+              <input type="text" id="posHypothecation" class="form-input" placeholder="e.g. TVS CREDIT SERVICE LTD / SBI / FINANCER NAME" style="text-transform:uppercase;font-weight:700;font-size:12px;padding:6px 10px;">
+            </div>
+          </div>
+
+          <div class="form-grid" id="posTransporterBlock" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-size:11px;margin-bottom:3px;">Transporter Name</label>
+              <input type="text" id="posTransName" class="form-input" placeholder="Driver / Transport" style="width:100%;box-sizing:border-box;padding:6px 10px;font-size:12px;">
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-size:11px;margin-bottom:3px;">Vehicle Number</label>
+              <input type="text" id="posVehicleNo" class="form-input" placeholder="AP 39 V 1234" style="width:100%;box-sizing:border-box;padding:6px 10px;font-size:12px;">
+            </div>
+          </div>
+        </div>
+
+        <!-- BOTTOM-RIGHT: BILL TOTALS, ROUND-OFF & SAVE/INVOICE BUTTONS -->
+        <div class="pos-panel-card" style="background:var(--bg-secondary);">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;margin-bottom:10px;background:var(--bg-primary);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label" style="font-weight:700;color:var(--text1);font-size:11px;margin-bottom:3px;">🏷️ Overall Discount</label>
+              <div style="display:flex;gap:4px;">
+                <input type="number" step="0.01" id="posDiscountAmtInput" class="form-input" value="0.00" placeholder="0.00" style="font-weight:700;padding:4px 6px;min-width:0;flex:1;box-sizing:border-box;">
+                <select id="posDiscountType" class="form-select" style="width:55px;flex-shrink:0;font-weight:700;padding:4px;box-sizing:border-box;">
+                  <option value="flat">₹</option>
+                  <option value="percent">%</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group" style="margin:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;">
+              <label class="form-label" style="font-weight:700;color:var(--text3);margin-bottom:2px;font-size:11px;">Discount Applied</label>
+              <span id="posDiscountAppliedText" style="font-size:13px;font-weight:800;color:var(--warning);">-₹0.00</span>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;margin-bottom:5px;font-size:13px;">
+            <span>Taxable Amount:</span>
+            <span id="posTaxableText" style="font-weight:600;">₹0.00</span>
+          </div>
+          <div id="posGstBreakdownArea">
+            <div style="display:flex;justify-content:space-between;margin-bottom:5px;font-size:13px;">
+              <span>GST Total:</span>
+              <span id="posGstText">₹0.00</span>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0 4px 0;padding-top:8px;border-top:1px dashed var(--border);font-size:12px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;color:var(--text2);margin:0;">
+              <input type="checkbox" id="posRoundOffChk" style="width:15px;height:15px;cursor:pointer;accent-color:var(--primary);">
+              <span>Round Off</span>
+            </label>
+            <span id="posRoundOffDeltaText" style="font-weight:700;color:var(--text3);font-size:12px;">₹0.00</span>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:16px;font-weight:700;color:var(--success);border-top:1px solid var(--border);padding-top:8px;margin-top:4px;flex-wrap:wrap;gap:8px;">
+            <span>Grand Total:</span>
+            <div style="display:flex;align-items:center;gap:4px;max-width:100%;">
+              <span style="font-weight:800;font-size:16px;">₹</span>
+              <input type="number" step="0.01" id="posGrandTotalInput" class="form-input" style="width:130px;max-width:calc(100% - 20px);font-size:16px;font-weight:800;color:var(--success);text-align:right;padding:4px 8px;border:2px solid var(--primary);box-sizing:border-box;background:var(--bg-primary);" placeholder="0.00">
+            </div>
+          </div>
+
+          <div id="posBottomBalanceText" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--bg-primary);border:1px solid var(--border);font-size:12px;font-weight:700;">
+            <span>Received: ₹0.00</span>
+            <span>Balance: ₹0.00</span>
+          </div>
+
+          <div id="posMinCostNotice" style="margin-top:8px;font-size:12px;font-weight:700;padding:8px 12px;border-radius:6px;display:none;"></div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
             <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;font-size:14px;font-weight:700;background:linear-gradient(135deg,#059669,#10b981);border:none;" id="posSubmitBtn" disabled>
-              ✅ Confirm Order & Issue Payment Receipt
+              ✅ Confirm Order &amp; Issue Payment Receipt
             </button>
-            <button type="button" class="btn btn-secondary" style="width:100%;padding:10px;font-size:14px;font-weight:700;background:linear-gradient(135deg, #3b82f6, #1d4ed8);color:#fff;border:none;border-radius:6px;box-shadow:0 2px 4px rgba(59,130,246,0.3);" id="posQuotationBtn">
+            <button type="button" class="btn btn-secondary" style="width:100%;padding:9px;font-size:13px;font-weight:700;background:linear-gradient(135deg, #3b82f6, #1d4ed8);color:#fff;border:none;border-radius:6px;box-shadow:0 2px 4px rgba(59,130,246,0.3);" id="posQuotationBtn">
               Generate Quotation / Estimate
             </button>
           </div>
-        </form>
+        </div>
       </div>
-    </div>
+    </form>
   `;
 
   let cart = [];
@@ -6019,6 +6002,25 @@ async function loadSalesPOSSubTab() {
   }
   await refreshFinancersList();
 
+  function updateSavedCustTag(matchedCust) {
+    const tagEl = document.getElementById("posSavedCustTag");
+    if (!tagEl) return;
+    const pType = document.getElementById("posPartyType")?.value || "customer";
+    if (pType === "dealer" || pType === "supplier") {
+      tagEl.textContent = "";
+      return;
+    }
+    if (matchedCust && matchedCust.id) {
+      const cnt = parseInt(matchedCust.fy_purchases_count || matchedCust.total_purchases || 0, 10) || 0;
+      tagEl.style.color = "var(--success)";
+      tagEl.textContent = cnt > 0 ? `✅ Saved (${cnt} bills)` : "✅ Saved Customer";
+    } else {
+      const hasName = (document.getElementById("posCustName")?.value || "").trim().length > 0;
+      tagEl.style.color = "var(--text3)";
+      tagEl.textContent = hasName ? "✨ Auto-saves to Customers" : "";
+    }
+  }
+
   function fillCustomerDetails(c) {
     if (!c) return;
     document.getElementById("posCustId").value = c.id || '';
@@ -6027,7 +6029,9 @@ async function loadSalesPOSSubTab() {
     document.getElementById("posCellPhone").value = c.phone || '';
     document.getElementById("posVillage").value = c.village || c.address || '';
     document.getElementById("posMandal").value = c.mandal || '';
+    if (document.getElementById("posCustGstin")) document.getElementById("posCustGstin").value = c.gstin || '';
 
+    updateSavedCustTag(c);
     checkAndToggleVipBanner(c);
   }
 
@@ -6048,6 +6052,7 @@ async function loadSalesPOSSubTab() {
   function resetPartyFormFields() {
     if (document.getElementById("posCustId")) document.getElementById("posCustId").value = "";
     if (document.getElementById("posdealerId")) document.getElementById("posdealerId").value = "";
+    if (document.getElementById("posSupplierId")) document.getElementById("posSupplierId").value = "";
     if (document.getElementById("posCustName")) document.getElementById("posCustName").value = "";
     if (document.getElementById("posFatherName")) document.getElementById("posFatherName").value = "";
     if (document.getElementById("posVillage")) document.getElementById("posVillage").value = "";
@@ -6061,6 +6066,7 @@ async function loadSalesPOSSubTab() {
     if (document.getElementById("leadIncGroup")) document.getElementById("leadIncGroup").style.display = "none";
     if (document.getElementById("posTransName")) document.getElementById("posTransName").value = "";
     if (document.getElementById("posVehicleNo")) document.getElementById("posVehicleNo").value = "";
+    updateSavedCustTag(null);
     checkAndToggleVipBanner(null);
   }
 
@@ -6121,7 +6127,7 @@ async function loadSalesPOSSubTab() {
   await refreshdealersList();
   await refreshSuppliersList();
 
-  // Live Autocomplete on Customer Name field
+  // Live Autocomplete on Customer Name field (for both Registered & Counter Quick Bill)
   const liveNameInp = document.getElementById("posCustName");
   const liveCustDropdown = document.getElementById("posLiveCustDropdown");
 
@@ -6130,7 +6136,18 @@ async function loadSalesPOSSubTab() {
       const q = liveNameInp.value.trim().toLowerCase();
       const pType = partyTypeSel ? partyTypeSel.value : 'customer';
 
-      if (!q || pType === 'counter') {
+      // Clear stale customer_id if typing a different name manually
+      const hiddenCustSel = document.getElementById("posCustId");
+      if (hiddenCustSel && hiddenCustSel.value) {
+        const curObj = customersList.find(c => c.id == hiddenCustSel.value);
+        if (!curObj || (curObj.name || '').trim().toLowerCase() !== q) {
+          hiddenCustSel.value = "";
+          checkAndToggleVipBanner(null);
+        }
+      }
+      updateSavedCustTag(null);
+
+      if (!q || pType === 'dealer' || pType === 'supplier') {
         liveCustDropdown.style.display = "none";
         return;
       }
@@ -6145,7 +6162,7 @@ async function loadSalesPOSSubTab() {
       if (matches.length === 0) {
         liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching customer in DB. New customer will be auto-saved to Customer Register upon billing!</div>`;
       } else {
-        liveCustDropdown.innerHTML = matches.map(c => `
+        liveCustDropdown.innerHTML = matches.slice(0, 15).map(c => `
           <div class="live-cust-item" data-id="${c.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
             <div>
               <div style="font-weight:700;color:var(--text1);">${esc(c.name)} ${c.father_name ? `<span style="font-weight:400;color:var(--text3);">(S/o ${esc(c.father_name)})</span>` : ''}</div>
@@ -6174,26 +6191,37 @@ async function loadSalesPOSSubTab() {
   }
 
   function tryAutoMatchCustomerFields() {
+    const pType = partyTypeSel ? partyTypeSel.value : 'customer';
+    if (pType === 'dealer' || pType === 'supplier') return;
+
     const nameVal = (document.getElementById("posCustName")?.value || "").trim().toLowerCase();
     const phoneVal = (document.getElementById("posCellPhone")?.value || "").trim();
     const fatherVal = (document.getElementById("posFatherName")?.value || "").trim().toLowerCase();
 
-    if (!nameVal && !phoneVal && !fatherVal) return;
+    if (!nameVal && !phoneVal && !fatherVal) {
+      updateSavedCustTag(null);
+      return;
+    }
 
     const matched = customersList.find(c => {
       if (phoneVal && phoneVal.length >= 10 && c.phone && c.phone.trim() === phoneVal) return true;
       if (nameVal && fatherVal && (c.name || '').toLowerCase() === nameVal && (c.father_name || '').toLowerCase() === fatherVal) return true;
-      if (nameVal && (c.name || '').toLowerCase() === nameVal) return true;
+      if (nameVal && (!phoneVal || !c.phone || c.phone.trim() === phoneVal) && (c.name || '').toLowerCase() === nameVal) return true;
       return false;
     });
 
     if (matched) {
       document.getElementById("posCustId").value = matched.id;
+      if (!document.getElementById("posCustName").value && matched.name) document.getElementById("posCustName").value = matched.name;
       if (!document.getElementById("posFatherName").value && matched.father_name) document.getElementById("posFatherName").value = matched.father_name;
       if (!document.getElementById("posVillage").value && (matched.village || matched.address)) document.getElementById("posVillage").value = matched.village || matched.address;
       if (!document.getElementById("posMandal").value && matched.mandal) document.getElementById("posMandal").value = matched.mandal;
       if (!document.getElementById("posCellPhone").value && matched.phone) document.getElementById("posCellPhone").value = matched.phone;
+      if (document.getElementById("posCustGstin") && !document.getElementById("posCustGstin").value && matched.gstin) document.getElementById("posCustGstin").value = matched.gstin;
+      updateSavedCustTag(matched);
       checkAndToggleVipBanner(matched);
+    } else {
+      updateSavedCustTag(null);
     }
   }
 
@@ -6220,94 +6248,91 @@ async function loadSalesPOSSubTab() {
   const posCustNameInp = document.getElementById("posCustName");
   const posCellPhoneInp = document.getElementById("posCellPhone");
   const phoneLabel = document.getElementById("posPhoneLabel");
+  const addressLabel = document.getElementById("posAddressLabel");
   const warrantyGroup = document.getElementById("posWarrantyGroup");
-  const stateWarrantyRow = document.getElementById("posStateAndWarrantyRow");
   const leadBlock = document.getElementById("posLeadBlock");
   const transBlock = document.getElementById("posTransporterBlock");
+  const hypoBlock = document.getElementById("posHypoBlock");
+  const counterMoreBtn = document.getElementById("posCounterMoreBtn");
+  let counterMoreExpanded = false;
 
   function applyPartyTypeUI(pType) {
-    if (pType === "dealer") {
-      if (custBlock) custBlock.style.display = "none";
-      if (dealerBlock) dealerBlock.style.display = "block";
-      if (supplierBlock) supplierBlock.style.display = "none";
-      if (extraFields) extraFields.style.display = "block";
-      if (warrantyGroup) warrantyGroup.style.display = "block";
-      if (stateWarrantyRow) stateWarrantyRow.style.gridTemplateColumns = "1fr 1fr";
-      if (leadBlock) leadBlock.style.display = "block";
-      if (transBlock) transBlock.style.display = "grid";
-      if (nameLabel) nameLabel.textContent = "Dealer Name *";
-      if (posCustNameInp) {
-        posCustNameInp.placeholder = "Dealer Name *";
-        posCustNameInp.required = true;
+    const modeCfg = {
+      dealer: {
+        showCust: false, showDealer: true, showSupplier: false, showExtras: true,
+        showWarranty: true, showLead: true, showTrans: true, showHypo: true,
+        nameLbl: "Dealer Name *", namePh: "Dealer Name *", phonePh: "9848123456",
+        addrLbl: "Dealer Address"
+      },
+      supplier: {
+        showCust: false, showDealer: false, showSupplier: true, showExtras: true,
+        showWarranty: true, showLead: true, showTrans: true, showHypo: true,
+        nameLbl: "Supplier Name *", namePh: "Supplier Name *", phonePh: "9848123456",
+        addrLbl: "Supplier Address"
+      },
+      counter: {
+        showCust: false, showDealer: false, showSupplier: false, showExtras: counterMoreExpanded,
+        showWarranty: false, showLead: counterMoreExpanded, showTrans: counterMoreExpanded, showHypo: counterMoreExpanded,
+        nameLbl: "Customer Name *", namePh: "Search saved or enter name *", phonePh: "10-digit Phone *",
+        addrLbl: "Billing Address (Optional)"
+      },
+      customer: {
+        showCust: true, showDealer: false, showSupplier: false, showExtras: true,
+        showWarranty: true, showLead: true, showTrans: true, showHypo: true,
+        nameLbl: "Customer Name *", namePh: "Search or type customer name...", phonePh: "9848123456",
+        addrLbl: "Village / Address"
       }
-      if (phoneLabel) phoneLabel.textContent = "Cell / Contact Phone *";
-      if (posCellPhoneInp) {
-        posCellPhoneInp.required = true;
-        posCellPhoneInp.placeholder = "9848123456";
-      }
-    } else if (pType === "supplier") {
-      if (custBlock) custBlock.style.display = "none";
-      if (dealerBlock) dealerBlock.style.display = "none";
-      if (supplierBlock) supplierBlock.style.display = "block";
-      if (extraFields) extraFields.style.display = "block";
-      if (warrantyGroup) warrantyGroup.style.display = "block";
-      if (stateWarrantyRow) stateWarrantyRow.style.gridTemplateColumns = "1fr 1fr";
-      if (leadBlock) leadBlock.style.display = "block";
-      if (transBlock) transBlock.style.display = "grid";
-      if (nameLabel) nameLabel.textContent = "Supplier Name *";
-      if (posCustNameInp) {
-        posCustNameInp.placeholder = "Supplier Name *";
-        posCustNameInp.required = true;
-      }
-      if (phoneLabel) phoneLabel.textContent = "Cell / Contact Phone *";
-      if (posCellPhoneInp) {
-        posCellPhoneInp.required = true;
-        posCellPhoneInp.placeholder = "9848123456";
-      }
-    } else if (pType === "counter") {
-      if (custBlock) custBlock.style.display = "none";
-      if (dealerBlock) dealerBlock.style.display = "none";
-      if (supplierBlock) supplierBlock.style.display = "none";
-      if (extraFields) extraFields.style.display = "none";
-      if (warrantyGroup) warrantyGroup.style.display = "none";
-      if (stateWarrantyRow) stateWarrantyRow.style.gridTemplateColumns = "1fr";
-      if (leadBlock) leadBlock.style.display = "none";
-      if (transBlock) transBlock.style.display = "none";
-      if (nameLabel) nameLabel.textContent = "Customer Name *";
-      if (posCustNameInp) {
-        if (posCustNameInp.value.trim() === "Counter Customer") {
-          posCustNameInp.value = "";
-        }
-        posCustNameInp.placeholder = "Enter Customer Name *";
-        posCustNameInp.required = true;
-      }
-      if (phoneLabel) phoneLabel.textContent = "Cell / Contact Phone *";
-      if (posCellPhoneInp) {
-        posCellPhoneInp.required = true;
-        posCellPhoneInp.placeholder = "10-digit Phone *";
-      }
-    } else {
-      if (custBlock) custBlock.style.display = "block";
-      if (dealerBlock) dealerBlock.style.display = "none";
-      if (supplierBlock) supplierBlock.style.display = "none";
-      if (extraFields) extraFields.style.display = "block";
-      if (warrantyGroup) warrantyGroup.style.display = "block";
-      if (stateWarrantyRow) stateWarrantyRow.style.gridTemplateColumns = "1fr 1fr";
-      if (leadBlock) leadBlock.style.display = "block";
-      if (transBlock) transBlock.style.display = "grid";
-      if (nameLabel) nameLabel.textContent = "Customer Name *";
-      if (posCustNameInp) {
-        posCustNameInp.placeholder = "Type customer name...";
-        posCustNameInp.required = true;
-      }
-      if (phoneLabel) phoneLabel.textContent = "Cell / Contact Phone *";
-      if (posCellPhoneInp) {
-        posCellPhoneInp.required = true;
-        posCellPhoneInp.placeholder = "9848123456";
-      }
+    }[pType] || {};
+
+    if (custBlock) custBlock.style.display = modeCfg.showCust ? "block" : "none";
+    if (dealerBlock) dealerBlock.style.display = modeCfg.showDealer ? "block" : "none";
+    if (supplierBlock) supplierBlock.style.display = modeCfg.showSupplier ? "block" : "none";
+    if (extraFields) extraFields.style.display = modeCfg.showExtras ? "block" : "none";
+    if (warrantyGroup) warrantyGroup.style.display = modeCfg.showWarranty ? "block" : "none";
+    if (leadBlock) leadBlock.style.display = modeCfg.showLead ? "block" : "none";
+    if (transBlock) transBlock.style.display = modeCfg.showTrans ? "grid" : "none";
+    if (hypoBlock) hypoBlock.style.display = modeCfg.showHypo ? "block" : "none";
+
+    if (counterMoreBtn) {
+      counterMoreBtn.style.display = pType === "counter" ? "inline-flex" : "none";
+      counterMoreBtn.textContent = counterMoreExpanded ? "➖ Less Info" : "➕ More Info";
     }
+
+    if (nameLabel) nameLabel.textContent = modeCfg.nameLbl || "Customer Name *";
+    if (posCustNameInp) {
+      if (pType === "counter" && posCustNameInp.value.trim() === "Counter Customer") {
+        posCustNameInp.value = "";
+      }
+      posCustNameInp.placeholder = modeCfg.namePh || "Enter Customer Name *";
+      posCustNameInp.required = true;
+    }
+    if (phoneLabel) phoneLabel.textContent = "Phone No. *";
+    if (posCellPhoneInp) {
+      posCellPhoneInp.required = true;
+      posCellPhoneInp.placeholder = modeCfg.phonePh || "10-digit Phone *";
+    }
+    if (addressLabel) addressLabel.textContent = modeCfg.addrLbl || "Billing Address";
+
+    updateSavedCustTag(
+      document.getElementById("posCustId")?.value
+        ? customersList.find(c => c.id == document.getElementById("posCustId").value)
+        : null
+    );
     updateCartUI();
   }
+
+  counterMoreBtn?.addEventListener("click", () => {
+    counterMoreExpanded = !counterMoreExpanded;
+    applyPartyTypeUI(partyTypeSel?.value || "counter");
+  });
+
+  document.getElementById("posRoundOffChk")?.addEventListener("change", () => {
+    const grandInp = document.getElementById("posGrandTotalInput");
+    if (grandInp) {
+      grandInp.dataset.userOverridden = "false";
+    }
+    updateCartUI();
+  });
 
   if (partyTypeSel) {
     const savedPartyType = localStorage.getItem("pos_party_type") || "customer";
@@ -6316,6 +6341,7 @@ async function loadSalesPOSSubTab() {
 
     partyTypeSel.addEventListener("change", () => {
       const nextParty = partyTypeSel.value;
+      counterMoreExpanded = false;
       localStorage.setItem("pos_party_type", nextParty);
       resetPartyFormFields();
 
@@ -6986,14 +7012,21 @@ async function loadSalesPOSSubTab() {
 
   function updateCartUI() {
     const tbody = document.getElementById("cartTableBody");
+    const tfoot = document.getElementById("cartTableFoot");
     const gstArea = document.getElementById("posGstBreakdownArea");
+    const bottomBalEl = document.getElementById("posBottomBalanceText");
+    const roundOffDeltaEl = document.getElementById("posRoundOffDeltaText");
     const selectedState = (document.getElementById("posSupplyState")?.value || "").trim().toLowerCase();
     const homeStateStr = (posHomeState || userObj.company_state || "Andhra Pradesh").trim().toLowerCase();
     const isSameState = (!selectedState || selectedState === homeStateStr || selectedState === "same state" || selectedState.includes("intra") || homeStateStr === "same state");
 
     if (!tbody) return;
     if (cart.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">Cart is empty. Add products above.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text3);">Cart is empty. Scan or add products above to begin billing.</td></tr>`;
+      if (tfoot) {
+        tfoot.style.display = "none";
+        tfoot.innerHTML = "";
+      }
       const btnSubmit = document.getElementById("posSubmitBtn");
       if (btnSubmit) {
         btnSubmit.disabled = true;
@@ -7006,9 +7039,11 @@ async function loadSalesPOSSubTab() {
       const discAppliedEl = document.getElementById("posDiscountAppliedText");
       if (discAppliedEl) discAppliedEl.textContent = "-₹0.00";
 
+      if (roundOffDeltaEl) roundOffDeltaEl.textContent = "₹0.00";
+
       if (gstArea) {
         gstArea.innerHTML = `
-          <div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;">
+          <div style="display:flex;justify-content:space-between;margin-bottom:5px;font-size:13px;">
             <span>GST Total:</span>
             <span>${formatCurrency(0)}</span>
           </div>`;
@@ -7039,6 +7074,10 @@ async function loadSalesPOSSubTab() {
       const paidHelpEl = document.getElementById("posPaidAmtHelp");
       if (paidHelpEl) {
         paidHelpEl.innerHTML = `Enter initial amount customer paid now. Remaining balance will be tracked as pending outstanding.`;
+      }
+
+      if (bottomBalEl) {
+        bottomBalEl.innerHTML = `<span>Received: ${formatCurrency(0)}</span><span style="color:var(--text3);">Balance: ${formatCurrency(0)}</span>`;
       }
 
       const noticeEl = document.getElementById("posMinCostNotice");
@@ -7145,10 +7184,12 @@ async function loadSalesPOSSubTab() {
     const standardGrand = Math.round((discountedTaxable + discountedTax) * 100) / 100;
 
     const grandInp = document.getElementById("posGrandTotalInput");
+    const roundOffChk = document.getElementById("posRoundOffChk");
     if (grandInp && !grandInp.dataset.listenerAttached) {
       grandInp.dataset.listenerAttached = "true";
       grandInp.addEventListener("input", () => {
         grandInp.dataset.userOverridden = (grandInp.value.trim() !== "" && parseFloat(grandInp.value) > 0) ? "true" : "false";
+        if (roundOffChk) roundOffChk.checked = false;
         updateCartUI();
       });
     }
@@ -7157,9 +7198,26 @@ async function loadSalesPOSSubTab() {
     const isGrandOverridden = grandInp && grandInp.dataset.userOverridden === "true" && grandInp.value.trim() !== "" && parseFloat(grandInp.value) > 0;
     if (isGrandOverridden) {
       targetGrand = parseFloat(grandInp.value);
+    } else if (roundOffChk && roundOffChk.checked && standardGrand > 0) {
+      targetGrand = Math.round(standardGrand);
+      if (grandInp) {
+        grandInp.value = targetGrand.toFixed(2);
+        grandInp.dataset.userOverridden = "false";
+      }
     } else if (grandInp) {
       grandInp.value = standardGrand > 0 ? standardGrand.toFixed(2) : "";
       grandInp.dataset.userOverridden = "false";
+    }
+
+    if (roundOffDeltaEl) {
+      const rDiff = Math.round((targetGrand - standardGrand) * 100) / 100;
+      if (Math.abs(rDiff) > 0.001) {
+        roundOffDeltaEl.textContent = `${rDiff >= 0 ? '+' : '-'}${formatCurrency(Math.abs(rDiff))}`;
+        roundOffDeltaEl.style.color = rDiff >= 0 ? "var(--success)" : "var(--warning)";
+      } else {
+        roundOffDeltaEl.textContent = "₹0.00";
+        roundOffDeltaEl.style.color = "var(--text3)";
+      }
     }
 
     // Scale cart items proportionally if targetGrand was adjusted
@@ -7205,12 +7263,19 @@ async function loadSalesPOSSubTab() {
     const finalTaxable = Math.round(calculatedTaxable * 100) / 100;
     const finalGst = Math.round((finalGrand - finalTaxable) * 100) / 100;
 
+    let totalCartQty = 0;
+    let totalItemDiscAmt = 0;
+
     tbody.innerHTML = cart.map((item, idx) => {
       const gRate = Math.round(parseFloat(item.gst_rate || 18));
       const q = parseInt(item.quantity, 10) || 1;
       const sRate = item.selling_rate;
       const discPct = item.discount_percent || 0;
-      const isHighValue = (item.rate > 10000 || sRate > 10000);
+      const lineDiscAmt = (item.custom_rate === undefined && item.custom_total === undefined && discPct > 0)
+        ? Math.max(0, Math.round(((sRate - (item.base_unit_rate || sRate)) * q) * 100) / 100)
+        : 0;
+      totalCartQty += q;
+      totalItemDiscAmt += lineDiscAmt;
 
       let discOptionsHtml = `<option value="0" ${discPct === 0 ? 'selected' : ''}>0%</option>`;
       for (let d = 1; d <= item.max_discount; d++) {
@@ -7220,8 +7285,13 @@ async function loadSalesPOSSubTab() {
       return `
         <tr>
           <td>
-            <div style="font-weight:600;color:var(--text1);margin-bottom:2px;">${esc(item.name)}${item.model ? ` <span style="font-size:12px;color:var(--primary);font-weight:700;">[Model: ${esc(item.model)}]</span>` : ''}</div>
-            <div style="font-size:11px;color:var(--text3);">HSN: ${esc(item.hsn_code || '—')}</div>
+            <div style="display:flex;align-items:flex-start;gap:7px;">
+              <span style="font-size:11px;font-weight:700;color:var(--text3);padding-top:2px;">${idx + 1}.</span>
+              <div>
+                <div style="font-weight:600;color:var(--text1);margin-bottom:2px;">${esc(item.name)}${item.model ? ` <span style="font-size:11.5px;color:var(--primary);font-weight:700;">[${esc(item.model)}]</span>` : ''}</div>
+                <div style="font-size:10.5px;color:var(--text3);">HSN: ${esc(item.hsn_code || '—')}</div>
+              </div>
+            </div>
           </td>
           <td style="text-align:center;">
             <div style="display:inline-flex;align-items:center;gap:3px;background:var(--bg-secondary);padding:3px;border-radius:6px;border:1px solid var(--border);">
@@ -7230,12 +7300,6 @@ async function loadSalesPOSSubTab() {
               <button type="button" class="btn btn-sm btn-outline-success increaseCartQty" data-idx="${idx}" style="padding:2px 8px;font-size:13px;font-weight:800;line-height:1;border-radius:4px;" title="Increase quantity">+</button>
             </div>
           </td>
-          <td style="text-align:center;">
-            <select class="form-select cart-item-discount-sel" data-idx="${idx}" style="font-size:12px;font-weight:700;padding:4px 6px;width:100%;min-width:68px;border-radius:5px;border:1px solid ${discPct > 0 ? '#10b981' : 'var(--border)'};color:${discPct > 0 ? '#047857' : 'inherit'};">
-              ${discOptionsHtml}
-            </select>
-            ${item.max_discount < 20 ? `<span style="font-size:9.5px;color:#d97706;font-weight:700;display:block;margin-top:2px;" title="Discounts higher than ${item.max_discount}% are blocked to protect purchase cost">Max ${item.max_discount}% safe</span>` : ''}
-          </td>
           <td style="text-align:right;">
             <div style="display:inline-flex;align-items:center;justify-content:flex-end;gap:2px;">
               <span style="font-size:11px;color:var(--text3);font-weight:700;">₹</span>
@@ -7243,17 +7307,44 @@ async function loadSalesPOSSubTab() {
             </div>
             ${(discPct > 0 || Math.abs(item.rate - sRate) > 0.01) ? `<div style="font-size:9.5px;color:var(--text3);text-decoration:line-through;margin-top:2px;">Orig: ${formatCurrency(sRate)}</div>` : ''}
           </td>
-          <td style="text-align:center;font-weight:600;font-size:12px;">${gRate}%</td>
+          <td style="text-align:center;">
+            <div style="display:inline-flex;align-items:center;gap:4px;justify-content:center;">
+              <select class="form-select cart-item-discount-sel" data-idx="${idx}" style="font-size:12px;font-weight:700;padding:3px 6px;width:68px;border-radius:5px;border:1px solid ${discPct > 0 ? '#10b981' : 'var(--border)'};color:${discPct > 0 ? '#047857' : 'inherit'};">
+                ${discOptionsHtml}
+              </select>
+              ${lineDiscAmt > 0 ? `<span style="font-size:11px;font-weight:700;color:var(--warning);white-space:nowrap;">-${formatCurrency(lineDiscAmt)}</span>` : ''}
+            </div>
+            ${item.max_discount < 20 ? `<span style="font-size:9.5px;color:#d97706;font-weight:700;display:block;margin-top:2px;" title="Discounts higher than ${item.max_discount}% are blocked to protect purchase cost">Max ${item.max_discount}% safe</span>` : ''}
+          </td>
+          <td style="text-align:right;">
+            <div style="font-weight:700;font-size:12px;color:var(--text1);">${formatCurrency(item.gst_amount || 0)}</div>
+            <div style="font-size:10px;color:var(--text3);font-weight:600;">GST @ ${gRate}%</div>
+          </td>
           <td style="text-align:right;">
             <div style="display:inline-flex;align-items:center;justify-content:flex-end;gap:2px;">
               <span style="font-size:11px;color:var(--success);font-weight:700;">₹</span>
-              <input type="number" step="0.01" min="0" class="form-input cart-item-total-input" data-idx="${idx}" value="${parseFloat(item.total || 0).toFixed(2)}" title="Edit individual Line Total (similar to Grand Total - Press Enter or Tab to apply)" placeholder="0.00" style="width:88px;text-align:right;font-weight:700;font-size:12.5px;padding:3px 5px;height:28px;border-radius:4px;color:var(--success);border:1px solid ${item.custom_total !== undefined ? 'var(--success)' : 'var(--border)'};background:${item.custom_total !== undefined ? '#f0fdf4' : 'var(--bg-primary)'};">
+              <input type="number" step="0.01" min="0" class="form-input cart-item-total-input" data-idx="${idx}" value="${parseFloat(item.total || 0).toFixed(2)}" title="Edit individual Line Total (similar to Grand Total - Press Enter or Tab to apply)" placeholder="0.00" style="width:90px;text-align:right;font-weight:700;font-size:12.5px;padding:3px 5px;height:28px;border-radius:4px;color:var(--success);border:1px solid ${item.custom_total !== undefined ? 'var(--success)' : 'var(--border)'};background:${item.custom_total !== undefined ? '#f0fdf4' : 'var(--bg-primary)'};">
             </div>
           </td>
-          <td style="text-align:center;"><button class="btn btn-sm btn-danger removeCartItem" data-idx="${idx}" style="padding:2px 7px;font-size:14px;line-height:1;border-radius:4px;" title="Remove item">&times;</button></td>
+          <td style="text-align:center;"><button type="button" class="btn btn-sm btn-danger removeCartItem" data-idx="${idx}" style="padding:2px 7px;font-size:14px;line-height:1;border-radius:4px;" title="Remove item">&times;</button></td>
         </tr>
       `;
     }).join("");
+
+    if (tfoot) {
+      tfoot.style.display = "table-footer-group";
+      tfoot.innerHTML = `
+        <tr>
+          <td style="color:var(--text2);">Total (${cart.length} row${cart.length === 1 ? '' : 's'})</td>
+          <td style="text-align:center;color:var(--primary);">${totalCartQty} Qty</td>
+          <td style="text-align:right;color:var(--text3);">Taxable: ${formatCurrency(finalTaxable)}</td>
+          <td style="text-align:center;color:var(--warning);">${totalItemDiscAmt > 0 ? '-' + formatCurrency(totalItemDiscAmt) : '₹0.00'}</td>
+          <td style="text-align:right;color:var(--primary);">${formatCurrency(finalGst)}</td>
+          <td style="text-align:right;color:var(--success);font-size:13.5px;">${formatCurrency(finalGrand)}</td>
+          <td></td>
+        </tr>
+      `;
+    }
 
     document.getElementById("posTaxableText").textContent = formatCurrency(finalTaxable);
     if (document.getElementById("posDiscountAppliedText")) {
@@ -7407,12 +7498,20 @@ async function loadSalesPOSSubTab() {
 
     if (isSplitPayActive) {
       updateSplitUI(finalGrand);
+      if (bottomBalEl) {
+        const splitPaid = Math.round((splitRowsData || []).reduce((s, r) => s + (parseFloat(r.amount || 0) || 0), 0) * 100) / 100;
+        const splitBal = Math.max(0, Math.round((finalGrand - splitPaid) * 100) / 100);
+        bottomBalEl.innerHTML = `<span>Received: <strong style="color:var(--success);">${formatCurrency(splitPaid)}</strong></span><span>Balance: <strong style="color:${splitBal > 0.01 ? 'var(--danger)' : 'var(--success)'};">${formatCurrency(splitBal)}</strong></span>`;
+      }
     } else if (settlementSel && paidInput) {
       if (settlementSel.value === "full") {
         paidInput.value = finalGrand.toFixed(2);
         settlementSel.style.borderColor = "var(--primary)";
         settlementSel.style.color = "var(--primary)";
         if (helpTxt) helpTxt.innerHTML = `<span style="color:var(--success); font-weight:700;">✅ Full Payment: ${formatCurrency(finalGrand)} paid in full. Pending Balance: ₹0.00</span>`;
+        if (bottomBalEl) {
+          bottomBalEl.innerHTML = `<span>Received: <strong style="color:var(--success);">${formatCurrency(finalGrand)}</strong></span><span>Balance: <strong style="color:var(--success);">₹0.00 Paid ✓</strong></span>`;
+        }
       } else {
         const userPaid = parseFloat(paidInput.value || 0);
         const pending = Math.max(0, finalGrand - userPaid);
@@ -7424,6 +7523,9 @@ async function loadSalesPOSSubTab() {
           } else {
             helpTxt.innerHTML = `<span style="color:var(--success); font-weight:700;">✅ Fully Paid: ${formatCurrency(userPaid)}</span>`;
           }
+        }
+        if (bottomBalEl) {
+          bottomBalEl.innerHTML = `<span>Received: <strong style="color:var(--primary);">${formatCurrency(userPaid)}</strong></span><span>Balance: <strong style="color:${pending > 0.01 ? 'var(--danger)' : 'var(--success)'};">${pending > 0.01 ? formatCurrency(pending) : '₹0.00 Paid ✓'}</strong></span>`;
         }
       }
     }
@@ -7484,6 +7586,12 @@ async function loadSalesPOSSubTab() {
     });
 
     document.querySelectorAll(".cart-qty-input").forEach(inp => {
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          inp.blur();
+        }
+      });
       inp.addEventListener("change", (e) => {
         const itemIdx = parseInt(e.target.dataset.idx, 10);
         const item = cart[itemIdx];
@@ -8300,12 +8408,21 @@ async function loadSalesPOSSubTab() {
     const curInp = document.getElementById("posBarcodeScannerInput");
     if (!curInp) return;
     const target = evt.target;
-    const isInteractive = target.closest("input, select, textarea, button, a, .modal-box, .modal-overlay, tr[data-action]");
+    const isInteractive = target.closest("input, select, textarea, button, a, summary, details, label, .modal-box, .modal-overlay, tr[data-action]");
     if (!isInteractive) {
       curInp.focus();
     }
   };
   document.addEventListener("click", handleBackgroundClickRefocus);
+
+  ["posProdSearchInp", "posQty"].forEach(id => {
+    document.getElementById(id)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (id === "posQty") document.getElementById("posAddBtn")?.click();
+      }
+    });
+  });
 
   on("posAddBtn", "click", () => {
     const qty = parseInt(document.getElementById("posQty")?.value, 10) || 1;
@@ -8544,7 +8661,7 @@ async function loadSalesPOSSubTab() {
     const shouldGenerateDc = false;
     const saleDateVal = new Date().toISOString().split("T")[0];
 
-    const customer_gstin = isCounterParty ? "" : (document.getElementById("posCustGstin")?.value || "").trim().toUpperCase();
+    const customer_gstin = (document.getElementById("posCustGstin")?.value || "").trim().toUpperCase();
     const dealer_id = party_type === "dealer" ? (document.getElementById("posdealerId")?.value || null) : null;
     const supplier_id = party_type === "supplier" ? (document.getElementById("posSupplierId")?.value || null) : null;
 
@@ -8560,8 +8677,8 @@ async function loadSalesPOSSubTab() {
       return showToast("Please enter Cell / Contact Phone (Mandatory)", "error");
     }
 
-    const leadNameStr = isCounterParty ? "" : (document.getElementById("posLeadBy")?.value || "").trim();
-    const leadPhoneStr = isCounterParty ? "" : (document.getElementById("posLeadPhone")?.value || "").trim();
+    const leadNameStr = (document.getElementById("posLeadBy")?.value || "").trim();
+    const leadPhoneStr = (document.getElementById("posLeadPhone")?.value || "").trim();
     let combinedLeadStr = leadNameStr;
     if (leadNameStr && leadPhoneStr) {
       combinedLeadStr = `${leadNameStr} (${leadPhoneStr})`;
@@ -8595,14 +8712,14 @@ async function loadSalesPOSSubTab() {
       customer_gstin: customer_gstin,
       dealer_id: dealer_id,
       supplier_id: supplier_id,
-      customer_id: party_type === "customer" ? (document.getElementById("posCustId").value || null) : null,
+      customer_id: (party_type === "customer" || party_type === "counter") ? (document.getElementById("posCustId")?.value || null) : null,
       customer_name: custNameVal,
-      father_name: document.getElementById("posFatherName").value.trim(),
-      village: document.getElementById("posVillage").value.trim(),
-      mandal: document.getElementById("posMandal").value.trim(),
+      father_name: (document.getElementById("posFatherName")?.value || "").trim(),
+      village: (document.getElementById("posVillage")?.value || "").trim(),
+      mandal: (document.getElementById("posMandal")?.value || "").trim(),
       cell_phone: cellPhoneVal,
-      lead_generated_by: isCounterParty ? null : (combinedLeadStr || null),
-      lead_incentive_amount: isCounterParty ? 0 : parseFloat(document.getElementById("posLeadIncentive")?.value || 0),
+      lead_generated_by: combinedLeadStr || null,
+      lead_incentive_amount: parseFloat(document.getElementById("posLeadIncentive")?.value || 0),
       supply_type: document.getElementById("posSupplyType").value,
       supply_state: document.getElementById("posSupplyState")?.value || "Andhra Pradesh",
       scheme_department: document.getElementById("posSchemeDept")?.value.trim() || null,
@@ -8627,8 +8744,8 @@ async function loadSalesPOSSubTab() {
       discount_value: discInpVal,
       vip_perk_notes: document.getElementById("posVipGiftSelect")?.value || null,
       warranty_term: isCounterParty ? "no_warranty" : (document.getElementById("posWarrantyTerm")?.value || "1_year"),
-      transporter_name: isCounterParty ? null : (document.getElementById("posTransName")?.value.trim() || null),
-      transporter_vehicle_no: isCounterParty ? null : (document.getElementById("posVehicleNo")?.value.trim() || null),
+      transporter_name: (document.getElementById("posTransName")?.value || "").trim() || null,
+      transporter_vehicle_no: (document.getElementById("posVehicleNo")?.value || "").trim() || null,
       denominations: validPosDenoms,
       grand_total: finalGrand,
       custom_grand_total: finalGrand,
@@ -8711,12 +8828,18 @@ async function loadSalesPOSSubTab() {
         cart = [];
         activateSplitMode(false);
         splitRowsData = [];
+        counterMoreExpanded = false;
         document.getElementById("posCheckoutForm").reset();
+        const rOffReset = document.getElementById("posRoundOffChk");
+        if (rOffReset) rOffReset.checked = false;
+        const denomReset = document.getElementById("posDenomDetails");
+        if (denomReset) denomReset.open = false;
 
         // Restore persisted Party Type & live series preview after form reset
         const restoredParty = localStorage.getItem("pos_party_type") || "customer";
         const pSelReset = document.getElementById("posPartyType");
         if (pSelReset) pSelReset.value = restoredParty;
+        resetPartyFormFields();
         applyPartyTypeUI(restoredParty);
 
         ['note2000', 'note500', 'note200', 'note100', 'note50', 'note20', 'note10'].forEach(id => {
@@ -8730,6 +8853,7 @@ async function loadSalesPOSSubTab() {
         leadIncGrp.style.display = "none";
         updateCartUI();
         refreshPosInvoicePreview();
+        refreshCustomersList();
       } else {
         const errMsg = data.details ? (data.error + ": " + data.details) : (data.error || "Failed to process sale");
         showToast(errMsg, "error");

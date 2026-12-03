@@ -827,6 +827,11 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
+        await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS father_name VARCHAR(255);`;
+        await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS village VARCHAR(255);`;
+        await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS mandal VARCHAR(255);`;
+        await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'inquired';`;
+        await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS total_purchases INT DEFAULT 0;`;
       } catch (e) {}
 
       const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : (user.company_id || 1)) : (user.company_id || 1);
@@ -974,36 +979,84 @@ module.exports = async function handler(req, res) {
         if (termsObj.length > 0 && termsObj[0].terms_text) termsSnapshot = termsObj[0].terms_text;
       } catch (e) {}
 
-      // Auto-resolve or register customer in customers table with 3-combination matching
+      // Auto-resolve or register customer in customers table (for both Registered & Counter bills)
       let finalCustId = customer_id ? parseInt(customer_id) : null;
-      if (customer_name && customer_name.trim() && party_type !== 'dealer') {
+      if (customer_name && customer_name.trim() && party_type !== 'dealer' && party_type !== 'supplier') {
         try {
-          let existing;
-          if (cell_phone && cell_phone.trim()) {
-            existing = await sql`SELECT id FROM customers WHERE phone = ${cell_phone.trim()} LIMIT 1`;
+          const cleanName = customer_name.trim();
+          const cleanPhone = (cell_phone && cell_phone.trim()) ? cell_phone.trim() : null;
+          const cleanFather = (father_name && father_name.trim()) ? father_name.trim() : null;
+          const cleanVillage = (village && village.trim()) ? village.trim() : null;
+          const cleanMandal = (mandal && mandal.trim()) ? mandal.trim() : null;
+          const cleanGstin = (customer_gstin && customer_gstin.trim()) ? customer_gstin.trim().toUpperCase() : null;
+          const cleanState = (req.body.supply_state && req.body.supply_state.trim())
+            ? req.body.supply_state.trim()
+            : (company.state || null);
+
+          let existing = null;
+          if (finalCustId) {
+            const byId = await sql`
+              SELECT id FROM customers
+              WHERE id = ${finalCustId} AND (company_id = ${compId} OR company_id IS NULL)
+              LIMIT 1
+            `;
+            if (byId.length > 0) existing = byId;
+            else finalCustId = null;
           }
-          if ((!existing || existing.length === 0) && father_name && father_name.trim()) {
-            existing = await sql`SELECT id FROM customers WHERE (company_id = ${compId} OR company_id IS NULL) AND LOWER(name) = LOWER(${customer_name.trim()}) AND LOWER(father_name) = LOWER(${father_name.trim()}) LIMIT 1`;
+          if ((!existing || existing.length === 0) && cleanPhone) {
+            existing = await sql`
+              SELECT id FROM customers
+              WHERE (company_id = ${compId} OR company_id IS NULL)
+                AND phone IS NOT NULL AND TRIM(phone) = ${cleanPhone}
+              ORDER BY CASE WHEN company_id = ${compId} THEN 0 ELSE 1 END, id ASC
+              LIMIT 1
+            `;
+          }
+          if ((!existing || existing.length === 0) && cleanFather) {
+            existing = await sql`
+              SELECT id FROM customers
+              WHERE (company_id = ${compId} OR company_id IS NULL)
+                AND LOWER(TRIM(name)) = LOWER(${cleanName})
+                AND LOWER(TRIM(COALESCE(father_name, ''))) = LOWER(${cleanFather})
+              ORDER BY CASE WHEN company_id = ${compId} THEN 0 ELSE 1 END, id ASC
+              LIMIT 1
+            `;
           }
           if (!existing || existing.length === 0) {
-            existing = await sql`SELECT id FROM customers WHERE (company_id = ${compId} OR company_id IS NULL) AND LOWER(name) = LOWER(${customer_name.trim()}) LIMIT 1`;
+            existing = await sql`
+              SELECT id FROM customers
+              WHERE (company_id = ${compId} OR company_id IS NULL)
+                AND LOWER(TRIM(name)) = LOWER(${cleanName})
+              ORDER BY CASE WHEN company_id = ${compId} THEN 0 ELSE 1 END, id ASC
+              LIMIT 1
+            `;
           }
 
           if (existing && existing.length > 0) {
             finalCustId = existing[0].id;
             await sql`
               UPDATE customers SET
-                father_name = COALESCE(father_name, ${father_name || null}),
-                village = COALESCE(village, ${village || null}),
-                mandal = COALESCE(mandal, ${mandal || null}),
-                phone = COALESCE(phone, ${cell_phone || null}),
-                address = COALESCE(address, ${village || null})
+                company_id = COALESCE(company_id, ${compId}),
+                name = COALESCE(NULLIF(TRIM(name), ''), ${cleanName}),
+                phone = COALESCE(NULLIF(TRIM(phone), ''), ${cleanPhone}),
+                father_name = COALESCE(NULLIF(TRIM(father_name), ''), ${cleanFather}),
+                village = COALESCE(NULLIF(TRIM(village), ''), ${cleanVillage}),
+                mandal = COALESCE(NULLIF(TRIM(mandal), ''), ${cleanMandal}),
+                address = COALESCE(NULLIF(TRIM(address), ''), ${cleanVillage}),
+                gstin = COALESCE(NULLIF(TRIM(gstin), ''), ${cleanGstin}),
+                state = COALESCE(NULLIF(TRIM(state), ''), ${cleanState}),
+                status = CASE WHEN status IS NULL OR status = 'inquired' THEN 'purchased' ELSE status END
               WHERE id = ${finalCustId}
             `;
           } else {
             const insertedCust = await sql`
-              INSERT INTO customers (company_id, name, phone, father_name, village, mandal, address, created_at)
-              VALUES (${compId}, ${customer_name.trim()}, ${cell_phone ? cell_phone.trim() : null}, ${father_name ? father_name.trim() : null}, ${village ? village.trim() : null}, ${mandal ? mandal.trim() : null}, ${village ? village.trim() : null}, NOW())
+              INSERT INTO customers (
+                company_id, name, phone, father_name, village, mandal, address, gstin, state, status, created_at
+              )
+              VALUES (
+                ${compId}, ${cleanName}, ${cleanPhone}, ${cleanFather}, ${cleanVillage}, ${cleanMandal},
+                ${cleanVillage}, ${cleanGstin}, ${cleanState}, 'purchased', NOW()
+              )
               RETURNING id
             `;
             if (insertedCust.length > 0) finalCustId = insertedCust[0].id;
@@ -1011,9 +1064,11 @@ module.exports = async function handler(req, res) {
         } catch (err) {
           console.error("Auto customer creation error during sale:", err);
         }
+      } else if (party_type === 'dealer' || party_type === 'supplier') {
+        finalCustId = null;
       }
 
-      if (finalCustId && party_type !== 'dealer') {
+      if (finalCustId && party_type !== 'dealer' && party_type !== 'supplier') {
         try {
           await sql`UPDATE customers SET total_purchases = COALESCE(total_purchases, 0) + 1 WHERE id = ${finalCustId}`;
         } catch (e) {}
@@ -1277,6 +1332,7 @@ module.exports = async function handler(req, res) {
       return res.status(200).json({
         success: true,
         sale: fullSaleDetails[0] || newSale[0],
+        customer_id: finalCustId || null,
         items: items,
         payments: createdPayments,
         initial_receipt: createdPayments[0] || null,

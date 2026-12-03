@@ -1871,16 +1871,75 @@ body.dark-mode ::-webkit-scrollbar-corner {
   opacity: 0.85;
 }
 
-/* ═══════════════ POS BILLING CART & CHECKOUT LAYOUT ═══════════════ */
-.pos-layout-grid {
-  display: grid;
-  /* Right side panel is wide (470px - 540px), cart is less wide */
-  grid-template-columns: minmax(0, 1fr) minmax(470px, 540px);
-  gap: 18px;
-  align-items: start;
+/* ═══════════════ VYAPAR-STYLE POS BILLING SHEET LAYOUT ═══════════════ */
+.pos-vyapar-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.pos-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.85fr);
+  gap: 14px;
+  align-items: stretch;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.pos-bottom-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
+  gap: 16px;
+  align-items: start;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.pos-panel-card {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-sizing: border-box;
+  box-shadow: var(--shadow-sm);
+}
+
+.pos-vyapar-fields-3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr) minmax(0, 1.15fr);
+  gap: 10px;
+}
+
+.pos-denom-details {
+  margin-top: 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.pos-denom-summary {
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text1);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  background: var(--bg-secondary);
+}
+
+.pos-denom-summary::-webkit-details-marker {
+  display: none;
 }
 
 .pos-cart-col {
@@ -1890,27 +1949,14 @@ body.dark-mode ::-webkit-scrollbar-corner {
   box-sizing: border-box;
 }
 
-.pos-checkout-card {
-  min-width: 0 !important;
-  max-width: 100% !important;
-  width: 100% !important;
-  background: var(--bg-primary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px;
-  box-sizing: border-box;
-  max-height: 85vh;
-  overflow-y: auto;
-}
-
 /* Product Bar & Scanner Responsiveness */
 .pos-prod-bar {
   display: flex !important;
   flex-direction: column !important;
   gap: 8px !important;
-  margin-bottom: 12px !important;
+  margin-bottom: 10px !important;
   background: var(--bg-secondary) !important;
-  padding: 12px !important;
+  padding: 11px 13px !important;
   border-radius: 10px !important;
   border: 1px solid var(--border) !important;
   box-shadow: 0 2px 4px rgba(0,0,0,0.02) !important;
@@ -1935,69 +1981,74 @@ body.dark-mode ::-webkit-scrollbar-corner {
   width: 100%;
 }
 
-/* Responsive Table Wrapper with Horizontal Scroll */
+/* Full-Width Vyapar Cart Table (no desktop horizontal scroll) */
 .pos-cart-table-wrapper {
   width: 100% !important;
   max-width: 100% !important;
   overflow-x: auto !important;
   -webkit-overflow-scrolling: touch !important;
-  border-radius: 8px !important;
+  border-radius: 10px !important;
   border: 1px solid var(--border) !important;
   background: var(--bg-primary) !important;
   box-sizing: border-box !important;
-  margin-bottom: 6px !important;
+  margin-bottom: 4px !important;
 }
 
 .pos-cart-table {
   width: 100% !important;
-  min-width: 760px !important;
+  min-width: 100% !important;
   border-collapse: collapse !important;
   margin: 0 !important;
+}
+
+.pos-cart-table th {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--text2);
+  padding: 10px 10px;
+  white-space: nowrap;
+}
+
+.pos-cart-table td {
+  padding: 9px 10px;
+  vertical-align: middle;
+}
+
+.pos-cart-table tfoot td {
+  background: var(--bg-secondary);
+  border-top: 2px solid var(--border);
+  font-weight: 700;
+  font-size: 12.5px;
+  padding: 9px 10px;
 }
 
 .pos-cart-scroll-hint {
   display: none;
 }
 
-/* LAPTOPS & SMALLER DESKTOP SCREENS (1025px - 1400px):
-   Right side panel is more wide (460px - 520px) and cart is less wide */
-@media (max-width: 1400px) and (min-width: 1025px) {
-  .pos-layout-grid {
-    grid-template-columns: minmax(0, 0.95fr) minmax(460px, 520px) !important;
-    gap: 16px !important;
+/* TABLET & SMALL LAPTOP STACKING (<= 980px) */
+@media (max-width: 980px) {
+  .pos-top-grid,
+  .pos-bottom-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
   }
-}
-
-/* MEDIUM SCREENS / TABLET LANDSCAPE (901px - 1024px):
-   Maintain 2-column balanced grid with wide right panel */
-@media (max-width: 1024px) and (min-width: 901px) {
-  .pos-layout-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(430px, 490px) !important;
-    gap: 14px !important;
+  .pos-vyapar-fields-3 {
+    grid-template-columns: 1fr 1fr !important;
   }
-}
-
-/* TABLET PORTRAIT & MOBILE (<= 900px):
-   Stack Cart and Checkout Card into clean 100% full-width column */
-@media (max-width: 900px) {
-  .pos-layout-grid {
-    display: flex !important;
-    flex-direction: column !important;
-    gap: 16px !important;
-  }
-  .pos-layout-grid > div,
-  .pos-cart-col,
-  .pos-checkout-card {
-    width: 100% !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-  }
-  .pos-checkout-card {
-    max-height: none !important;
-    overflow-y: visible !important;
+  .pos-cart-table {
+    min-width: 760px !important;
   }
   .pos-cart-scroll-hint {
     display: flex !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .pos-vyapar-fields-3 {
+    grid-template-columns: 1fr !important;
   }
 }
 

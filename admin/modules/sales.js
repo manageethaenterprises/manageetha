@@ -9392,6 +9392,15 @@ async function loadHistorySubTab() {
   }
 }
 
+function toLocalYmd(dateStr) {
+  if (!dateStr) return "";
+  const s = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 // ── SubTab 3: Tax Invoices ──
 async function loadInvoicesSubTab() {
   const subContent = document.getElementById("salesSubContent");
@@ -9400,21 +9409,35 @@ async function loadInvoicesSubTab() {
   const isSuper = userObj && (userObj.role === "superadmin" || userObj.username === "superadmin");
 
   subContent.innerHTML = `
-    <!-- PRODUCT & SKU BUYER FINDER BAR -->
+    <!-- PRODUCT, SKU, DATE RANGE & DELIVERY STATUS FILTER BAR -->
     <div class="card" style="background:linear-gradient(135deg, rgba(99,102,241,0.06), rgba(16,185,129,0.04));border:1.5px solid rgba(99,102,241,0.28);padding:14px 16px;margin-bottom:18px;border-radius:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-        <div style="min-width:220px;">
-          <div style="font-size:14px;font-weight:800;color:var(--text1);display:flex;align-items:center;gap:6px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+        <div style="flex:1.4;min-width:240px;">
+          <label for="invProductSkuFilterInp" style="display:block;font-size:12px;font-weight:800;color:var(--text1);margin-bottom:4px;">
             📦 Find Buyers by Product / SKU
-          </div>
-          <div style="font-size:11.5px;color:var(--text3);margin-top:2px;">
-            Search or pick a SKU (e.g. SKU-001, 12), Product Name, Brand, Model, Barcode, or Serial # to find all customers who bought it.
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:260px;max-width:540px;">
-          <input type="text" id="invProductSkuFilterInp" list="invProductSkuDatalist" class="form-input" placeholder="🔍 Enter SKU, Product Name, Brand, Model, Serial #..." style="flex:1;padding:8px 12px;font-size:13px;font-weight:600;border:1.5px solid rgba(99,102,241,0.4);border-radius:8px;">
+          </label>
+          <input type="text" id="invProductSkuFilterInp" list="invProductSkuDatalist" class="form-input" placeholder="🔍 Enter SKU (e.g. SKU-001), Product Name, Brand, Model, Serial #..." style="width:100%;box-sizing:border-box;padding:7px 12px;font-size:12.5px;font-weight:600;border:1.5px solid rgba(99,102,241,0.4);border-radius:8px;">
           <datalist id="invProductSkuDatalist"></datalist>
-          <button type="button" id="invClearProdSkuBtn" class="btn btn-sm btn-secondary" style="display:none;padding:7px 12px;font-weight:700;white-space:nowrap;">✕ Clear</button>
+        </div>
+
+        <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;">
+          <div>
+            <label for="invFromDateFilter" style="display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;">📅 From Date</label>
+            <input type="date" id="invFromDateFilter" class="form-input" style="padding:6px 10px;font-size:12.5px;border-radius:8px;min-width:138px;">
+          </div>
+          <div>
+            <label for="invToDateFilter" style="display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;">📅 To Date</label>
+            <input type="date" id="invToDateFilter" class="form-input" style="padding:6px 10px;font-size:12.5px;border-radius:8px;min-width:138px;">
+          </div>
+          <div>
+            <label for="invDeliveryStatusFilter" style="display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;">🚚 Delivery Status (by DC)</label>
+            <select id="invDeliveryStatusFilter" class="form-select" style="padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:8px;min-width:185px;">
+              <option value="all">📋 All Deliveries (All)</option>
+              <option value="pending">⏳ Pending Deliveries (No DC)</option>
+              <option value="delivered">🚚 Delivered (DC Raised)</option>
+            </select>
+          </div>
+          <button type="button" id="invClearProdSkuBtn" class="btn btn-sm btn-secondary" style="display:none;padding:7px 12px;font-weight:700;white-space:nowrap;height:36px;">✕ Clear Filters</button>
         </div>
       </div>
       <div id="invBuyerMatchSummary" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(99,102,241,0.25);font-size:12px;"></div>
@@ -9517,30 +9540,64 @@ async function loadInvoicesSubTab() {
     dl.innerHTML = opts.slice(0, 250).join("");
   }
 
+  function getActiveGlobalFilters() {
+    return {
+      skuQ: (document.getElementById("invProductSkuFilterInp")?.value || "").trim(),
+      fromDate: document.getElementById("invFromDateFilter")?.value || "",
+      toDate: document.getElementById("invToDateFilter")?.value || "",
+      deliveryStatus: document.getElementById("invDeliveryStatusFilter")?.value || "all"
+    };
+  }
+
+  function hasRowRaisedDc(row) {
+    return Boolean(row && row.challan_number && String(row.challan_number).trim() !== "" && String(row.challan_number).toLowerCase() !== "null");
+  }
+
+  function matchesGlobalFilters(row, dateField, filters) {
+    if (filters.skuQ && !matchSaleItemsQuery(row.items_summary, filters.skuQ)) return false;
+    if (filters.fromDate || filters.toDate) {
+      const ymd = toLocalYmd(row[dateField] || row.sale_date || row.invoice_date || row.created_at);
+      if (filters.fromDate && (!ymd || ymd < filters.fromDate)) return false;
+      if (filters.toDate && (!ymd || ymd > filters.toDate)) return false;
+    }
+    if (filters.deliveryStatus && filters.deliveryStatus !== "all") {
+      const isDelivered = hasRowRaisedDc(row);
+      if (filters.deliveryStatus === "delivered" && !isDelivered) return false;
+      if (filters.deliveryStatus === "pending" && isDelivered) return false;
+    }
+    return true;
+  }
+
   function updateGlobalProductBuyerSummary() {
-    const globalEl = document.getElementById("invProductSkuFilterInp");
     const clearBtn = document.getElementById("invClearProdSkuBtn");
     const summaryEl = document.getElementById("invBuyerMatchSummary");
-    const q = (globalEl?.value || "").trim();
-    if (clearBtn) clearBtn.style.display = q ? "inline-flex" : "none";
+    const filters = getActiveGlobalFilters();
+    const q = filters.skuQ;
+    const anyFilterActive = Boolean(q || filters.fromDate || filters.toDate || filters.deliveryStatus !== "all");
+    if (clearBtn) clearBtn.style.display = anyFilterActive ? "inline-flex" : "none";
     if (!summaryEl) return;
 
-    if (!q) {
+    if (!anyFilterActive) {
       summaryEl.style.display = "none";
       summaryEl.innerHTML = "";
       return;
     }
 
-    const matchedPending = allPendingSales.filter(s => matchSaleItemsQuery(s.items_summary, q));
-    const matchedInvs = allInvoices.filter(i => matchSaleItemsQuery(i.items_summary, q));
+    const matchedPending = allPendingSales.filter(s => matchesGlobalFilters(s, "sale_date", filters));
+    const matchedInvs = allInvoices.filter(i => matchesGlobalFilters(i, "invoice_date", filters));
     const buyerMap = new Map();
     let totalUnits = 0;
+
+    const deliveredCount = matchedPending.filter(hasRowRaisedDc).length + matchedInvs.filter(hasRowRaisedDc).length;
+    const pendingDeliveryCount = (matchedPending.length + matchedInvs.length) - deliveredCount;
 
     const addMatch = (row, docLabel) => {
       const custName = (row.customer_name || 'Counter Customer').trim();
       const phone = (row.customer_phone || row.cell_phone || '').trim();
       const key = `${custName.toLowerCase()}|${phone}`;
-      const matchedItems = (row.items_summary || []).filter(it => matchSaleItemsQuery([it], q));
+      const matchedItems = q
+        ? (row.items_summary || []).filter(it => matchSaleItemsQuery([it], q))
+        : (row.items_summary || []);
       const qty = matchedItems.reduce((s, it) => s + (parseInt(it.quantity || 1, 10) || 1), 0);
       totalUnits += qty;
       if (!buyerMap.has(key)) {
@@ -9556,45 +9613,58 @@ async function loadInvoicesSubTab() {
 
     const buyers = Array.from(buyerMap.values());
     summaryEl.style.display = "block";
-    if (buyers.length === 0) {
-      summaryEl.innerHTML = `<span style="color:var(--danger);font-weight:700;">No buyers found matching "${esc(q)}" across Orders or Invoices.</span>`;
+    if (matchedPending.length === 0 && matchedInvs.length === 0) {
+      summaryEl.innerHTML = `<span style="color:var(--danger);font-weight:700;">No orders or invoices found matching the selected filters.</span>`;
       return;
     }
 
-    const buyerChips = buyers.slice(0, 12).map(b => `
+    const buyerChips = q ? buyers.slice(0, 12).map(b => `
       <span style="display:inline-flex;align-items:center;gap:5px;background:var(--bg-secondary);border:1px solid rgba(99,102,241,0.3);border-radius:20px;padding:3px 10px;font-size:11.5px;">
         <strong>${esc(b.name)}</strong>
         ${b.phone ? `<span style="color:var(--text3);">(${esc(b.phone)})</span>` : ''}
         <span class="badge badge-purple" style="font-size:10px;padding:0 5px;">${b.qty} qty</span>
         <span style="font-size:10.5px;color:var(--primary);font-family:monospace;">${esc(b.docs.slice(0, 2).join(', '))}${b.docs.length > 2 ? ` +${b.docs.length - 2}` : ''}</span>
       </span>
-    `).join("");
+    `).join("") : "";
 
     summaryEl.innerHTML = `
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-        <span class="badge badge-success" style="font-size:11.5px;">👥 ${buyers.length} Buyer${buyers.length > 1 ? 's' : ''} Found</span>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;${q ? 'margin-bottom:6px;' : ''}">
+        <span class="badge badge-success" style="font-size:11.5px;">👥 ${buyers.length} Customer${buyers.length !== 1 ? 's' : ''}</span>
         <span class="badge badge-info" style="font-size:11.5px;">🧾 ${matchedInvs.length} Invoice${matchedInvs.length !== 1 ? 's' : ''}</span>
-        <span class="badge badge-warning" style="font-size:11.5px;">🚛 ${matchedPending.length} Pending Order${matchedPending.length !== 1 ? 's' : ''}</span>
-        <span style="font-weight:700;color:var(--text2);">Total Units Sold: ${totalUnits}</span>
+        <span class="badge badge-warning" style="font-size:11.5px;">🚛 ${matchedPending.length} Open Order${matchedPending.length !== 1 ? 's' : ''}</span>
+        <span class="badge badge-purple" style="font-size:11.5px;">🚚 Delivered (DC): ${deliveredCount}</span>
+        <span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:11.5px;font-weight:700;">⏳ Pending Delivery (No DC): ${pendingDeliveryCount}</span>
+        ${q ? `<span style="font-weight:700;color:var(--text2);">Total Units Sold: ${totalUnits}</span>` : ''}
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;">
-        ${buyerChips}
-        ${buyers.length > 12 ? `<span style="font-size:11px;color:var(--text3);align-self:center;">+${buyers.length - 12} more buyers listed below...</span>` : ''}
-      </div>
+      ${q ? `
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${buyerChips}
+          ${buyers.length > 12 ? `<span style="font-size:11px;color:var(--text3);align-self:center;">+${buyers.length - 12} more buyers listed below...</span>` : ''}
+        </div>
+      ` : ''}
     `;
   }
 
-  document.getElementById("invProductSkuFilterInp")?.addEventListener("input", () => {
+  const triggerAllInvoiceFilters = () => {
     renderPendingFn(document.getElementById("pendingDcSearchInp")?.value || "");
     renderInvoicesFn(document.getElementById("invSearchInp")?.value || "");
     updateGlobalProductBuyerSummary();
-  });
+  };
+
+  document.getElementById("invProductSkuFilterInp")?.addEventListener("input", triggerAllInvoiceFilters);
+  document.getElementById("invFromDateFilter")?.addEventListener("change", triggerAllInvoiceFilters);
+  document.getElementById("invToDateFilter")?.addEventListener("change", triggerAllInvoiceFilters);
+  document.getElementById("invDeliveryStatusFilter")?.addEventListener("change", triggerAllInvoiceFilters);
   document.getElementById("invClearProdSkuBtn")?.addEventListener("click", () => {
-    const inp = document.getElementById("invProductSkuFilterInp");
-    if (inp) inp.value = "";
-    renderPendingFn(document.getElementById("pendingDcSearchInp")?.value || "");
-    renderInvoicesFn(document.getElementById("invSearchInp")?.value || "");
-    updateGlobalProductBuyerSummary();
+    const skuInp = document.getElementById("invProductSkuFilterInp");
+    const fInp = document.getElementById("invFromDateFilter");
+    const tInp = document.getElementById("invToDateFilter");
+    const dSel = document.getElementById("invDeliveryStatusFilter");
+    if (skuInp) skuInp.value = "";
+    if (fInp) fInp.value = "";
+    if (tInp) tInp.value = "";
+    if (dSel) dSel.value = "all";
+    triggerAllInvoiceFilters();
   });
 
   // Fetch Pending DCs
@@ -9607,10 +9677,10 @@ async function loadInvoicesSubTab() {
       allPendingSales = (pendingData.success && (pendingData.pending_dcs || pendingData.sales)) ? (pendingData.pending_dcs || pendingData.sales) : [];
       function renderPendingDcs(filterQuery = "") {
         const q = filterQuery.toLowerCase().trim();
-        const globalSkuQ = (document.getElementById("invProductSkuFilterInp")?.value || "").toLowerCase().trim();
-        const activeHighlightQ = globalSkuQ || q;
+        const filters = getActiveGlobalFilters();
+        const activeHighlightQ = filters.skuQ.toLowerCase() || q;
         const filteredPending = allPendingSales.filter(s => {
-          if (globalSkuQ && !matchSaleItemsQuery(s.items_summary, globalSkuQ)) return false;
+          if (!matchesGlobalFilters(s, "sale_date", filters)) return false;
           if (!q) return true;
           const dcNo = String(s.challan_number || s.id || "").toLowerCase();
           const cust = String(s.customer_name || "").toLowerCase();
@@ -9622,14 +9692,14 @@ async function loadInvoicesSubTab() {
 
         if (filteredPending.length > 0) {
           pendingTbody.innerHTML = filteredPending.map(s => {
-            const hasDc = Boolean(s.challan_number && s.challan_number !== '' && s.challan_number !== 'null');
+            const hasDc = hasRowRaisedDc(s);
             const pGrand = parseFloat(s.grand_total || 0);
             const pPaid = parseFloat(s.paid_amount || 0);
             const pPending = Math.max(0, pGrand - pPaid);
             const isFullyPaid = pPending <= 0.01;
             const canRaiseDirectDc = isFullyPaid || isSuper;
             const dcBadge = hasDc
-              ? `<span class="badge badge-purple" style="font-weight:700;">DC #${esc(s.challan_number)}</span>`
+              ? `<span class="badge badge-purple" style="font-weight:700;">DC #${esc(s.challan_number)}</span><div style="margin-top:4px;"><span class="badge badge-success" style="font-size:10px;font-weight:700;">🚚 Delivered</span></div>`
               : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;">Order #${esc(s.id)} (DC Pending)</span>`;
 
             return `
@@ -9768,10 +9838,10 @@ async function loadInvoicesSubTab() {
     allInvoices = data.invoices || [];
     function renderInvoicesTable(filterText = "") {
       const query = filterText.toLowerCase().trim();
-      const globalSkuQ = (document.getElementById("invProductSkuFilterInp")?.value || "").toLowerCase().trim();
-      const activeHighlightQ = globalSkuQ || query;
+      const filters = getActiveGlobalFilters();
+      const activeHighlightQ = filters.skuQ.toLowerCase() || query;
       const filtered = allInvoices.filter(i => {
-        if (globalSkuQ && !matchSaleItemsQuery(i.items_summary, globalSkuQ)) return false;
+        if (!matchesGlobalFilters(i, "invoice_date", filters)) return false;
         if (!query) return true;
         const invNo = String(i.invoice_number || "").toLowerCase();
         const cust = String(i.customer_name || "").toLowerCase();
@@ -9795,7 +9865,7 @@ async function loadInvoicesSubTab() {
           const isEligibleForDc = pending <= 10000;
           const maxVal = Math.max(parseFloat(i.max_item_rate || 0), parseFloat(i.grand_total || 0), parseFloat(i.taxable_total || 0));
           const isCounterSale = i.party_type === 'counter' || (i.customer_name && String(i.customer_name).trim().toLowerCase() === 'counter customer');
-          const hasDc = Boolean(i.challan_number && i.challan_number !== '' && i.challan_number !== 'null');
+          const hasDc = hasRowRaisedDc(i);
           const showPrintDcBtn = !i.is_custom && !isCounterSale && hasDc;
           const showRaiseDcBtn = !i.is_custom && !isCounterSale && !hasDc && i.sale_id;
           const hasInvoiceNo = i.invoice_number && String(i.invoice_number).trim() !== '';
@@ -9804,6 +9874,9 @@ async function loadInvoicesSubTab() {
           const pTypeKey = String(i.party_type || (isCounterSale ? 'counter' : 'customer')).toLowerCase();
           const pTypeLabel = pTypeKey === 'counter' ? '⚡ Counter' : (pTypeKey === 'dealer' ? '🏢 Dealer' : (pTypeKey === 'supplier' ? '🏭 Supplier' : '👤 Customer'));
           const bTypeLabel = i.billing_type || i.supply_type || 'Direct Sale';
+          const dcDeliveryBadge = hasDc
+            ? `<span class="badge badge-success" style="font-size:10px;padding:1px 6px;font-weight:700;" title="Delivery Challan #${esc(i.challan_number)} raised — Delivered">🚚 DC #${esc(i.challan_number)} • Delivered</span>`
+            : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;font-size:10px;padding:1px 7px;" title="Delivery Challan not raised yet">DC Pending</span>`;
 
           return `
           <tr>
@@ -9812,6 +9885,7 @@ async function loadInvoicesSubTab() {
               ${i.is_custom ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;text-transform:uppercase;">${esc(i.custom_type || 'Custom')}</span>` : ''}
               ${i.is_manual_number ? `<span class="badge badge-warning" style="margin-left:4px;font-size:9.5px;" title="Manual Invoice # Override">Manual</span>` : ''}
               <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                ${!i.is_custom ? dcDeliveryBadge : (hasDc ? dcDeliveryBadge : '')}
                 <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;">${pTypeLabel}</span>
                 <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;color:var(--primary);border-color:rgba(99,102,241,0.35);" title="Series: ${esc(i.series_key || 'all::all')}">${esc(bTypeLabel)}</span>
               </div>

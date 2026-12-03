@@ -9023,6 +9023,86 @@ async function loadSalesPOSSubTab() {
   });
 }
 
+// ── Shared Item/SKU Search & Display Helpers for Sales History & Invoices ──
+function matchSaleItemsQuery(itemsSummary, rawQuery) {
+  if (!rawQuery) return true;
+  const q = String(rawQuery).toLowerCase().trim();
+  if (!q) return true;
+  const items = Array.isArray(itemsSummary) ? itemsSummary : [];
+  if (items.length === 0) return false;
+
+  const cleanQ = q.replace(/[^a-z0-9]/g, '');
+  const skuTokenMatch = q.match(/^(?:sku[-\s_]*)?0*(\d{1,6})$/i);
+  const qSkuNum = skuTokenMatch ? parseInt(skuTokenMatch[1], 10) : null;
+  const words = q.split(/\s+/).filter(w => w.length > 0);
+
+  return items.some(it => {
+    const name = String(it.product_name || '').toLowerCase();
+    const desc = String(it.description || '').toLowerCase();
+    const sku = String(it.sku || it.display_sku || (it.product_id ? `sku-${it.product_id}` : '')).toLowerCase();
+    const dispSku = String(it.display_sku || '').toLowerCase();
+    const barcode = String(it.barcode || '').toLowerCase();
+    const brand = String(it.brand || '').toLowerCase();
+    const model = String(it.model || '').toLowerCase();
+    const serial = String(it.serial_number || '').toLowerCase();
+    const hsn = String(it.hsn_code || '').toLowerCase();
+
+    if (
+      name.includes(q) || desc.includes(q) || sku.includes(q) || dispSku.includes(q) ||
+      barcode.includes(q) || brand.includes(q) || model.includes(q) ||
+      serial.includes(q) || hsn.includes(q)
+    ) {
+      return true;
+    }
+
+    if (cleanQ && cleanQ.length >= 2) {
+      const cleanSku = sku.replace(/[^a-z0-9]/g, '');
+      const cleanBarcode = barcode.replace(/[^a-z0-9]/g, '');
+      if (cleanSku && cleanSku.includes(cleanQ)) return true;
+      if (cleanBarcode && cleanBarcode.includes(cleanQ)) return true;
+    }
+
+    if (qSkuNum !== null && !isNaN(qSkuNum)) {
+      const itemNumMatch = sku.match(/(?:sku)?[-_\s]*0*(\d+)/i);
+      if (itemNumMatch && parseInt(itemNumMatch[1], 10) === qSkuNum) return true;
+      if (it.product_id && parseInt(it.product_id, 10) === qSkuNum && q.startsWith('sku')) return true;
+    }
+
+    if (words.length > 1) {
+      const combined = `${sku} ${dispSku} ${name} ${desc} ${brand} ${model} ${barcode} ${serial}`;
+      if (words.every(w => combined.includes(w))) return true;
+    }
+
+    return false;
+  });
+}
+
+function renderItemsSummaryChipsHtml(itemsSummary, activeQuery = "") {
+  const items = Array.isArray(itemsSummary) ? itemsSummary : [];
+  if (items.length === 0) {
+    return `<span style="color:var(--text3);font-size:11.5px;">General / Custom Item</span>`;
+  }
+  const q = String(activeQuery || "").trim();
+  return items.map(it => {
+    const skuLabel = it.display_sku || it.sku || (it.product_id ? `SKU-${it.product_id}` : '');
+    const prodLabel = it.product_name || it.description || 'Product';
+    const qty = parseInt(it.quantity || 1, 10) || 1;
+    const isHit = q ? matchSaleItemsQuery([it], q) : false;
+    const boxStyle = isHit
+      ? "background:rgba(99,102,241,0.12);border:1px solid rgba(99,102,241,0.45);border-radius:6px;padding:3px 6px;margin-bottom:4px;"
+      : "font-size:11.5px;margin-bottom:3px;";
+    return `
+      <div style="${boxStyle}line-height:1.3;">
+        ${skuLabel ? `<span class="badge badge-purple" style="font-size:10px;padding:1px 5px;margin-right:4px;font-family:monospace;">${esc(skuLabel)}</span>` : ''}
+        <strong style="color:var(--text1);font-size:11.5px;">${esc(prodLabel)}</strong>
+        <span style="font-size:10.5px;color:var(--text3);font-weight:600;"> ×${qty}</span>
+        ${(it.brand || it.model) ? `<div style="font-size:10px;color:var(--text3);">${esc([it.brand, it.model].filter(Boolean).join(' • '))}</div>` : ''}
+        ${it.serial_number ? `<span class="badge badge-outline" style="font-size:9.5px;padding:0 5px;margin-top:2px;">⚙️ ${esc(it.serial_number)}</span>` : ''}
+      </div>
+    `;
+  }).join("");
+}
+
 // ── SubTab 2: Sales History ──
 async function loadHistorySubTab() {
   const subContent = document.getElementById("salesSubContent");
@@ -9031,7 +9111,7 @@ async function loadHistorySubTab() {
   subContent.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
       <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">Sales & Delivery Challan History</h3>
-      <input type="text" id="salesHistorySearchInp" class="form-input" placeholder="🔍 Search Challan #, Customer, Phone, Village..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:300px;max-width:100%;">
+      <input type="text" id="salesHistorySearchInp" class="form-input" placeholder="🔍 Search Challan #, Customer, SKU, Product, Phone..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:330px;max-width:100%;">
     </div>
 
     <div class="table-container">
@@ -9077,8 +9157,7 @@ async function loadHistorySubTab() {
         const village = String(s.village || "").toLowerCase();
         const mandal = String(s.mandal || "").toLowerCase();
         const comp = String(s.company_name || "").toLowerCase();
-        const itemsStr = (s.items_summary || []).map(i => `${i.product_name || ''} ${i.serial_number || ''}`).join(" ").toLowerCase();
-        return challan.includes(query) || cust.includes(query) || phone.includes(query) || village.includes(query) || mandal.includes(query) || comp.includes(query) || itemsStr.includes(query);
+        return challan.includes(query) || cust.includes(query) || phone.includes(query) || village.includes(query) || mandal.includes(query) || comp.includes(query) || matchSaleItemsQuery(s.items_summary, query);
       }) : allSales;
 
       window.renderPaginatedTable({
@@ -9109,12 +9188,7 @@ async function loadHistorySubTab() {
               ${s.village ? `<div style="font-size:12px;color:var(--text3);">${esc(s.village)}, ${esc(s.mandal || '')}</div>` : ''}
             </td>
             <td>
-              ${(s.items_summary || []).length > 0 ? (s.items_summary.map(it => `
-                <div style="font-size:12px;margin-bottom:2px;">
-                  <strong style="color:var(--text1);">${esc(it.product_name || 'Product')}</strong>
-                  ${it.serial_number ? `<span class="badge badge-purple" style="font-size:10px;margin-left:4px;">⚙️ ${esc(it.serial_number)}</span>` : ''}
-                </div>
-              `).join("")) : '<span style="color:var(--text3);font-size:12px;">General Sales Item</span>'}
+              ${renderItemsSummaryChipsHtml(s.items_summary, document.getElementById("salesHistorySearchInp")?.value || "")}
             </td>
             <td><span class="badge badge-info">${esc(s.supply_type || 'Direct Sale')}</span></td>
             <td style="font-weight:700;color:var(--text1);">
@@ -9228,13 +9302,33 @@ async function loadInvoicesSubTab() {
   const isSuper = userObj && (userObj.role === "superadmin" || userObj.username === "superadmin");
 
   subContent.innerHTML = `
+    <!-- PRODUCT & SKU BUYER FINDER BAR -->
+    <div class="card" style="background:linear-gradient(135deg, rgba(99,102,241,0.06), rgba(16,185,129,0.04));border:1.5px solid rgba(99,102,241,0.28);padding:14px 16px;margin-bottom:18px;border-radius:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div style="min-width:220px;">
+          <div style="font-size:14px;font-weight:800;color:var(--text1);display:flex;align-items:center;gap:6px;">
+            📦 Find Buyers by Product / SKU
+          </div>
+          <div style="font-size:11.5px;color:var(--text3);margin-top:2px;">
+            Search or pick a SKU (e.g. SKU-001, 12), Product Name, Brand, Model, Barcode, or Serial # to find all customers who bought it.
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:260px;max-width:540px;">
+          <input type="text" id="invProductSkuFilterInp" list="invProductSkuDatalist" class="form-input" placeholder="🔍 Enter SKU, Product Name, Brand, Model, Serial #..." style="flex:1;padding:8px 12px;font-size:13px;font-weight:600;border:1.5px solid rgba(99,102,241,0.4);border-radius:8px;">
+          <datalist id="invProductSkuDatalist"></datalist>
+          <button type="button" id="invClearProdSkuBtn" class="btn btn-sm btn-secondary" style="display:none;padding:7px 12px;font-weight:700;white-space:nowrap;">✕ Clear</button>
+        </div>
+      </div>
+      <div id="invBuyerMatchSummary" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(99,102,241,0.25);font-size:12px;"></div>
+    </div>
+
     <!-- SECTION 1: PENDING DELIVERY CHALLANS & ORDERS (WAITING FOR DC OR TAX INVOICE) -->
     <div class="card mb-24" style="background:var(--bg-secondary);border:1px solid var(--border);padding:16px;margin-bottom:24px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:12px;">
-        <h4 style="font-size:15px;font-weight:700;color:var(--primary);margin:0;">🚛 Orders & Sales (Raise Delivery Challan / Tax Invoice on Demand)</h4>
+        <h4 style="font-size:15px;font-weight:700;color:var(--primary);margin:0;">🚛 Orders &amp; Sales (Raise Delivery Challan / Tax Invoice on Demand)</h4>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-          <input type="text" id="pendingDcSearchInp" class="form-input" placeholder="🔍 Search Order / DC #, Customer, Phone, Company..." style="padding:5px 10px;font-size:12px;border-radius:6px;width:280px;max-width:100%;">
-          <span class="badge badge-warning" style="font-size:12px;">Raise DC & Tax Invoice on Demand</span>
+          <input type="text" id="pendingDcSearchInp" class="form-input" placeholder="🔍 Search Order / DC #, Customer, Phone, SKU, Product..." style="padding:5px 10px;font-size:12px;border-radius:6px;width:300px;max-width:100%;">
+          <span class="badge badge-warning" style="font-size:12px;">Raise DC &amp; Tax Invoice on Demand</span>
         </div>
       </div>
       <div class="table-container">
@@ -9244,14 +9338,15 @@ async function loadInvoicesSubTab() {
               <th>Order / DC No</th>
               <th>Company</th>
               <th>Order Date</th>
-              <th>Customer & Phone</th>
+              <th>Customer &amp; Phone</th>
+              <th>Products &amp; SKU</th>
               <th>Supply Type</th>
               <th>Grand Total</th>
               <th>Action</th>
             </tr>
           </thead>
           <tbody id="pendingDcsTableBody">
-            <tr><td colspan="7" style="text-align:center;padding:16px;"><div class="spinner"></div> Loading orders & pending Delivery Challans...</td></tr>
+            <tr><td colspan="8" style="text-align:center;padding:16px;"><div class="spinner"></div> Loading orders &amp; pending Delivery Challans...</td></tr>
           </tbody>
         </table>
       </div>
@@ -9259,10 +9354,10 @@ async function loadInvoicesSubTab() {
 
     <!-- SECTION 2: RAISED TAX INVOICES & CUSTOM INVOICES -->
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
-      <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">🧾 Raised Tax Invoices & Custom Invoices</h3>
+      <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">🧾 Raised Tax Invoices &amp; Custom Invoices</h3>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-primary" id="btnCreateCustomInvoice" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;font-weight:600;padding:8px 16px;border-radius:6px;box-shadow:0 2px 4px rgba(79,70,229,0.25);transition:all 0.15s ease;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">➕ Create Custom Invoice</button>
-        <input type="text" id="invSearchInp" class="form-input" placeholder="🔍 Search Invoice #, Customer, Phone, Company..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:280px;max-width:100%;">
+        <input type="text" id="invSearchInp" class="form-input" placeholder="🔍 Search Invoice #, Customer, Phone, SKU, Product..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:310px;max-width:100%;">
       </div>
     </div>
 
@@ -9273,7 +9368,8 @@ async function loadInvoicesSubTab() {
             <th>Invoice No</th>
             <th>Company</th>
             <th>Date</th>
-            <th>Customer & Phone</th>
+            <th>Customer &amp; Phone</th>
+            <th>Products &amp; SKU</th>
             <th>Grand Total</th>
             <th>Paid Amount</th>
             <th>Pending Balance</th>
@@ -9282,7 +9378,7 @@ async function loadInvoicesSubTab() {
           </tr>
         </thead>
         <tbody id="invTableBody">
-          <tr><td colspan="9" style="text-align:center;padding:20px;"><div class="spinner"></div> Loading invoices...</td></tr>
+          <tr><td colspan="10" style="text-align:center;padding:20px;"><div class="spinner"></div> Loading invoices...</td></tr>
         </tbody>
       </table>
     </div>
@@ -9292,6 +9388,117 @@ async function loadInvoicesSubTab() {
     </div>
   `;
 
+  let allPendingSales = [];
+  let allInvoices = [];
+  let renderPendingFn = () => {};
+  let renderInvoicesFn = () => {};
+
+  function populateProductSkuDatalist() {
+    const dl = document.getElementById("invProductSkuDatalist");
+    if (!dl) return;
+    const seenVals = new Set();
+    const opts = [];
+    const collectFrom = (rows) => {
+      (rows || []).forEach(row => {
+        (row.items_summary || []).forEach(it => {
+          const sku = (it.display_sku || it.sku || '').trim();
+          const name = (it.product_name || it.description || '').trim();
+          if (sku && !seenVals.has(sku.toLowerCase())) {
+            seenVals.add(sku.toLowerCase());
+            opts.push(`<option value="${esc(sku)}">${esc(name ? `${sku} — ${name}` : sku)}</option>`);
+          }
+          if (name && !seenVals.has(name.toLowerCase())) {
+            seenVals.add(name.toLowerCase());
+            opts.push(`<option value="${esc(name)}">${esc(sku ? `${name} (${sku})` : name)}</option>`);
+          }
+        });
+      });
+    };
+    collectFrom(allPendingSales);
+    collectFrom(allInvoices);
+    dl.innerHTML = opts.slice(0, 250).join("");
+  }
+
+  function updateGlobalProductBuyerSummary() {
+    const globalEl = document.getElementById("invProductSkuFilterInp");
+    const clearBtn = document.getElementById("invClearProdSkuBtn");
+    const summaryEl = document.getElementById("invBuyerMatchSummary");
+    const q = (globalEl?.value || "").trim();
+    if (clearBtn) clearBtn.style.display = q ? "inline-flex" : "none";
+    if (!summaryEl) return;
+
+    if (!q) {
+      summaryEl.style.display = "none";
+      summaryEl.innerHTML = "";
+      return;
+    }
+
+    const matchedPending = allPendingSales.filter(s => matchSaleItemsQuery(s.items_summary, q));
+    const matchedInvs = allInvoices.filter(i => matchSaleItemsQuery(i.items_summary, q));
+    const buyerMap = new Map();
+    let totalUnits = 0;
+
+    const addMatch = (row, docLabel) => {
+      const custName = (row.customer_name || 'Counter Customer').trim();
+      const phone = (row.customer_phone || row.cell_phone || '').trim();
+      const key = `${custName.toLowerCase()}|${phone}`;
+      const matchedItems = (row.items_summary || []).filter(it => matchSaleItemsQuery([it], q));
+      const qty = matchedItems.reduce((s, it) => s + (parseInt(it.quantity || 1, 10) || 1), 0);
+      totalUnits += qty;
+      if (!buyerMap.has(key)) {
+        buyerMap.set(key, { name: custName, phone, qty: 0, docs: [] });
+      }
+      const entry = buyerMap.get(key);
+      entry.qty += qty;
+      if (docLabel) entry.docs.push(docLabel);
+    };
+
+    matchedPending.forEach(s => addMatch(s, s.challan_number ? `DC #${s.challan_number}` : `Order #${s.id}`));
+    matchedInvs.forEach(i => addMatch(i, i.invoice_number || `INV-${i.id}`));
+
+    const buyers = Array.from(buyerMap.values());
+    summaryEl.style.display = "block";
+    if (buyers.length === 0) {
+      summaryEl.innerHTML = `<span style="color:var(--danger);font-weight:700;">No buyers found matching "${esc(q)}" across Orders or Invoices.</span>`;
+      return;
+    }
+
+    const buyerChips = buyers.slice(0, 12).map(b => `
+      <span style="display:inline-flex;align-items:center;gap:5px;background:var(--bg-secondary);border:1px solid rgba(99,102,241,0.3);border-radius:20px;padding:3px 10px;font-size:11.5px;">
+        <strong>${esc(b.name)}</strong>
+        ${b.phone ? `<span style="color:var(--text3);">(${esc(b.phone)})</span>` : ''}
+        <span class="badge badge-purple" style="font-size:10px;padding:0 5px;">${b.qty} qty</span>
+        <span style="font-size:10.5px;color:var(--primary);font-family:monospace;">${esc(b.docs.slice(0, 2).join(', '))}${b.docs.length > 2 ? ` +${b.docs.length - 2}` : ''}</span>
+      </span>
+    `).join("");
+
+    summaryEl.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <span class="badge badge-success" style="font-size:11.5px;">👥 ${buyers.length} Buyer${buyers.length > 1 ? 's' : ''} Found</span>
+        <span class="badge badge-info" style="font-size:11.5px;">🧾 ${matchedInvs.length} Invoice${matchedInvs.length !== 1 ? 's' : ''}</span>
+        <span class="badge badge-warning" style="font-size:11.5px;">🚛 ${matchedPending.length} Pending Order${matchedPending.length !== 1 ? 's' : ''}</span>
+        <span style="font-weight:700;color:var(--text2);">Total Units Sold: ${totalUnits}</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        ${buyerChips}
+        ${buyers.length > 12 ? `<span style="font-size:11px;color:var(--text3);align-self:center;">+${buyers.length - 12} more buyers listed below...</span>` : ''}
+      </div>
+    `;
+  }
+
+  document.getElementById("invProductSkuFilterInp")?.addEventListener("input", () => {
+    renderPendingFn(document.getElementById("pendingDcSearchInp")?.value || "");
+    renderInvoicesFn(document.getElementById("invSearchInp")?.value || "");
+    updateGlobalProductBuyerSummary();
+  });
+  document.getElementById("invClearProdSkuBtn")?.addEventListener("click", () => {
+    const inp = document.getElementById("invProductSkuFilterInp");
+    if (inp) inp.value = "";
+    renderPendingFn(document.getElementById("pendingDcSearchInp")?.value || "");
+    renderInvoicesFn(document.getElementById("invSearchInp")?.value || "");
+    updateGlobalProductBuyerSummary();
+  });
+
   // Fetch Pending DCs
   try {
     const pendingRes = await fetch(`${API_BASE}/sales?action=pending-dcs&company_id=${compId}`, { headers: authHeaders() });
@@ -9299,17 +9506,21 @@ async function loadInvoicesSubTab() {
     const pendingTbody = document.getElementById("pendingDcsTableBody");
 
     if (pendingTbody) {
-      const allPendingSales = (pendingData.success && (pendingData.pending_dcs || pendingData.sales)) ? (pendingData.pending_dcs || pendingData.sales) : [];
+      allPendingSales = (pendingData.success && (pendingData.pending_dcs || pendingData.sales)) ? (pendingData.pending_dcs || pendingData.sales) : [];
       function renderPendingDcs(filterQuery = "") {
         const q = filterQuery.toLowerCase().trim();
-        const filteredPending = q ? allPendingSales.filter(s => {
+        const globalSkuQ = (document.getElementById("invProductSkuFilterInp")?.value || "").toLowerCase().trim();
+        const activeHighlightQ = globalSkuQ || q;
+        const filteredPending = allPendingSales.filter(s => {
+          if (globalSkuQ && !matchSaleItemsQuery(s.items_summary, globalSkuQ)) return false;
+          if (!q) return true;
           const dcNo = String(s.challan_number || s.id || "").toLowerCase();
           const cust = String(s.customer_name || "").toLowerCase();
           const phone = String(s.cell_phone || "").toLowerCase();
           const comp = String(s.company_name || "").toLowerCase();
           const supply = String(s.supply_type || "").toLowerCase();
-          return dcNo.includes(q) || cust.includes(q) || phone.includes(q) || comp.includes(q) || supply.includes(q);
-        }) : allPendingSales;
+          return dcNo.includes(q) || cust.includes(q) || phone.includes(q) || comp.includes(q) || supply.includes(q) || matchSaleItemsQuery(s.items_summary, q);
+        });
 
         if (filteredPending.length > 0) {
           pendingTbody.innerHTML = filteredPending.map(s => {
@@ -9332,6 +9543,7 @@ async function loadInvoicesSubTab() {
                 <div style="font-weight:600;color:var(--text1);">${esc(s.customer_name || 'Counter Customer')}</div>
                 <div style="font-size:11px;color:var(--text3);">${esc(s.cell_phone || '')}</div>
               </td>
+              <td>${renderItemsSummaryChipsHtml(s.items_summary, activeHighlightQ)}</td>
               <td><span class="badge badge-info">${esc(s.supply_type || 'Direct Sale')}</span></td>
               <td style="font-weight:700;color:var(--primary);">
                 ${formatCurrency(s.grand_total)}
@@ -9344,7 +9556,7 @@ async function loadInvoicesSubTab() {
                       🚚 Print DC
                     </button>
                   ` : (canRaiseDirectDc ? `
-                    <button class="btn btn-sm btn-success raiseDcBtn" data-sale='${JSON.stringify(s).replace(/'/g, "&apos;")}' style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:700;" title="${(!isFullyPaid && isSuper) ? `Superadmin Override: Pending Balance of ${formatCurrency(pPending)}` : 'Generate Delivery Challan (Fully Paid)'}">
+                    <button class="btn btn-sm btn-success raiseDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:700;" title="${(!isFullyPaid && isSuper) ? `Superadmin Override: Pending Balance of ${formatCurrency(pPending)}` : 'Generate Delivery Challan (Fully Paid)'}">
                       🚚 Raise DC${(!isFullyPaid && isSuper) ? ' (Superadmin)' : ''}
                     </button>
                   ` : `
@@ -9352,7 +9564,7 @@ async function loadInvoicesSubTab() {
                       🔒 DC Locked (Invoice Required)
                     </button>
                   `)}
-                  <button class="btn btn-sm btn-info raiseTaxInvBtn" data-sale='${JSON.stringify(s).replace(/'/g, "&apos;")}' style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;border:none;font-weight:700;">
+                  <button class="btn btn-sm btn-info raiseTaxInvBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;border:none;font-weight:700;">
                     🧾 Raise Tax Invoice
                   </button>
                   ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-warning editPendingDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
@@ -9371,8 +9583,8 @@ async function loadInvoicesSubTab() {
 
           pendingTbody.querySelectorAll(".raiseDcBtn").forEach(btn => {
             btn.addEventListener("click", () => {
-              const saleObj = JSON.parse(btn.dataset.sale);
-              openRaiseDcModal(saleObj, () => loadInvoicesSubTab());
+              const saleObj = allPendingSales.find(x => String(x.id) === String(btn.dataset.saleid));
+              if (saleObj) openRaiseDcModal(saleObj, () => loadInvoicesSubTab());
             });
           });
 
@@ -9405,8 +9617,8 @@ async function loadInvoicesSubTab() {
 
           pendingTbody.querySelectorAll(".raiseTaxInvBtn").forEach(btn => {
             btn.addEventListener("click", () => {
-              const saleObj = JSON.parse(btn.dataset.sale);
-              openRaiseInvoiceModal(saleObj, () => loadInvoicesSubTab());
+              const saleObj = allPendingSales.find(x => String(x.id) === String(btn.dataset.saleid));
+              if (saleObj) openRaiseInvoiceModal(saleObj, () => loadInvoicesSubTab());
             });
           });
 
@@ -9438,11 +9650,14 @@ async function loadInvoicesSubTab() {
             });
           });
         } else {
-          pendingTbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:16px;color:var(--text3);">${allPendingSales.length === 0 ? 'No pending orders or Delivery Challans waiting for Tax Invoice. All have invoices raised!' : 'No matching pending orders / Delivery Challans found.'}</td></tr>`;
+          pendingTbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3);">${allPendingSales.length === 0 ? 'No pending orders or Delivery Challans waiting for Tax Invoice. All have invoices raised!' : 'No matching pending orders / Delivery Challans found.'}</td></tr>`;
         }
       }
 
-      renderPendingDcs();
+      renderPendingFn = renderPendingDcs;
+      renderPendingDcs(document.getElementById("pendingDcSearchInp")?.value || "");
+      populateProductSkuDatalist();
+      updateGlobalProductBuyerSummary();
       document.getElementById("pendingDcSearchInp")?.addEventListener("input", (e) => renderPendingDcs(e.target.value));
     }
   } catch (e) { }
@@ -9452,16 +9667,20 @@ async function loadInvoicesSubTab() {
     const data = await res.json();
     if (!data.success || !data.invoices) return;
 
-    const allInvoices = data.invoices || [];
+    allInvoices = data.invoices || [];
     function renderInvoicesTable(filterText = "") {
       const query = filterText.toLowerCase().trim();
-      const filtered = query ? allInvoices.filter(i => {
+      const globalSkuQ = (document.getElementById("invProductSkuFilterInp")?.value || "").toLowerCase().trim();
+      const activeHighlightQ = globalSkuQ || query;
+      const filtered = allInvoices.filter(i => {
+        if (globalSkuQ && !matchSaleItemsQuery(i.items_summary, globalSkuQ)) return false;
+        if (!query) return true;
         const invNo = String(i.invoice_number || "").toLowerCase();
         const cust = String(i.customer_name || "").toLowerCase();
         const phone = String(i.customer_phone || i.cell_phone || "").toLowerCase();
         const comp = String(i.company_name || "").toLowerCase();
-        return invNo.includes(query) || cust.includes(query) || phone.includes(query) || comp.includes(query);
-      }) : allInvoices;
+        return invNo.includes(query) || cust.includes(query) || phone.includes(query) || comp.includes(query) || matchSaleItemsQuery(i.items_summary, query);
+      });
 
       window.renderPaginatedTable({
         data: filtered,
@@ -9505,6 +9724,7 @@ async function loadInvoicesSubTab() {
               <div style="font-weight:600;color:var(--text1);">${esc(i.customer_name || 'Counter Customer')}</div>
               ${custPhone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(custPhone)}</div>` : ''}
             </td>
+            <td>${renderItemsSummaryChipsHtml(i.items_summary, activeHighlightQ)}</td>
             <td style="font-weight:700;color:var(--text1);">
               ${formatCurrency(grand)}
               ${parseFloat(i.discount_amount || 0) > 0 ? `<div style="font-size:10.5px;color:var(--warning);font-weight:600;">(-${formatCurrency(i.discount_amount)} disc)</div>` : ''}
@@ -9660,7 +9880,10 @@ async function loadInvoicesSubTab() {
       });
     }
 
-    renderInvoicesTable();
+    renderInvoicesFn = renderInvoicesTable;
+    populateProductSkuDatalist();
+    renderInvoicesTable(document.getElementById("invSearchInp")?.value || "");
+    updateGlobalProductBuyerSummary();
     document.getElementById("invSearchInp")?.addEventListener("input", (e) => renderInvoicesTable(e.target.value));
     document.getElementById("btnCreateCustomInvoice")?.addEventListener("click", function () {
       const btn = this;

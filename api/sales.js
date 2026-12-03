@@ -38,6 +38,39 @@ async function resolveCompanyPaymentTerms(sql, compId, modeCandidate, explicitTe
   return resolved;
 }
 
+/**
+ * Attach itemized product/SKU/serial summaries to sales/orders/invoice rows in one query.
+ */
+async function attachSaleItemsSummary(sql, rows, idField = 'id') {
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  const saleIds = [...new Set(
+    rows.map(r => parseInt(r[idField], 10)).filter(id => !isNaN(id) && id > 0)
+  )];
+  const itemsMap = {};
+  if (saleIds.length > 0) {
+    const items = await sql`
+      SELECT si.sale_id, si.product_id, si.quantity, si.rate, si.total,
+             si.serial_number, si.description, si.hsn_code,
+             p.name as product_name, p.sku, p.barcode, p.brand, p.model
+      FROM sale_items si
+      LEFT JOIN products p ON si.product_id = p.id
+      WHERE si.sale_id = ANY(${saleIds})
+      ORDER BY si.id ASC
+    `;
+    items.forEach(it => {
+      const cleanSku = it.sku && String(it.sku).trim() ? String(it.sku).trim() : (it.product_id ? `SKU-${it.product_id}` : '');
+      it.display_sku = cleanSku;
+      if (!itemsMap[it.sale_id]) itemsMap[it.sale_id] = [];
+      itemsMap[it.sale_id].push(it);
+    });
+  }
+  rows.forEach(r => {
+    const sid = parseInt(r[idField], 10);
+    r.items_summary = (!isNaN(sid) && itemsMap[sid]) ? itemsMap[sid] : [];
+  });
+  return rows;
+}
+
 async function recordSalePaymentSafely(sql, payRow) {
   const {
     compId, saleId, invDateVal, paymentMode, bankSubType,
@@ -671,24 +704,7 @@ module.exports = async function handler(req, res) {
         `;
       }
 
-      const saleIds = rows.map(r => r.id);
-      let itemsMap = {};
-      if (saleIds.length > 0) {
-        const items = await sql`
-          SELECT si.sale_id, si.quantity, si.rate, si.serial_number, p.name as product_name
-          FROM sale_items si
-          LEFT JOIN products p ON si.product_id = p.id
-          WHERE si.sale_id = ANY(${saleIds})
-        `;
-        items.forEach(it => {
-          if (!itemsMap[it.sale_id]) itemsMap[it.sale_id] = [];
-          itemsMap[it.sale_id].push(it);
-        });
-      }
-
-      rows.forEach(r => {
-        r.items_summary = itemsMap[r.id] || [];
-      });
+      await attachSaleItemsSummary(sql, rows, 'id');
 
       return res.status(200).json({ success: true, sales: rows });
     }
@@ -1859,6 +1875,7 @@ module.exports = async function handler(req, res) {
           ORDER BY s.created_at DESC
         `;
       }
+      await attachSaleItemsSummary(sql, pendingRows, 'id');
       return res.status(200).json({ success: true, sales: pendingRows, pending_dcs: pendingRows });
     }
 
@@ -2339,6 +2356,7 @@ module.exports = async function handler(req, res) {
             ORDER BY i.created_at DESC
           `;
         }
+        await attachSaleItemsSummary(sql, rows, 'sale_id');
         return res.status(200).json({ success: true, invoices: rows });
       } catch (listErr) {
         console.error("invoices-list query error:", listErr);

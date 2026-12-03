@@ -919,7 +919,7 @@ async function loadCustomersSubTab() {
           <td><span class="badge badge-purple">${esc(c.gstin || 'N/A')}</span></td>
           <td>${getCustomerStatusBadge(c.status)}</td>
           <td><span class="badge badge-outline" style="font-weight:600;">${esc(c.sales_terms || 'Immediate Cash')}</span></td>
-          <td style="font-weight:600;color:var(--success);">${c.total_purchases || 0} Orders</td>
+          <td>${window.renderPartyOrdersBadge(c.total_purchases || 0, c.fy_purchases_count, 'Customer')}</td>
           <td>${formatDate(c.created_at)}</td>
           <td style="text-align:center;">
             <div style="display:inline-flex;gap:4px;justify-content:center;">
@@ -1241,6 +1241,7 @@ async function loaddealersSubTab() {
         <thead>
           <tr>
             <th>Dealer / Company</th>
+            <th>Orders</th>
             <th>GSTIN / PAN</th>
             <th>Contact Person</th>
             <th>Bank Details</th>
@@ -1251,7 +1252,7 @@ async function loaddealersSubTab() {
           </tr>
         </thead>
         <tbody id="dealerTableBody">
-          <tr><td colspan="8" style="text-align:center;padding:20px;"><div class="spinner"></div> Fetching dealers...</td></tr>
+          <tr><td colspan="9" style="text-align:center;padding:20px;"><div class="spinner"></div> Fetching dealers...</td></tr>
         </tbody>
       </table>
     </div>
@@ -1598,7 +1599,7 @@ async function loaddealersSubTab() {
     });
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">${query ? `No dealers matching "<strong>${esc(query)}</strong>".` : 'No dealers found. Click + Add Dealer above.'}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">${query ? `No dealers matching "<strong>${esc(query)}</strong>".` : 'No dealers found. Click + Add Dealer above.'}</td></tr>`;
       if (document.getElementById("dealerInfo")) document.getElementById("dealerInfo").innerHTML = "";
       if (document.getElementById("dealerPagination")) document.getElementById("dealerPagination").innerHTML = "";
       return;
@@ -1638,6 +1639,7 @@ async function loaddealersSubTab() {
               ${v.trade_name ? `<br><small class="text-muted">${esc(v.trade_name)}</small>` : ''}
               <br><span class="badge badge-outline" style="font-size:10px;margin-top:2px;">${esc(v.company_name || 'Main')}</span>
             </td>
+            <td>${window.renderPartyOrdersBadge(v.total_orders || 0, v.fy_orders_count, 'Dealer')}</td>
             <td>
               <span class="badge badge-purple">${esc(v.gstin || 'N/A')}</span>
               ${v.pan ? `<br><small class="text-muted">PAN: ${esc(v.pan)}</small>` : ''}

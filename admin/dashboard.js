@@ -1172,7 +1172,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261203_v7";
+const ERP_MODULE_VERSION = "20261203_v8";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1894,6 +1894,29 @@ window.mountPaymentTermsEditor = async function (containerEl, initialCompId, can
   });
 
   await loadTermsIntoEditor();
+};
+
+// ═══════════════ SHARED PARTY ORDERS COUNT BADGES (CUSTOMERS & DEALERS) ═══════════════
+window.renderPartyOrdersBadge = function (totalOrders, fyOrders = null, entityLabel = "Customer") {
+  const cnt = Math.max(0, parseInt(totalOrders || 0, 10) || 0);
+  const fyCnt = fyOrders !== null && fyOrders !== undefined ? (parseInt(fyOrders || 0, 10) || 0) : null;
+  const unit = cnt === 1 ? "Order" : "Orders";
+  const tip = fyCnt !== null ? `${entityLabel}: ${cnt} Total Orders (${fyCnt} in current FY)` : `${entityLabel}: ${cnt} Total Orders`;
+  if (cnt >= 10) {
+    return `<span class="badge badge-warning" style="font-size:10.5px;font-weight:700;white-space:nowrap;" title="${esc(tip)}">🌟 VIP • ${cnt} ${unit}</span>`;
+  }
+  if (cnt > 0) {
+    return `<span class="badge badge-success" style="font-size:10.5px;font-weight:700;white-space:nowrap;" title="${esc(tip)}">🛒 ${cnt} ${unit}</span>`;
+  }
+  return `<span class="badge badge-outline" style="font-size:10px;color:var(--text3);white-space:nowrap;" title="${esc(tip)}">🆕 0 Orders</span>`;
+};
+
+window.formatPartyOrdersOptionSuffix = function (totalOrders) {
+  const cnt = Math.max(0, parseInt(totalOrders || 0, 10) || 0);
+  const unit = cnt === 1 ? "Order" : "Orders";
+  if (cnt >= 10) return ` [🌟 VIP • ${cnt} ${unit}]`;
+  if (cnt > 0) return ` [🛒 ${cnt} ${unit}]`;
+  return ` [0 Orders]`;
 };
 
 initDashboard();

@@ -463,11 +463,82 @@ module.exports = async function handler(req, res) {
 
     else if (action === "dealers-list") {
       await ensureDealersColumns(sql);
+      const now = new Date();
+      let fyStartYear = now.getFullYear();
+      if (now.getMonth() < 3) fyStartYear -= 1;
+      const fyStartStr = `${fyStartYear}-04-01 00:00:00`;
+      const fyEndStr = `${fyStartYear + 1}-03-31 23:59:59`;
+
       let rows;
       if (isAll) {
-        rows = await sql`SELECT v.*, c.name as company_name FROM dealers v LEFT JOIN companies c ON v.company_id = c.id ORDER BY v.created_at DESC`;
+        rows = await sql`
+          SELECT v.*, c.name as company_name,
+            (
+              SELECT COUNT(*)::int FROM sales s
+              WHERE s.dealer_id = v.id
+                 OR (
+                   s.party_type = 'dealer' AND (
+                     (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
+                     OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
+                     OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
+                     OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
+                   )
+                 )
+            ) as total_orders,
+            (
+              SELECT COUNT(*)::int FROM sales s
+              WHERE (
+                  s.dealer_id = v.id
+                  OR (
+                    s.party_type = 'dealer' AND (
+                      (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
+                      OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
+                      OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
+                      OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
+                    )
+                  )
+                )
+                AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp
+            ) as fy_orders_count
+          FROM dealers v
+          LEFT JOIN companies c ON v.company_id = c.id
+          ORDER BY v.created_at DESC
+        `;
       } else {
-        rows = await sql`SELECT v.*, c.name as company_name FROM dealers v LEFT JOIN companies c ON v.company_id = c.id WHERE v.company_id = ${parseInt(compQuery)} ORDER BY v.created_at DESC`;
+        rows = await sql`
+          SELECT v.*, c.name as company_name,
+            (
+              SELECT COUNT(*)::int FROM sales s
+              WHERE s.dealer_id = v.id
+                 OR (
+                   s.party_type = 'dealer' AND (
+                     (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
+                     OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
+                     OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
+                     OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
+                   )
+                 )
+            ) as total_orders,
+            (
+              SELECT COUNT(*)::int FROM sales s
+              WHERE (
+                  s.dealer_id = v.id
+                  OR (
+                    s.party_type = 'dealer' AND (
+                      (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
+                      OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
+                      OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
+                      OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
+                    )
+                  )
+                )
+                AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp
+            ) as fy_orders_count
+          FROM dealers v
+          LEFT JOIN companies c ON v.company_id = c.id
+          WHERE v.company_id = ${parseInt(compQuery)}
+          ORDER BY v.created_at DESC
+        `;
       }
       return res.status(200).json({ success: true, dealers: rows });
     }
@@ -615,8 +686,8 @@ module.exports = async function handler(req, res) {
       if (isAll) {
         rows = await sql`
           SELECT c.*, comp.name as company_name,
-            (SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND s.cell_phone = c.phone AND c.phone != '')) as total_purchases,
-            (SELECT COUNT(*) FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND s.cell_phone = c.phone AND c.phone != '')) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
+            (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) as total_purchases,
+            (SELECT COUNT(*)::int FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
           FROM customers c
           LEFT JOIN companies comp ON c.company_id = comp.id
           ORDER BY c.created_at DESC, c.name ASC
@@ -625,8 +696,8 @@ module.exports = async function handler(req, res) {
         const cId = parseInt(compQuery);
         rows = await sql`
           SELECT c.*, comp.name as company_name,
-            (SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND s.cell_phone = c.phone AND c.phone != '')) as total_purchases,
-            (SELECT COUNT(*) FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND s.cell_phone = c.phone AND c.phone != '')) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
+            (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) as total_purchases,
+            (SELECT COUNT(*)::int FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
           FROM customers c
           LEFT JOIN companies comp ON c.company_id = comp.id
           WHERE c.company_id = ${cId}

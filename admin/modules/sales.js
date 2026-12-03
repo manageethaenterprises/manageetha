@@ -5508,14 +5508,20 @@ async function loadSalesPOSSubTab() {
 
           <div id="posCustBlock" style="margin-bottom:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
-              <label class="form-label" style="margin:0;font-weight:700;color:var(--primary);font-size:11.5px;">Select Registered Customer</label>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label class="form-label" style="margin:0;font-weight:700;color:var(--primary);font-size:11.5px;">Select Registered Customer</label>
+                <span id="posCustOrderBadge"></span>
+              </div>
               <button type="button" class="btn btn-xs btn-outline" id="quickAddCustBtn" style="font-size:11px;padding:3px 9px;">+ Add New Customer</button>
             </div>
             <select id="posCustId" class="form-select" style="padding:6px 10px;font-size:12.5px;"></select>
           </div>
 
           <div id="posdealerBlock" style="display:none;margin-bottom:8px;">
-            <label class="form-label" style="font-weight:700;color:var(--primary);font-size:11.5px;margin-bottom:3px;">🏢 Select Registered Dealer *</label>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+              <label class="form-label" style="margin:0;font-weight:700;color:var(--primary);font-size:11.5px;">🏢 Select Registered Dealer *</label>
+              <span id="posDealerOrderBadge"></span>
+            </div>
             <select id="posdealerId" class="form-select" style="padding:6px 10px;font-size:12.5px;"></select>
           </div>
 
@@ -6122,21 +6128,65 @@ async function loadSalesPOSSubTab() {
 
   function updateSavedCustTag(matchedCust) {
     const tagEl = document.getElementById("posSavedCustTag");
-    if (!tagEl) return;
+    const custBadgeEl = document.getElementById("posCustOrderBadge");
+    const dealerBadgeEl = document.getElementById("posDealerOrderBadge");
     const pType = document.getElementById("posPartyType")?.value || "customer";
-    if (pType === "dealer" || pType === "supplier") {
-      tagEl.textContent = "";
+
+    if (pType === "dealer") {
+      if (custBadgeEl) custBadgeEl.innerHTML = "";
+      const vId = document.getElementById("posdealerId")?.value;
+      const matchedVen = vId ? dealersList.find(v => String(v.id) === String(vId)) : null;
+      if (matchedVen) {
+        const dCnt = parseInt(matchedVen.total_orders || matchedVen.fy_orders_count || 0, 10) || 0;
+        if (dealerBadgeEl) dealerBadgeEl.innerHTML = window.renderPartyOrdersBadge(dCnt, matchedVen.fy_orders_count, "Dealer");
+        if (tagEl) {
+          tagEl.innerHTML = window.renderPartyOrdersBadge(dCnt, matchedVen.fy_orders_count, "Dealer");
+        }
+      } else {
+        if (dealerBadgeEl) dealerBadgeEl.innerHTML = "";
+        if (tagEl) tagEl.innerHTML = "";
+      }
+      return;
+    }
+
+    if (dealerBadgeEl) dealerBadgeEl.innerHTML = "";
+    if (!tagEl && !custBadgeEl) return;
+
+    if (pType === "supplier") {
+      if (custBadgeEl) custBadgeEl.innerHTML = "";
+      if (tagEl) tagEl.textContent = "";
       return;
     }
     if (matchedCust && matchedCust.id) {
-      const cnt = parseInt(matchedCust.fy_purchases_count || matchedCust.total_purchases || 0, 10) || 0;
-      tagEl.style.color = "var(--success)";
-      tagEl.textContent = cnt > 0 ? `✅ Saved (${cnt} bills)` : "✅ Saved Customer";
+      const cnt = parseInt(matchedCust.total_purchases || matchedCust.fy_purchases_count || 0, 10) || 0;
+      const badgeHtml = window.renderPartyOrdersBadge(cnt, matchedCust.fy_purchases_count, "Customer");
+      if (custBadgeEl) custBadgeEl.innerHTML = badgeHtml;
+      if (tagEl) {
+        tagEl.innerHTML = `<span style="color:var(--success);font-weight:700;margin-right:4px;">✅ Existing</span>${badgeHtml}`;
+      }
     } else {
-      const hasName = (document.getElementById("posCustName")?.value || "").trim().length > 0;
-      tagEl.style.color = "var(--text3)";
-      tagEl.textContent = hasName ? "✨ Auto-saves to Customers" : "";
+      if (custBadgeEl) custBadgeEl.innerHTML = "";
+      if (tagEl) {
+        const hasName = (document.getElementById("posCustName")?.value || "").trim().length > 0;
+        tagEl.style.color = "var(--text3)";
+        tagEl.textContent = hasName ? "✨ Auto-saves to Customers" : "";
+      }
     }
+  }
+
+  function fillDealerDetails(selectedVen) {
+    if (!selectedVen) return;
+    const venSel = document.getElementById("posdealerId");
+    if (venSel) venSel.value = selectedVen.id || "";
+    document.getElementById("posCustName").value = selectedVen.trade_name || selectedVen.legal_name || '';
+    document.getElementById("posFatherName").value = '';
+    document.getElementById("posCellPhone").value = selectedVen.phone || '';
+    document.getElementById("posVillage").value = selectedVen.address || '';
+    document.getElementById("posMandal").value = selectedVen.state || '';
+    if (document.getElementById("posCustGstin")) {
+      document.getElementById("posCustGstin").value = selectedVen.gstin || '';
+    }
+    updateSavedCustTag(null);
   }
 
   function fillCustomerDetails(c) {
@@ -6198,7 +6248,10 @@ async function loadSalesPOSSubTab() {
         const custSel = document.getElementById("posCustId");
         if (custSel) {
           custSel.innerHTML = `<option value="">-- New / Walk-in Customer --</option>` +
-            customersList.map(c => `<option value="${c.id}">${esc(c.name)} ${c.father_name ? `(S/o ${esc(c.father_name)})` : ''} - ${esc(c.phone || 'No phone')}</option>`).join("");
+            customersList.map(c => {
+              const ordCnt = parseInt(c.total_purchases || c.fy_purchases_count || 0, 10) || 0;
+              return `<option value="${c.id}">${esc(c.name)} ${c.father_name ? `(S/o ${esc(c.father_name)})` : ''} - ${esc(c.phone || 'No phone')}${esc(window.formatPartyOrdersOptionSuffix(ordCnt))}</option>`;
+            }).join("");
 
           if (selectIdToPick) {
             custSel.value = selectIdToPick;
@@ -6219,7 +6272,10 @@ async function loadSalesPOSSubTab() {
         const venSel = document.getElementById("posdealerId");
         if (venSel) {
           venSel.innerHTML = `<option value="">-- Select Registered Dealer --</option>` +
-            dealersList.map(v => `<option value="${v.id}">${esc(v.trade_name || v.legal_name)} ${v.gstin ? `(GSTIN: ${esc(v.gstin)})` : ''}</option>`).join("");
+            dealersList.map(v => {
+              const ordCnt = parseInt(v.total_orders || v.fy_orders_count || 0, 10) || 0;
+              return `<option value="${v.id}">${esc(v.trade_name || v.legal_name)} ${v.gstin ? `(GSTIN: ${esc(v.gstin)})` : ''}${esc(window.formatPartyOrdersOptionSuffix(ordCnt))}</option>`;
+            }).join("");
         }
       }
     } catch (e) { }
@@ -6254,19 +6310,64 @@ async function loadSalesPOSSubTab() {
       const q = liveNameInp.value.trim().toLowerCase();
       const pType = partyTypeSel ? partyTypeSel.value : 'customer';
 
-      // Clear stale customer_id if typing a different name manually
-      const hiddenCustSel = document.getElementById("posCustId");
-      if (hiddenCustSel && hiddenCustSel.value) {
-        const curObj = customersList.find(c => c.id == hiddenCustSel.value);
-        if (!curObj || (curObj.name || '').trim().toLowerCase() !== q) {
-          hiddenCustSel.value = "";
-          checkAndToggleVipBanner(null);
+      // Clear stale customer_id / dealer_id if typing a different name manually
+      if (pType === 'dealer') {
+        const hiddenDealerSel = document.getElementById("posdealerId");
+        if (hiddenDealerSel && hiddenDealerSel.value) {
+          const curVen = dealersList.find(v => v.id == hiddenDealerSel.value);
+          const curVenName = (curVen?.trade_name || curVen?.legal_name || '').trim().toLowerCase();
+          if (!curVen || curVenName !== q) hiddenDealerSel.value = "";
+        }
+      } else {
+        const hiddenCustSel = document.getElementById("posCustId");
+        if (hiddenCustSel && hiddenCustSel.value) {
+          const curObj = customersList.find(c => c.id == hiddenCustSel.value);
+          if (!curObj || (curObj.name || '').trim().toLowerCase() !== q) {
+            hiddenCustSel.value = "";
+            checkAndToggleVipBanner(null);
+          }
         }
       }
       updateSavedCustTag(null);
 
-      if (!q || pType === 'dealer' || pType === 'supplier') {
+      if (!q || pType === 'supplier') {
         liveCustDropdown.style.display = "none";
+        return;
+      }
+
+      if (pType === 'dealer') {
+        const dealerMatches = dealersList.filter(v => {
+          const tName = (v.trade_name || '').toLowerCase();
+          const lName = (v.legal_name || '').toLowerCase();
+          const vPhone = (v.phone || '').toLowerCase();
+          const vGst = (v.gstin || '').toLowerCase();
+          return tName.includes(q) || lName.includes(q) || vPhone.includes(q) || vGst.includes(q);
+        });
+        if (dealerMatches.length === 0) {
+          liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching registered dealer found. Select from dropdown or add in Dealers Master.</div>`;
+        } else {
+          liveCustDropdown.innerHTML = dealerMatches.slice(0, 15).map(v => {
+            const ordCnt = parseInt(v.total_orders || v.fy_orders_count || 0, 10) || 0;
+            return `
+              <div class="live-dealer-item" data-id="${v.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div style="min-width:0;">
+                  <div style="font-weight:700;color:var(--text1);">🏢 ${esc(v.trade_name || v.legal_name)}</div>
+                  <div style="font-size:11px;color:var(--text3);">📞 ${esc(v.phone || 'No phone')} | GSTIN: ${esc(v.gstin || 'N/A')}</div>
+                </div>
+                ${window.renderPartyOrdersBadge(ordCnt, v.fy_orders_count, 'Dealer')}
+              </div>
+            `;
+          }).join("");
+
+          liveCustDropdown.querySelectorAll(".live-dealer-item").forEach(item => {
+            item.addEventListener("click", () => {
+              const venObj = dealersList.find(x => x.id == item.dataset.id);
+              fillDealerDetails(venObj);
+              liveCustDropdown.style.display = "none";
+            });
+          });
+        }
+        liveCustDropdown.style.display = "block";
         return;
       }
 
@@ -6280,15 +6381,18 @@ async function loadSalesPOSSubTab() {
       if (matches.length === 0) {
         liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching customer in DB. New customer will be auto-saved to Customer Register upon billing!</div>`;
       } else {
-        liveCustDropdown.innerHTML = matches.slice(0, 15).map(c => `
-          <div class="live-cust-item" data-id="${c.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
-            <div>
-              <div style="font-weight:700;color:var(--text1);">${esc(c.name)} ${c.father_name ? `<span style="font-weight:400;color:var(--text3);">(S/o ${esc(c.father_name)})</span>` : ''}</div>
-              <div style="font-size:11px;color:var(--text3);">📞 ${esc(c.phone || 'No phone')} | 🏡 ${esc(c.village || c.address || '—')}</div>
+        liveCustDropdown.innerHTML = matches.slice(0, 15).map(c => {
+          const ordCnt = parseInt(c.total_purchases || c.fy_purchases_count || 0, 10) || 0;
+          return `
+            <div class="live-cust-item" data-id="${c.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div style="min-width:0;">
+                <div style="font-weight:700;color:var(--text1);">${esc(c.name)} ${c.father_name ? `<span style="font-weight:400;color:var(--text3);">(S/o ${esc(c.father_name)})</span>` : ''}</div>
+                <div style="font-size:11px;color:var(--text3);">📞 ${esc(c.phone || 'No phone')} | 🏡 ${esc(c.village || c.address || '—')}</div>
+              </div>
+              ${window.renderPartyOrdersBadge(ordCnt, c.fy_purchases_count, 'Customer')}
             </div>
-            ${(parseInt(c.fy_purchases_count || c.total_purchases || 0) >= 10) ? `<span class="badge badge-warning" style="font-size:10px;">🌟 VIP (${c.fy_purchases_count || c.total_purchases} Purchases)</span>` : ''}
-          </div>
-        `).join("");
+          `;
+        }).join("");
 
         liveCustDropdown.querySelectorAll(".live-cust-item").forEach(item => {
           item.addEventListener("click", () => {
@@ -6511,14 +6615,7 @@ async function loadSalesPOSSubTab() {
       const vId = posdealerSel.value;
       const selectedVen = dealersList.find(v => v.id == vId);
       if (selectedVen) {
-        document.getElementById("posCustName").value = selectedVen.trade_name || selectedVen.legal_name || '';
-        document.getElementById("posFatherName").value = '';
-        document.getElementById("posCellPhone").value = selectedVen.phone || '';
-        document.getElementById("posVillage").value = selectedVen.address || '';
-        document.getElementById("posMandal").value = selectedVen.state || '';
-        if (document.getElementById("posCustGstin")) {
-          document.getElementById("posCustGstin").value = selectedVen.gstin || '';
-        }
+        fillDealerDetails(selectedVen);
       } else {
         resetPartyFormFields();
       }
@@ -9011,6 +9108,7 @@ async function loadSalesPOSSubTab() {
         updateCartUI();
         refreshPosInvoicePreview();
         refreshCustomersList();
+        refreshdealersList();
       } else {
         const errMsg = data.details ? (data.error + ": " + data.details) : (data.error || "Failed to process sale");
         showToast(errMsg, "error");

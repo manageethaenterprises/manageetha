@@ -1,4 +1,43 @@
 
+async function resolveCompanyPaymentTerms(sql, compId, modeCandidate, explicitTerms, displayModeLabel) {
+  if (explicitTerms !== undefined && explicitTerms !== null && String(explicitTerms).trim() !== '') {
+    return String(explicitTerms).trim();
+  }
+  const cleanMode = String(modeCandidate || 'cash').toLowerCase().trim();
+  let resolved = '';
+  try {
+    const termsRows = await sql`
+      SELECT payment_mode, terms_text FROM company_payment_terms
+      WHERE company_id = ${parseInt(compId)} AND payment_mode IN (${cleanMode}, 'all')
+    `;
+    const exactRow = termsRows.find(r => r.payment_mode === cleanMode && r.terms_text && r.terms_text.trim());
+    const allRow = termsRows.find(r => r.payment_mode === 'all' && r.terms_text && r.terms_text.trim());
+    if (exactRow) resolved = exactRow.terms_text.trim();
+    else if (allRow) resolved = allRow.terms_text.trim();
+
+    if (!resolved) {
+      const parentRows = await sql`SELECT parent_company_id FROM companies WHERE id = ${parseInt(compId)}`;
+      const parentId = parentRows[0]?.parent_company_id;
+      if (parentId) {
+        const pTerms = await sql`
+          SELECT payment_mode, terms_text FROM company_payment_terms
+          WHERE company_id = ${parseInt(parentId)} AND payment_mode IN (${cleanMode}, 'all')
+        `;
+        const pExact = pTerms.find(r => r.payment_mode === cleanMode && r.terms_text && r.terms_text.trim());
+        const pAll = pTerms.find(r => r.payment_mode === 'all' && r.terms_text && r.terms_text.trim());
+        if (pExact) resolved = pExact.terms_text.trim();
+        else if (pAll) resolved = pAll.terms_text.trim();
+      }
+    }
+  } catch (_) {}
+
+  if (!resolved) {
+    const label = String(displayModeLabel || cleanMode || 'cash').toUpperCase();
+    resolved = `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${label}.\n3. Warranty as per manufacturer norms.`;
+  }
+  return resolved;
+}
+
 async function recordSalePaymentSafely(sql, payRow) {
   const {
     compId, saleId, invDateVal, paymentMode, bankSubType,
@@ -586,6 +625,7 @@ module.exports = async function handler(req, res) {
                  c.address as company_address, c.city as company_city, c.state as company_state,
                  c.pincode as company_pincode, c.state_code as company_state_code,
                  c.phone as company_phone, c.email as company_email, c.website as company_website,
+                 c.logo_data as company_logo,
                  c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
@@ -610,6 +650,7 @@ module.exports = async function handler(req, res) {
                  c.address as company_address, c.city as company_city, c.state as company_state,
                  c.pincode as company_pincode, c.state_code as company_state_code,
                  c.phone as company_phone, c.email as company_email, c.website as company_website,
+                 c.logo_data as company_logo,
                  c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
@@ -661,6 +702,7 @@ module.exports = async function handler(req, res) {
                c.address as company_address, c.city as company_city, c.state as company_state,
                c.pincode as company_pincode, c.state_code as company_state_code,
                c.phone as company_phone, c.email as company_email, c.website as company_website,
+               c.logo_data as company_logo,
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                cust.name as cust_name, cust.phone as cust_phone,
                fin.name as financer_name
@@ -791,7 +833,7 @@ module.exports = async function handler(req, res) {
         transporter_name, transporter_vehicle_no, sale_date, items, payment_mode, bank_sub_type,
         utr_number, transaction_ref, cheque_dd_no, cheque_dd_date, receiving_bank, bank_account_id, advance_amount,
         paid_amount, financer_id, finance_amount, discount_amount, vip_perk_notes,
-        customer_gstin, party_type, dealer_id, supplier_id, split_payments, denominations
+        customer_gstin, party_type, dealer_id, supplier_id, split_payments, denominations, terms_conditions
       } = req.body;
 
       // Auto-migrate columns if missing
@@ -970,14 +1012,11 @@ module.exports = async function handler(req, res) {
         if (allRefs.length > 0) effectiveUtr = allRefs.join(', ').substring(0, 100);
       }
 
-      // Fetch terms snapshot for payment mode
-      let termsSnapshot = `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${effectivePaymentMode.toUpperCase()}.\n3. Warranty as per manufacturer norms.`;
-      try {
-        const termsObj = await sql`
-          SELECT terms_text FROM company_payment_terms WHERE company_id = ${compId} AND payment_mode = ${payment_mode || 'cash'}
-        `;
-        if (termsObj.length > 0 && termsObj[0].terms_text) termsSnapshot = termsObj[0].terms_text;
-      } catch (e) {}
+      // Fetch terms snapshot for payment mode (explicit override > exact mode > 'all' default > fallback)
+      const termsModeCandidate = (splitList.length > 1 || String(payment_mode || '').toLowerCase() === 'split')
+        ? 'split'
+        : String(payment_mode || 'cash').toLowerCase().trim();
+      const termsSnapshot = await resolveCompanyPaymentTerms(sql, compId, termsModeCandidate, terms_conditions, effectivePaymentMode);
 
       // Auto-resolve or register customer in customers table (for both Registered & Counter bills)
       let finalCustId = customer_id ? parseInt(customer_id) : null;
@@ -1311,6 +1350,7 @@ module.exports = async function handler(req, res) {
                c.address as company_address, c.city as company_city, c.state as company_state,
                c.pincode as company_pincode, c.state_code as company_state_code,
                c.phone as company_phone, c.email as company_email, c.website as company_website,
+               c.logo_data as company_logo,
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                cust.name as cust_name, cust.phone as cust_phone,
                fin.name as financer_name
@@ -1352,7 +1392,7 @@ module.exports = async function handler(req, res) {
         company_id, custom_type, invoice_number, sale_date,
         receiver_name, receiver_address, receiver_state, receiver_state_code, receiver_gstin,
         consignee_name, consignee_address, consignee_state, consignee_state_code, consignee_gstin,
-        items, grand_total, custom_meta_json
+        items, grand_total, custom_meta_json, terms_conditions, payment_mode
       } = req.body;
 
       const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : (user.company_id || 1)) : (user.company_id || 1);
@@ -1436,6 +1476,14 @@ module.exports = async function handler(req, res) {
       const totalTax = cgstSum + sgstSum + igstSum;
       const computedGrandTotal = parseFloat(grand_total || (taxableSum + totalTax));
 
+      const customTermsSnapshot = await resolveCompanyPaymentTerms(
+        sql,
+        compId,
+        payment_mode || 'custom',
+        terms_conditions,
+        payment_mode || custom_type || 'custom'
+      );
+
       // Insert custom invoice into sales table
       const newCustomSale = await sql`
         INSERT INTO sales (
@@ -1443,7 +1491,7 @@ module.exports = async function handler(req, res) {
           customer_name, receiver_address, receiver_state, receiver_state_code, customer_gstin,
           consignee_name, consignee_address, consignee_state, consignee_state_code, consignee_gstin,
           taxable_amount, cgst, sgst, igst, tax_amount, grand_total, total_amount, paid_amount,
-          pending_amount, payment_status, custom_meta_json, created_by
+          pending_amount, payment_status, terms_conditions, custom_meta_json, created_by
         ) VALUES (
           ${compId}, TRUE, ${custom_type || 'misc'}, ${invNo}, ${sale_date || 'NOW()'},
           ${receiver_name || 'BTL EPC LTD'}, ${receiver_address || null},
@@ -1452,7 +1500,7 @@ module.exports = async function handler(req, res) {
           ${consignee_state || receiver_state || 'AP'}, ${consignee_state_code || receiver_state_code || '37'},
           ${consignee_gstin || receiver_gstin || null},
           ${taxableSum}, ${cgstSum}, ${sgstSum}, ${igstSum}, ${totalTax}, ${computedGrandTotal}, ${computedGrandTotal},
-          ${computedGrandTotal}, 0, 'paid', ${custom_meta_json ? (typeof custom_meta_json === 'string' ? custom_meta_json : JSON.stringify(custom_meta_json)) : null}, ${user.userId || null}
+          ${computedGrandTotal}, 0, 'paid', ${customTermsSnapshot}, ${custom_meta_json ? (typeof custom_meta_json === 'string' ? custom_meta_json : JSON.stringify(custom_meta_json)) : null}, ${user.userId || null}
         ) RETURNING *
       `;
 
@@ -1510,11 +1558,24 @@ module.exports = async function handler(req, res) {
         )
       `;
 
+      let fullCustomSale = newCustomSale[0];
+      try {
+        const compDet = await sql`
+          SELECT name as company_name, gstin as company_gstin, hsn_code as company_hsn,
+                 address as company_address, city as company_city, state as company_state,
+                 pincode as company_pincode, state_code as company_state_code,
+                 phone as company_phone, email as company_email, website as company_website,
+                 logo_data as company_logo, bank_name, bank_account, bank_ifsc, bank_branch
+          FROM companies WHERE id = ${compId}
+        `;
+        if (compDet.length > 0) fullCustomSale = { ...fullCustomSale, ...compDet[0] };
+      } catch (_) {}
+
       return res.status(200).json({
         success: true,
         sale_id: saleId,
         invoice_number: invNo,
-        sale: newCustomSale[0],
+        sale: fullCustomSale,
         items: items,
         message: "Custom Invoice created successfully!"
       });
@@ -1803,7 +1864,7 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ RAISE TAX INVOICE FOR A DC ═══════════════
     else if (action === "raise-invoice") {
-      const { sale_id, invoice_date, custom_grand_total, custom_taxable_amount, editable_grand_total, editable_taxable_amount, item_serials } = req.body;
+      const { sale_id, invoice_date, custom_grand_total, custom_taxable_amount, editable_grand_total, editable_taxable_amount, item_serials, terms_conditions } = req.body;
       if (!sale_id) return res.status(400).json({ error: "Sale ID is required to raise Tax Invoice" });
 
       const sRows = await sql`SELECT * FROM sales WHERE id = ${parseInt(sale_id)}`;
@@ -1851,13 +1912,21 @@ module.exports = async function handler(req, res) {
       const existingInv = await sql`SELECT id, invoice_number FROM invoices WHERE sale_id = ${sale.id}`;
       if (existingInv.length > 0 && existingInv[0].invoice_number) {
         const invNo = existingInv[0].invoice_number;
-        await sql`UPDATE sales SET invoice_number = ${invNo}, invoice_date = ${invDate} WHERE id = ${sale.id}`;
+        const overrideTerms = (terms_conditions !== undefined && terms_conditions !== null && String(terms_conditions).trim() !== '') ? String(terms_conditions).trim() : null;
+        await sql`
+          UPDATE sales SET
+            invoice_number = ${invNo},
+            invoice_date = ${invDate},
+            terms_conditions = COALESCE(${overrideTerms}, terms_conditions)
+          WHERE id = ${sale.id}
+        `;
 
         const fullSale = await sql`
           SELECT s.*, c.name as company_name, c.gstin as company_gstin, c.hsn_code as company_hsn,
                  c.address as company_address, c.city as company_city, c.state as company_state,
                  c.pincode as company_pincode, c.state_code as company_state_code,
                  c.phone as company_phone, c.email as company_email, c.website as company_website,
+                 c.logo_data as company_logo,
                  c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                  cust.name as cust_name, cust.phone as cust_phone
           FROM sales s
@@ -2005,13 +2074,15 @@ module.exports = async function handler(req, res) {
         )
       `;
 
-      // Update sales table with invoice_number and invoice_date (and party/supply type if updated)
+      // Update sales table with invoice_number and invoice_date (and party/supply type & optional terms if updated)
+      const overrideTermsNew = (terms_conditions !== undefined && terms_conditions !== null && String(terms_conditions).trim() !== '') ? String(terms_conditions).trim() : null;
       await sql`
         UPDATE sales SET
           invoice_number = ${invNo},
           invoice_date = ${invDate},
           party_type = ${effPartyType},
-          supply_type = ${effBillingType}
+          supply_type = ${effBillingType},
+          terms_conditions = COALESCE(${overrideTermsNew}, terms_conditions)
         WHERE id = ${sale.id}
       `;
 
@@ -2021,6 +2092,7 @@ module.exports = async function handler(req, res) {
                c.address as company_address, c.city as company_city, c.state as company_state,
                c.pincode as company_pincode, c.state_code as company_state_code,
                c.phone as company_phone, c.email as company_email, c.website as company_website,
+               c.logo_data as company_logo,
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                cust.name as cust_name, cust.phone as cust_phone
         FROM sales s
@@ -2135,6 +2207,7 @@ module.exports = async function handler(req, res) {
                c.address as company_address, c.city as company_city, c.state as company_state,
                c.pincode as company_pincode, c.state_code as company_state_code,
                c.phone as company_phone, c.email as company_email, c.website as company_website,
+               c.logo_data as company_logo,
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                COALESCE(s.customer_name, cust.name) as cust_name,
                COALESCE(s.cell_phone, cust.phone) as cust_phone
@@ -2215,11 +2288,11 @@ module.exports = async function handler(req, res) {
             SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
                    COALESCE(i.party_type, s.party_type, 'customer') as party_type,
                    COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
-                   s.supply_type,
+                   s.supply_type, s.terms_conditions,
                    COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                    COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                    COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                   c.name as company_name,
+                   c.name as company_name, c.logo_data as company_logo,
                    COALESCE(ret.return_count, 0)::int as return_count,
                    COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
                    COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
@@ -2242,11 +2315,11 @@ module.exports = async function handler(req, res) {
             SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
                    COALESCE(i.party_type, s.party_type, 'customer') as party_type,
                    COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
-                   s.supply_type,
+                   s.supply_type, s.terms_conditions,
                    COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                    COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                    COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                   c.name as company_name,
+                   c.name as company_name, c.logo_data as company_logo,
                    COALESCE(ret.return_count, 0)::int as return_count,
                    COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
                    COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
@@ -2299,13 +2372,13 @@ module.exports = async function handler(req, res) {
       const invRows = await sql`
         SELECT i.*, 
                s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode,
-               s.supply_type, s.is_custom, s.custom_type,
+               s.supply_type, s.terms_conditions, s.is_custom, s.custom_type,
                COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
                COALESCE(s.customer_gstin, cust.gstin, '') as customer_gstin,
                COALESCE(s.village, cust.village, '') as village,
                COALESCE(s.mandal, cust.mandal, '') as mandal,
-               c.name as company_name, c.gstin as company_gstin
+               c.name as company_name, c.gstin as company_gstin, c.logo_data as company_logo
         FROM invoices i
         LEFT JOIN sales s ON i.sale_id = s.id
         LEFT JOIN customers cust ON i.customer_id = cust.id
@@ -2348,7 +2421,7 @@ module.exports = async function handler(req, res) {
         village, mandal,
         motor_vehicle_no, dispatched_through, destination,
         delivery_note, delivery_note_date,
-        taxable_total, tax_total, grand_total,
+        taxable_total, tax_total, grand_total, terms_conditions,
         items
       } = req.body;
 
@@ -2419,6 +2492,7 @@ module.exports = async function handler(req, res) {
             customer_gstin = COALESCE(${customer_gstin !== undefined ? String(customer_gstin).trim() : null}, customer_gstin),
             village = COALESCE(${village !== undefined ? String(village).trim() : null}, village),
             mandal = COALESCE(${mandal !== undefined ? String(mandal).trim() : null}, mandal),
+            terms_conditions = COALESCE(${terms_conditions !== undefined ? String(terms_conditions).trim() : null}, terms_conditions),
             taxable_amount = COALESCE(${taxableNum}, taxable_amount),
             tax_amount = COALESCE(${taxNum}, tax_amount),
             grand_total = COALESCE(${grandNum}, grand_total)
@@ -2657,7 +2731,8 @@ module.exports = async function handler(req, res) {
         rows = await sql`
           SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                  s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
-                 c.name as company_name, u.username as cashier_name, inv.invoice_number,
+                 s.terms_conditions,
+                 c.name as company_name, c.logo_data as company_logo, u.username as cashier_name, inv.invoice_number,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded
           FROM sale_payments sp
@@ -2676,7 +2751,8 @@ module.exports = async function handler(req, res) {
         rows = await sql`
           SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                  s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
-                 c.name as company_name, u.username as cashier_name, inv.invoice_number,
+                 s.terms_conditions,
+                 c.name as company_name, c.logo_data as company_logo, u.username as cashier_name, inv.invoice_number,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded
           FROM sale_payments sp

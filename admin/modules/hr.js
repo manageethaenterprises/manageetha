@@ -1059,8 +1059,10 @@ async function loadCustomersSubTab() {
         </div>
         <div class="header">
           <div>
-            <div class="title">Customer Directory Master</div>
-            <div style="font-size:12px;color:#475569;">Business ERP Sales & Pipeline Report</div>
+            ${window.renderPrintCompanyBlock(null, `
+              <div class="title">Customer Directory Master</div>
+              <div style="font-size:12px;color:#475569;">Business ERP Sales &amp; Pipeline Report</div>
+            `, { size: 46 })}
           </div>
           <div style="text-align:right;font-weight:bold;">
             Export Date: ${new Date().toLocaleDateString()}
@@ -4440,7 +4442,11 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
           </style>
         </head>
         <body>
-          <h2>🏢 ${esc(currentViewingRec?.company_name || 'Business ERP')} - Official Payslip Summary</h2>
+          <div style="border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:16px;">
+            ${window.renderPrintCompanyBlock(currentViewingRec?.company_id || currentViewingRec?.company_name, `
+              <h2 style="margin:0;">${esc(currentViewingRec?.company_name || 'Business ERP')} - Official Payslip Summary</h2>
+            `, { size: 48 })}
+          </div>
           ${printContent}
           <div style="margin-top:30px;font-size:11px;color:#64748b;text-align:center;border-top:1px solid #e2e8f0;padding-top:10px;">
             This is a computer-generated payslip summary. No signature required.
@@ -4941,8 +4947,10 @@ async function loadAdvancesSubTab() {
         <body>
           <div class="header">
             <div>
-              <h1>${esc(compName)}</h1>
-              <p>Human Resources & Payroll Department</p>
+              ${window.renderPrintCompanyBlock({ company_id: adv.company_id, company_name: compName }, `
+                <h1>${esc(compName)}</h1>
+                <p>Human Resources &amp; Payroll Department</p>
+              `, { size: 50 })}
             </div>
             <div style="text-align:right;">
               <div style="font-size:16px;font-weight:bold;color:#2563eb;">Voucher #${esc(adv.receipt_number || 'ADV-' + adv.id)}</div>
@@ -5032,8 +5040,10 @@ async function loadAdvancesSubTab() {
         <body>
           <div class="header">
             <div>
-              <h1>${esc(compName)}</h1>
-              <div style="font-size:12px;color:#64748b;">Advance Receipt Voucher</div>
+              ${window.renderPrintCompanyBlock({ company_id: item.company_id, company_name: compName }, `
+                <h1>${esc(compName)}</h1>
+                <div style="font-size:12px;color:#64748b;">Advance Receipt Voucher</div>
+              `, { size: 48 })}
             </div>
             <div style="text-align:right;font-weight:bold;font-size:14px;color:#2563eb;">
               ${esc(item.receipt_number)}
@@ -6443,8 +6453,10 @@ async function loadHRReportsSubTab() {
       <body>
         <div style="display:flex;justify-content:space-between;align-items:flex-start;">
           <div>
-            <h2>${title}</h2>
-            <div style="font-size:13px;color:#475569;">Manageetha Enterprises HR Intelligence</div>
+            ${window.renderPrintCompanyBlock(selectedCompanyId !== 'all' ? selectedCompanyId : userCompName, `
+              <h2>${title}</h2>
+              <div style="font-size:13px;color:#475569;">${esc(userCompName)} HR Intelligence</div>
+            `, { size: 48 })}
           </div>
           <div style="text-align:right;font-size:12px;color:#64748b;">
             <div>Company: <strong>${esc(userCompName)}</strong></div>

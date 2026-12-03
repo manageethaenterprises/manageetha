@@ -1172,7 +1172,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261203_v4";
+const ERP_MODULE_VERSION = "20261203_v5";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1619,6 +1619,281 @@ window.getCompaniesList = async function () {
     } catch (e) {}
   }
   return list;
+};
+
+// ═══════════════ SHARED COMPANY LOGO & PRINT HEADER HELPERS ═══════════════
+window.getCompanyRecord = function (compOrIdOrName) {
+  const list = window.currentCompanies || currentCompanies || [];
+  if (!compOrIdOrName) {
+    if (selectedCompanyId && selectedCompanyId !== "all") {
+      return list.find(c => String(c.id) === String(selectedCompanyId)) || null;
+    }
+    if (currentUser?.company_id) {
+      return list.find(c => String(c.id) === String(currentUser.company_id)) || null;
+    }
+    return list[0] || null;
+  }
+  if (typeof compOrIdOrName === "object") {
+    const cid = compOrIdOrName.company_id || compOrIdOrName.id;
+    const cname = compOrIdOrName.company_name || compOrIdOrName.name;
+    let found = cid ? list.find(c => String(c.id) === String(cid)) : null;
+    if (!found && cname) {
+      const lc = String(cname).trim().toLowerCase();
+      found = list.find(c => String(c.name || "").trim().toLowerCase() === lc);
+    }
+    return found ? { ...found, ...compOrIdOrName } : compOrIdOrName;
+  }
+  const byId = list.find(c => String(c.id) === String(compOrIdOrName));
+  if (byId) return byId;
+  const lcName = String(compOrIdOrName).trim().toLowerCase();
+  return list.find(c => String(c.name || "").trim().toLowerCase() === lcName) || null;
+};
+
+window.getCompanyLogoSrc = function (compOrIdOrName) {
+  if (compOrIdOrName && typeof compOrIdOrName === "object") {
+    const direct = compOrIdOrName.company_logo || compOrIdOrName.logo_data;
+    if (direct && typeof direct === "string" && (direct.startsWith("data:image/") || direct.startsWith("http") || direct.startsWith("/"))) {
+      return direct;
+    }
+  }
+  const rec = window.getCompanyRecord(compOrIdOrName);
+  const recLogo = rec?.company_logo || rec?.logo_data;
+  if (recLogo && typeof recLogo === "string" && (recLogo.startsWith("data:image/") || recLogo.startsWith("http") || recLogo.startsWith("/"))) {
+    return recLogo;
+  }
+  if (currentUser?.company_logo && rec?.id && String(rec.id) === String(currentUser.company_id)) {
+    return currentUser.company_logo;
+  }
+  return "";
+};
+
+window.renderPrintCompanyBlock = function (compOrIdOrName, contentHtml, opts = {}) {
+  const logoSrc = window.getCompanyLogoSrc(compOrIdOrName);
+  if (!logoSrc) return contentHtml || "";
+  const size = parseInt(opts.size || 56, 10);
+  const gap = parseInt(opts.gap || 12, 10);
+  const centered = Boolean(opts.centered);
+  const align = opts.alignItems || "center";
+  const extraImgStyle = opts.extraImgStyle || "";
+  const wrapStyle = centered
+    ? `display:inline-flex;align-items:${align};justify-content:center;gap:${gap}px;text-align:left;max-width:100%;margin:0 auto;`
+    : `display:flex;align-items:${align};gap:${gap}px;text-align:left;`;
+  return `
+    <div style="${wrapStyle}">
+      <img src="${logoSrc}" alt="Company Logo" style="width:${size}px;height:${size}px;object-fit:contain;border-radius:6px;flex-shrink:0;background:#fff;${extraImgStyle}">
+      <div style="flex:1;min-width:0;">${contentHtml || ""}</div>
+    </div>
+  `;
+};
+
+window.processCompanyLogoFile = function (fileOrDataUrl, targetSize = 720, fitMode = "contain") {
+  return new Promise((resolve, reject) => {
+    const dim = parseInt(targetSize, 10) || 720;
+    const handleSrc = (srcUrl) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = dim;
+          canvas.height = dim;
+          const ctx = canvas.getContext("2d");
+          ctx.clearRect(0, 0, dim, dim);
+          const iw = img.naturalWidth || img.width || dim;
+          const ih = img.naturalHeight || img.height || dim;
+          const scale = fitMode === "cover"
+            ? Math.max(dim / iw, dim / ih)
+            : Math.min(dim / iw, dim / ih);
+          const dw = iw * scale;
+          const dh = ih * scale;
+          const dx = (dim - dw) / 2;
+          const dy = (dim - dh) / 2;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(img, dx, dy, dw, dh);
+          let dataUrl = canvas.toDataURL("image/png");
+          if (dataUrl.length > 420000) {
+            const webp = canvas.toDataURL("image/webp", 0.9);
+            if (webp.startsWith("data:image/webp") && webp.length < dataUrl.length) {
+              dataUrl = webp;
+            }
+          }
+          resolve({ dataUrl, width: dim, height: dim, bytes: Math.round((dataUrl.length * 3) / 4) });
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = () => reject(new Error("Invalid or unreadable image file"));
+      img.src = srcUrl;
+    };
+
+    if (typeof fileOrDataUrl === "string") {
+      handleSrc(fileOrDataUrl);
+    } else if (fileOrDataUrl instanceof Blob) {
+      const reader = new FileReader();
+      reader.onload = (e) => handleSrc(e.target.result);
+      reader.onerror = () => reject(new Error("Failed to read file"));
+      reader.readAsDataURL(fileOrDataUrl);
+    } else {
+      reject(new Error("No file provided"));
+    }
+  });
+};
+
+window.COMPANY_PAYMENT_TERM_MODES = [
+  { key: "all", icon: "🌐", label: "All Payment Types (Default)", placeholder: "Default company terms shown on bills when payment mode has no custom note..." },
+  { key: "cash", icon: "💵", label: "Cash", placeholder: "Terms for Cash sales & receipts..." },
+  { key: "bank", icon: "🏦", label: "Bank Transfer / Cheque / NEFT / RTGS", placeholder: "Terms for Bank transfers, Cheque / DD subject to realization..." },
+  { key: "upi", icon: "📱", label: "UPI / QR / Digital Pay", placeholder: "Terms for UPI / QR / Wallet payments..." },
+  { key: "finance", icon: "📄", label: "Finance / Loan / Hypothecation", placeholder: "Terms for Financed / HP / EMI orders..." },
+  { key: "credit", icon: "🕒", label: "Credit / Pay Later", placeholder: "Terms for Credit sales (e.g. due period, overdue interest, RC/warranty hold)..." },
+  { key: "split", icon: "⚡", label: "Split / Multi-Mode", placeholder: "Terms for Split / Combined multi-mode payments..." }
+];
+
+window.fetchCompanyPaymentTerms = async function (companyId) {
+  const cId = companyId && companyId !== "all" ? parseInt(companyId, 10) : (currentUser?.company_id || 1);
+  try {
+    const res = await fetch(`${API_BASE}/super?action=get-payment-terms&company_id=${cId}`, { headers: authHeaders() });
+    const data = await res.json();
+    const exact = {};
+    const parent = {};
+    (data.parent_terms || []).forEach(r => {
+      if (r && r.payment_mode) parent[String(r.payment_mode).toLowerCase()] = r.terms_text || "";
+    });
+    (data.terms || []).forEach(r => {
+      if (r && r.payment_mode) exact[String(r.payment_mode).toLowerCase()] = r.terms_text || "";
+    });
+    return { company_id: cId, exact, parent };
+  } catch (e) {
+    return { company_id: cId, exact: {}, parent: {} };
+  }
+};
+
+window.resolveModePaymentTermText = function (termsBundle, modeKey) {
+  const k = String(modeKey || "cash").toLowerCase().trim();
+  const ex = termsBundle?.exact || {};
+  const par = termsBundle?.parent || {};
+  if (ex[k] && ex[k].trim()) return ex[k].trim();
+  if (ex["all"] && ex["all"].trim()) return ex["all"].trim();
+  if (par[k] && par[k].trim()) return par[k].trim();
+  if (par["all"] && par["all"].trim()) return par["all"].trim();
+  return "";
+};
+
+window.formatPrintTermsHtml = function (termsText) {
+  const txt = String(termsText || "").trim();
+  if (!txt) return "";
+  return esc(txt).replace(/\r?\n/g, "<br>");
+};
+
+window.mountPaymentTermsEditor = async function (containerEl, initialCompId, canSwitchCompany = true) {
+  if (!containerEl) return;
+  const comps = await window.getCompaniesList();
+  const resolvedInitComp = (initialCompId && initialCompId !== "all")
+    ? initialCompId
+    : (currentUser?.company_id || comps[0]?.id || 1);
+
+  const modes = window.COMPANY_PAYMENT_TERM_MODES || [];
+  containerEl.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+      <div>
+        <div style="font-weight:700;color:var(--primary-light);font-size:15px;">📝 Company Terms / Notes (For All Payment Types)</div>
+        <div style="font-size:12.5px;color:var(--text3);margin-top:3px;">
+          Configure default Terms & Conditions / Notes per payment type. These auto-populate in Sales billing and appear on Tax Invoices, Custom Invoices, Delivery Challans & Receipts.
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        ${canSwitchCompany ? `
+          <select class="form-select ptCompSelect" style="min-width:210px;font-size:12.5px;">
+            ${comps.map(c => `<option value="${c.id}" ${String(c.id) === String(resolvedInitComp) ? 'selected' : ''}>🏢 ${esc(c.name)}</option>`).join("")}
+          </select>
+        ` : `<input type="hidden" class="ptCompSelect" value="${resolvedInitComp}">`}
+        <button type="button" class="btn btn-primary btn-sm ptSaveAllBtn" style="font-weight:700;padding:8px 14px;">
+          💾 Save All Payment Terms
+        </button>
+      </div>
+    </div>
+    <div class="ptModesGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:12px;">
+      ${modes.map(m => `
+        <div style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <label style="font-size:12.5px;font-weight:700;color:var(--text1);margin:0;">${m.icon} ${esc(m.label)}</label>
+            <button type="button" class="btn btn-secondary btn-sm ptSaveOneBtn" data-mode="${m.key}" style="font-size:11px;padding:3px 9px;">Save</button>
+          </div>
+          <textarea class="form-input ptTermInput" data-mode="${m.key}" rows="3" placeholder="${esc(m.placeholder)}" style="font-size:12px;resize:vertical;line-height:1.4;"></textarea>
+        </div>
+      `).join("")}
+    </div>
+  `;
+
+  const compSel = containerEl.querySelector(".ptCompSelect");
+  const saveAllBtn = containerEl.querySelector(".ptSaveAllBtn");
+
+  async function loadTermsIntoEditor() {
+    const cId = compSel?.value || resolvedInitComp;
+    containerEl.querySelectorAll(".ptTermInput").forEach(el => {
+      el.disabled = true;
+    });
+    const bundle = await window.fetchCompanyPaymentTerms(cId);
+    containerEl.querySelectorAll(".ptTermInput").forEach(el => {
+      const mKey = el.dataset.mode;
+      el.value = bundle.exact[mKey] || "";
+      if (!bundle.exact[mKey] && bundle.parent[mKey]) {
+        el.placeholder = `Inherited from Parent: ${bundle.parent[mKey].slice(0, 80)}...`;
+      }
+      el.disabled = false;
+    });
+  }
+
+  async function saveModes(entries, triggerBtn) {
+    const cId = compSel?.value || resolvedInitComp;
+    const origHtml = triggerBtn ? triggerBtn.innerHTML : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.innerHTML = "Saving...";
+    }
+    try {
+      const res = await fetch(`${API_BASE}/super?action=save-payment-terms`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ company_id: parseInt(cId, 10), terms_list: entries })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(data.message || "Payment terms saved!", "success");
+      } else {
+        showToast(data.error || "Failed to save payment terms", "error");
+      }
+    } catch (err) {
+      showToast("Error saving terms: " + err.message, "error");
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.innerHTML = origHtml;
+      }
+    }
+  }
+
+  if (compSel && compSel.tagName === "SELECT") {
+    compSel.addEventListener("change", loadTermsIntoEditor);
+  }
+  if (saveAllBtn) {
+    saveAllBtn.addEventListener("click", () => {
+      const list = Array.from(containerEl.querySelectorAll(".ptTermInput")).map(el => ({
+        payment_mode: el.dataset.mode,
+        terms_text: el.value.trim()
+      }));
+      saveModes(list, saveAllBtn);
+    });
+  }
+  containerEl.querySelectorAll(".ptSaveOneBtn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const mKey = btn.dataset.mode;
+      const inp = containerEl.querySelector(`.ptTermInput[data-mode="${mKey}"]`);
+      saveModes([{ payment_mode: mKey, terms_text: inp ? inp.value.trim() : "" }], btn);
+    });
+  });
+
+  await loadTermsIntoEditor();
 };
 
 initDashboard();

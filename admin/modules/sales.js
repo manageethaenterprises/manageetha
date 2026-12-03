@@ -693,13 +693,15 @@ function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null
 
       <div class="quote-container">
         <div class="quote-header">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
             <span style="font-weight:bold;font-size:11px;color:#2563eb;">OFFICIAL PRICE ESTIMATE</span>
             <div class="quote-title">QUOTATION / PROFORMA INVOICE</div>
             <span style="font-weight:bold;font-size:11px;">Date: ${quoteDate}</span>
           </div>
-          <div class="comp-title">${esc(compName)}</div>
-          <div style="font-size:11px;color:#475569;">${esc(compAddr)} | Ph: ${esc(compPhone)} | GSTIN: ${esc(compGstin)}</div>
+          ${window.renderPrintCompanyBlock(matchedComp, `
+            <div class="comp-title">${esc(compName)}</div>
+            <div style="font-size:11px;color:#475569;">${esc(compAddr)} | Ph: ${esc(compPhone)} | GSTIN: ${esc(compGstin)}</div>
+          `, { centered: true, size: 52 })}
         </div>
 
         <div class="grid-2">
@@ -754,9 +756,15 @@ function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null
           <strong>Amount in Words:</strong> ${grandWords}
         </div>
 
-        <div style="background:#eff6ff;border:1px solid #bfdbfe;padding:8px 12px;border-radius:4px;font-size:11px;color:#1e40af;margin-bottom:20px;">
+        <div style="background:#eff6ff;border:1px solid #bfdbfe;padding:8px 12px;border-radius:4px;font-size:11px;color:#1e40af;margin-bottom:${partyDetails.terms_conditions ? '10px' : '20px'};">
           📌 <strong>NOTE:</strong> This is an official price quotation / estimate for inquiry purposes. No advance payment or payment has been taken from the customer. This Quotation and Prices are valid for 30 days.
         </div>
+        ${partyDetails.terms_conditions ? `
+          <div style="background:#f8fafc;border:1px solid #cbd5e1;padding:8px 12px;border-radius:4px;font-size:11px;color:#1e293b;margin-bottom:20px;">
+            <div style="font-weight:bold;color:#1e40af;margin-bottom:3px;text-transform:uppercase;">Company Terms &amp; Conditions:</div>
+            <div style="white-space:pre-line;line-height:1.35;">${esc(partyDetails.terms_conditions)}</div>
+          </div>
+        ` : ''}
 
         <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:30px;padding-top:8px;">
           <div style="text-align:center;width:200px;border-top:1px solid #000;padding-top:4px;font-weight:bold;font-size:11px;">
@@ -1085,6 +1093,14 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
           </div>
         </div>
 
+        <!-- Company Terms / Invoice Notes -->
+        <div style="border-top:1px solid var(--border);padding-top:14px;margin-bottom:14px;">
+          <label class="form-label" style="font-weight:700;font-size:12.5px;color:var(--text1);margin-bottom:4px;display:block;">
+            📝 Company Terms / Notes (Printed on Tax Invoice)
+          </label>
+          <textarea id="raiseInvTermsInput" class="form-input" rows="2" placeholder="Company terms &amp; conditions displayed on Tax Invoice..." style="font-size:12px;resize:vertical;">${esc(saleDetails.terms_conditions || sale.terms_conditions || '')}</textarea>
+        </div>
+
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;border-top:1px solid var(--border);padding-top:14px;">
           <button type="button" class="btn btn-secondary closeRaiseModal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btnSubmitRaiseInv" style="background:linear-gradient(135deg, #10b981, #059669);font-weight:700;">
@@ -1150,6 +1166,7 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
     const chosenBillingType = overlay.querySelector("#raiseInvSupplyType")?.value || currSupplyType;
     const chosenSeriesKey = overlay.querySelector("#raiseInvSeriesSelect")?.value || null;
     const customManualNo = isSuper ? (overlay.querySelector("#raiseInvCustomNo")?.value.trim() || null) : null;
+    const raiseTermsVal = (overlay.querySelector("#raiseInvTermsInput")?.value || "").trim();
 
     const payload = {
       sale_id: sale.id,
@@ -1159,6 +1176,7 @@ async function openRaiseInvoiceModal(sale, onSuccess) {
       series_key: chosenSeriesKey,
       custom_invoice_number: customManualNo,
       custom_grand_total: editableGrandTotal,
+      terms_conditions: raiseTermsVal || undefined,
       item_serials: itemSerials
     };
 
@@ -1531,6 +1549,12 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
           </div>
         </div>
 
+        <!-- Section 6: Company Terms & Notes -->
+        <div style="background:var(--bg-secondary);padding:14px;border-radius:8px;border:1px solid var(--border);margin-bottom:16px;">
+          <label class="form-label" style="font-size:12px;font-weight:700;color:var(--text1);display:block;margin-bottom:4px;">📝 Company Terms / Invoice Notes</label>
+          <textarea id="editInvTerms" class="form-input" rows="2" placeholder="Company terms &amp; conditions printed on Tax Invoice..." style="font-size:12px;resize:vertical;">${esc(inv.terms_conditions || '')}</textarea>
+        </div>
+
         <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--border);padding-top:14px;">
           <button type="button" class="btn btn-secondary closeEditModal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btnSubmitEditInv" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:800;border:none;">
@@ -1578,6 +1602,7 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
         dispatched_through: overlay.querySelector("#editInvTransporter")?.value.trim(),
         destination: overlay.querySelector("#editInvDestination")?.value.trim(),
         delivery_note: overlay.querySelector("#editInvDeliveryNote")?.value.trim(),
+        terms_conditions: overlay.querySelector("#editInvTerms")?.value.trim(),
         taxable_total: parseFloat(overlay.querySelector("#editInvTaxableTotal")?.value || 0),
         tax_total: parseFloat(overlay.querySelector("#editInvTaxTotal")?.value || 0),
         grand_total: parseFloat(overlay.querySelector("#editInvGrandTotal")?.value || 0),
@@ -1886,8 +1911,10 @@ function printIncentiveVoucher(leadName, salesList, itemsList = []) {
       <!-- Header -->
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1a237e;padding-bottom:12px;margin-bottom:16px;">
         <div>
-          <h1 style="font-size:22px;font-weight:800;color:#1a237e;margin:0;">${esc(compName)}</h1>
-          <p style="font-size:11px;color:#555;margin:2px 0 0 0;">${esc(compAddr)} | Ph: ${esc(compPhone)} | GSTIN: ${esc(compGstin)}</p>
+          ${window.renderPrintCompanyBlock(firstSale.company_id || compName, `
+            <h1 style="font-size:22px;font-weight:800;color:#1a237e;margin:0;">${esc(compName)}</h1>
+            <p style="font-size:11px;color:#555;margin:2px 0 0 0;">${esc(compAddr)} | Ph: ${esc(compPhone)} | GSTIN: ${esc(compGstin)}</p>
+          `, { size: 52 })}
         </div>
         <div style="text-align:right;">
           <div style="background:#1a237e;color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:4px;display:inline-block;">
@@ -2000,8 +2027,10 @@ function renderPage3ReturnAttachment(sale, returns = [], companyObj = {}) {
       </div>
 
       <div style="text-align:center; margin-bottom:15px;">
-        <div style="font-size:18px; font-weight:bold; color:#0f172a; text-transform:uppercase;">${esc(compName)}</div>
-        <div style="font-size:11px; color:#475569;">${esc(compAddr)} | GSTIN: ${esc(compGstin)} | Cell: ${esc(compPhone)}</div>
+        ${window.renderPrintCompanyBlock({ ...companyObj, company_id: sale.company_id || companyObj?.id, company_logo: sale.company_logo || companyObj?.logo_data, company_name: compName }, `
+          <div style="font-size:18px; font-weight:bold; color:#0f172a; text-transform:uppercase;">${esc(compName)}</div>
+          <div style="font-size:11px; color:#475569;">${esc(compAddr)} | GSTIN: ${esc(compGstin)} | Cell: ${esc(compPhone)}</div>
+        `, { centered: true, size: 48 })}
       </div>
 
       <!-- Sale & Customer Info Box -->
@@ -2464,12 +2493,14 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
           <tr>
             <td style="width:50%;">
               <div class="address-box">
-                <div class="comp-title">${esc(compName)}</div>
-                <div>GSTIN/UIN: <b>${esc(compGstin)}</b></div>
-                <div>State Name : <b>${esc(compState)}</b></div>
-                <div>Contact no: <b>${esc(compPhone)}</b></div>
-                <div>E-Mail : <b>${esc(compEmail)}</b></div>
-                <div>Address: <b>${esc(fullAddrStr)}</b></div>
+                ${window.renderPrintCompanyBlock(sale, `
+                  <div class="comp-title">${esc(compName)}</div>
+                  <div>GSTIN/UIN: <b>${esc(compGstin)}</b></div>
+                  <div>State Name : <b>${esc(compState)}</b></div>
+                  <div>Contact no: <b>${esc(compPhone)}</b></div>
+                  <div>E-Mail : <b>${esc(compEmail)}</b></div>
+                  <div>Address: <b>${esc(fullAddrStr)}</b></div>
+                `, { size: 54, alignItems: 'flex-start' })}
               </div>
             </td>
             <td style="width:50%;">
@@ -3015,9 +3046,11 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
         <table style="border-bottom: 2px solid #000;">
           <tr>
             <td style="width:65%; vertical-align:top; border-right:2px solid #000; padding:6px;">
-              <div style="font-size:14px; font-weight:bold; text-transform:uppercase;">${esc(compName)}</div>
-              <div style="font-size:10.5px; margin-top:3px;">${esc(compAddr)}</div>
-              <div style="font-weight:bold; margin-top:4px;">GSTIN :- ${esc(compGstin)}</div>
+              ${window.renderPrintCompanyBlock(sale, `
+                <div style="font-size:14px; font-weight:bold; text-transform:uppercase;">${esc(compName)}</div>
+                <div style="font-size:10.5px; margin-top:3px;">${esc(compAddr)}</div>
+                <div style="font-weight:bold; margin-top:4px;">GSTIN :- ${esc(compGstin)}</div>
+              `, { size: 50, alignItems: 'flex-start' })}
             </td>
             <td style="width:35%; vertical-align:top; padding:0;">
               <table style="width:100%; border:none;">
@@ -3116,9 +3149,11 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
         <table style="border-bottom: 2px solid #000;">
           <tr>
             <td style="width:65%; font-weight:bold; vertical-align:top; border-right:2px solid #000; padding:6px;">
-              <div style="font-size:14px; text-transform:uppercase;">${esc(compName)}</div>
-              <div style="font-weight:normal; font-size:10.5px; margin-top:3px;">${esc(compAddr)}</div>
-              <div style="font-weight:bold; margin-top:4px;">GSTIN :-${esc(compGstin)}</div>
+              ${window.renderPrintCompanyBlock(sale, `
+                <div style="font-size:14px; text-transform:uppercase;">${esc(compName)}</div>
+                <div style="font-weight:normal; font-size:10.5px; margin-top:3px;">${esc(compAddr)}</div>
+                <div style="font-weight:bold; margin-top:4px;">GSTIN :-${esc(compGstin)}</div>
+              `, { size: 52, alignItems: 'flex-start' })}
             </td>
             <td style="width:35%; vertical-align:top; padding:0;">
               <table style="width:100%; border:none;">
@@ -3218,6 +3253,12 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
             <td style="font-weight:bold; font-size:11.5px; text-transform:capitalize;">${esc(grandTotalWords)}</td>
           </tr>
         </table>
+
+        <!-- Company Terms / Notes -->
+        <div style="border-top:1px solid #000; padding:6px 10px; font-size:10px; background:#f8fafc;">
+          <div style="font-weight:bold; text-decoration:underline; margin-bottom:2px;">Terms &amp; Conditions:</div>
+          <div style="white-space:pre-line; line-height:1.3;">${esc(sale.terms_conditions || '1. All goods supplied in good working condition.\n2. Subject to jurisdiction mentioned in invoice.\n3. Warranty as per manufacturer norms.')}</div>
+        </div>
 
         <!-- Signatures and QR Code -->
         <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-top:25px; padding:10px 15px;">
@@ -3560,6 +3601,10 @@ function openCustomInvoiceModal(onSuccess) {
           <div style="font-size:12px; font-weight:600; color:var(--text2); font-style:italic;" id="custSummaryWords">
             Words: Zero Rupees Only
           </div>
+          <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);">
+            <label style="font-size:11.5px;font-weight:700;color:var(--text1);display:block;margin-bottom:4px;">📝 Company Terms / Notes (Shown on Printed Custom Invoice)</label>
+            <textarea id="custInvTermsInput" class="form-input" rows="2" placeholder="Enter or customize terms &amp; conditions for this invoice..." style="width:100%;box-sizing:border-box;font-size:12px;resize:vertical;"></textarea>
+          </div>
         </div>
 
         <div style="display:flex; justify-content:flex-end; gap:12px; flex-wrap:wrap; align-items:center;">
@@ -3593,6 +3638,14 @@ function openCustomInvoiceModal(onSuccess) {
     }
   }
   refreshCustomInvPreview();
+  if (typeof window.fetchCompanyPaymentTerms === "function") {
+    window.fetchCompanyPaymentTerms(activeCompId).then(bundle => {
+      const custTermsEl = document.getElementById("custInvTermsInput");
+      if (custTermsEl && !custTermsEl.value.trim()) {
+        custTermsEl.value = window.resolveModePaymentTermText(bundle, "all") || window.resolveModePaymentTermText(bundle, "bank") || "";
+      }
+    }).catch(() => {});
+  }
   invTypeSel?.addEventListener("change", refreshCustomInvPreview);
   document.getElementById("custInvDate")?.addEventListener("change", refreshCustomInvPreview);
 
@@ -4105,6 +4158,7 @@ function openCustomInvoiceModal(onSuccess) {
       consignee_gstin: conGstin,
       items: items,
       grand_total: grandTotal,
+      terms_conditions: (document.getElementById("custInvTermsInput")?.value || "").trim() || null,
       custom_meta_json: JSON.stringify(metaObj)
     };
 
@@ -4138,6 +4192,7 @@ function openCustomInvoiceModal(onSuccess) {
           consignee_gstin: conGstin,
           invoice_date: invDate,
           grand_total: grandTotal,
+          terms_conditions: (document.getElementById("custInvTermsInput")?.value || "").trim() || "",
           custom_type: type,
           dealer_breakdown: dealerBreakdown,
           custom_meta_json: JSON.stringify(metaObj)
@@ -4280,9 +4335,11 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
               ⚠️ NOTICE: PRODUCT(S) RETURNED AGAINST THIS DELIVERY CHALLAN. SEE ATTACHED PAGE 3 FOR SALES RETURN & REFUND VOUCHER DETAILS.
             </div>
           ` : ''}
-          <div class="company-name">${esc(compName)}</div>
-          <div class="comp-info">D.No. 26-1-34/11, H.O. : RAMACHANDRAPURAM</div>
-          <div class="comp-info">B.O. : D.No. 4-671/3, DIWANCHERUVU, Y. Junction Rajahmundry</div>
+          ${window.renderPrintCompanyBlock({ ...matchedComp, ...sale }, `
+            <div class="company-name">${esc(compName)}</div>
+            <div class="comp-info">D.No. 26-1-34/11, H.O. : RAMACHANDRAPURAM</div>
+            <div class="comp-info">B.O. : D.No. 4-671/3, DIWANCHERUVU, Y. Junction Rajahmundry</div>
+          `, { centered: true, size: 52 })}
         </div>
 
         <div class="two-col-grid">
@@ -4396,6 +4453,11 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
             👤 <b>Lead Generated By:</b> ${esc(sale.lead_generated_by)}${showIncentive && sale.lead_incentive_amount ? ` | 💰 <b>Released Lead Incentive:</b> ₹${parseFloat(sale.lead_incentive_amount || 0).toFixed(2)}` : ''}
           </div>
         ` : ''}
+
+        <div style="border:1px solid #cbd5e1;padding:6px 8px;background:#f8fafc;margin-bottom:8px;font-size:10px;color:#1e293b;">
+          <div style="font-weight:bold;color:#15803d;text-decoration:underline;margin-bottom:2px;">Company Terms &amp; Notes:</div>
+          <div style="white-space:pre-line;line-height:1.3;">${esc(sale.terms_conditions || '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.')}</div>
+        </div>
 
         <!-- FOOTER & BANK DETAILS -->
         <div class="footer-grid" style="display:block;padding:8px;border:1px solid #15803d;">
@@ -4576,9 +4638,11 @@ window.printIncentiveVoucher = function (leadName, salesList = [], itemsList = [
       <div class="voucher-container">
         <!-- HEADER -->
         <div style="text-align:center;border-bottom:2px solid #333;padding-bottom:8px;margin-bottom:12px;">
-          <h2 style="margin:0;font-size:20px;text-transform:uppercase;color:#111;">${compName}</h2>
-          <div style="font-size:12px;color:#444;">${compAddr}, ${compCityState} | Phone: ${compPhone}</div>
-          ${compGstin ? `<div style="font-size:11px;color:#555;">GSTIN: ${compGstin}</div>` : ''}
+          ${window.renderPrintCompanyBlock(comp, `
+            <h2 style="margin:0;font-size:20px;text-transform:uppercase;color:#111;">${compName}</h2>
+            <div style="font-size:12px;color:#444;">${compAddr}, ${compCityState} | Phone: ${compPhone}</div>
+            ${compGstin ? `<div style="font-size:11px;color:#555;">GSTIN: ${compGstin}</div>` : ''}
+          `, { centered: true, size: 50 })}
           <div style="margin-top:6px;">
             <span style="display:inline-block;padding:3px 12px;background:${isOriginal ? '#1e3a8a' : '#065f46'};color:#fff;font-weight:bold;font-size:11px;border-radius:12px;letter-spacing:0.5px;">
               ${copyTitle}
@@ -5771,6 +5835,20 @@ async function loadSalesPOSSubTab() {
             </div>
           </div>
 
+          <!-- COMPANY TERMS / NOTES FOR ALL PAYMENT TYPES (CASH, BANK, UPI, FINANCE, CREDIT, SPLIT) -->
+          <div id="posTermsBox" style="margin-top:10px;padding:10px 12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:wrap;">
+              <label for="posTermsConditions" class="form-label" style="font-size:11.5px;font-weight:700;color:var(--text1);margin:0;display:flex;align-items:center;gap:6px;">
+                <span>📝 Company Terms / Notes</span>
+                <span id="posTermsModeBadge" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:10px;background:rgba(99,102,241,0.12);color:var(--primary);">CASH</span>
+              </label>
+              <button type="button" id="posTermsResetBtn" class="btn btn-xs btn-secondary" style="font-size:10px;padding:2px 8px;cursor:pointer;" title="Reload default Company Terms configured for this payment mode">
+                🔄 Load Company Default
+              </button>
+            </div>
+            <textarea id="posTermsConditions" class="form-input" rows="2" placeholder="Company terms &amp; notes (auto-filled per payment type, printed on Invoice, DC, Quotation &amp; Receipt)..." style="width:100%;box-sizing:border-box;font-size:12px;line-height:1.35;resize:vertical;padding:6px 8px;"></textarea>
+          </div>
+
           <!-- COLLAPSIBLE CASH DENOMINATIONS BREAKDOWN -->
           <details id="posDenomDetails" class="pos-denom-details">
             <summary class="pos-denom-summary">
@@ -5991,6 +6069,46 @@ async function loadSalesPOSSubTab() {
 
   const payModeSelect = document.getElementById("posPayMode");
   const paySubContainer = document.getElementById("dynamicPaySubFields");
+  let posCompanyTermsBundle = null;
+
+  function getActivePosCompanyId() {
+    if (isSuper) {
+      return parseInt(document.getElementById("posCompanySelect")?.value || (selectedCompanyId !== "all" ? selectedCompanyId : (currentCompanies[0]?.id || 1)), 10);
+    }
+    return parseInt(activeCompId || currentCompanies[0]?.id || 1, 10);
+  }
+
+  function syncPosTermsForPaymentMode(forceOverwrite = false) {
+    const mode = isSplitPayActive ? "split" : (document.getElementById("posPayMode")?.value || "cash");
+    const badgeEl = document.getElementById("posTermsModeBadge");
+    if (badgeEl) badgeEl.textContent = String(mode).toUpperCase();
+    const termsEl = document.getElementById("posTermsConditions");
+    if (!termsEl) return;
+    if (!forceOverwrite && termsEl.dataset.userEdited === "true" && termsEl.value.trim() !== "") return;
+
+    const configured = (typeof window.resolveModePaymentTermText === "function" && posCompanyTermsBundle)
+      ? window.resolveModePaymentTermText(posCompanyTermsBundle, mode)
+      : "";
+    termsEl.value = configured || `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${String(mode).toUpperCase()}.\n3. Warranty as per manufacturer norms.`;
+    if (forceOverwrite) termsEl.dataset.userEdited = "false";
+  }
+
+  async function refreshPosPaymentTerms(forceOverwrite = false) {
+    if (typeof window.fetchCompanyPaymentTerms !== "function") return;
+    posCompanyTermsBundle = await window.fetchCompanyPaymentTerms(getActivePosCompanyId());
+    syncPosTermsForPaymentMode(forceOverwrite);
+  }
+
+  const posTermsInp = document.getElementById("posTermsConditions");
+  if (posTermsInp) {
+    posTermsInp.addEventListener("input", () => {
+      posTermsInp.dataset.userEdited = posTermsInp.value.trim() ? "true" : "false";
+    });
+  }
+  document.getElementById("posTermsResetBtn")?.addEventListener("click", () => {
+    refreshPosPaymentTerms(true);
+  });
+  refreshPosPaymentTerms(true);
 
   // Helper to fetch financers
   async function refreshFinancersList() {
@@ -6429,6 +6547,7 @@ async function loadSalesPOSSubTab() {
 
   payModeSelect.addEventListener("change", () => {
     const mode = payModeSelect.value;
+    syncPosTermsForPaymentMode(false);
     if (mode === "split") {
       activateSplitMode(true);
       return;
@@ -6494,9 +6613,8 @@ async function loadSalesPOSSubTab() {
     } else if (mode === "credit") {
       paySubContainer.style.display = "block";
       paySubContainer.innerHTML = `
-        <div class="form-group">
-          <label class="form-label">Company Credit Terms / Notes</label>
-          <input type="text" id="posCreditNotes" class="form-input" placeholder="e.g. 30 days payment agreement">
+        <div style="font-size:12px;color:var(--primary);font-weight:600;padding:4px 2px;">
+          📑 Company Credit selected — review or customize credit due terms in <strong>📝 Company Terms / Notes</strong> below.
         </div>
       `;
     } else if (mode === "finance") {
@@ -6564,6 +6682,7 @@ async function loadSalesPOSSubTab() {
       if (comps.length > 0) {
         renderCompOptions(comps);
         refreshPosInvoicePreview(true);
+        refreshPosPaymentTerms(true);
       } else {
         fetch(`${API_BASE}/setup?action=companies`, { headers: authHeaders() })
           .then(r => r.json())
@@ -6572,6 +6691,7 @@ async function loadSalesPOSSubTab() {
               window.currentCompanies = data.companies;
               renderCompOptions(data.companies);
               refreshPosInvoicePreview(true);
+              refreshPosPaymentTerms(true);
             }
           })
           .catch(() => { });
@@ -7741,6 +7861,7 @@ async function loadSalesPOSSubTab() {
         paySubContainer.style.display = "none";
         paySubContainer.innerHTML = "";
       }
+      syncPosTermsForPaymentMode(false);
 
       const autoBalChk = document.getElementById("posSplitAutoBalanceToggle");
       const isAutoBalEnabled = Boolean(autoBalChk && autoBalChk.checked);
@@ -7787,6 +7908,7 @@ async function loadSalesPOSSubTab() {
         const cashContainer = document.getElementById("cashDenominationsContainer");
         if (cashContainer) cashContainer.style.display = "block";
       }
+      syncPosTermsForPaymentMode(false);
       updateCartUI();
     }
   }
@@ -8527,7 +8649,8 @@ async function loadSalesPOSSubTab() {
       customer_gstin: document.getElementById("posCustGstin")?.value.trim(),
       supply_type: document.getElementById("posSupplyType")?.value,
       payment_mode: payMode,
-      hypothecation: hypVal
+      hypothecation: hypVal,
+      terms_conditions: (document.getElementById("posTermsConditions")?.value || "").trim()
     };
 
     const grandInp = document.getElementById("posGrandTotalInput");
@@ -8770,6 +8893,7 @@ async function loadSalesPOSSubTab() {
       discount_amount: finalDiscount,
       discount_type: discType,
       discount_value: discInpVal,
+      terms_conditions: (document.getElementById("posTermsConditions")?.value || "").trim() || null,
       vip_perk_notes: document.getElementById("posVipGiftSelect")?.value || null,
       warranty_term: isCounterParty ? "no_warranty" : (document.getElementById("posWarrantyTerm")?.value || "1_year"),
       transporter_name: (document.getElementById("posTransName")?.value || "").trim() || null,
@@ -8858,6 +8982,11 @@ async function loadSalesPOSSubTab() {
         splitRowsData = [];
         counterMoreExpanded = false;
         document.getElementById("posCheckoutForm").reset();
+        const termsResetEl = document.getElementById("posTermsConditions");
+        if (termsResetEl) {
+          termsResetEl.dataset.userEdited = "false";
+          syncPosTermsForPaymentMode(true);
+        }
         const rOffReset = document.getElementById("posRoundOffChk");
         if (rOffReset) rOffReset.checked = false;
         const denomReset = document.getElementById("posDenomDetails");
@@ -9746,8 +9875,10 @@ function printPaymentReceipt(r, returns = []) {
       <div class="receipt-card">
         <div class="header" style="display:flex;justify-content:space-between;align-items:flex-start;">
           <div style="flex:1;text-align:center;">
-            <h2 style="margin:0;font-size:22px;text-transform:uppercase;">${esc(r.company_name || matchedComp.name || 'MANASWINI AGENCIES')}</h2>
-            <div style="font-size:12px;color:#444;">Official Payment Receipt</div>
+            ${window.renderPrintCompanyBlock({ ...matchedComp, ...r }, `
+              <h2 style="margin:0;font-size:22px;text-transform:uppercase;">${esc(r.company_name || matchedComp.name || 'MANASWINI AGENCIES')}</h2>
+              <div style="font-size:12px;color:#444;">Official Payment Receipt</div>
+            `, { centered: true, size: 48 })}
             <div class="title">OFFICIAL PAYMENT RECEIPT</div>
           </div>
           <div style="text-align:right;margin-left:10px;">
@@ -9773,6 +9904,12 @@ function printPaymentReceipt(r, returns = []) {
           Amount Received: ₹${amt.toFixed(2)} (${numberToWordsINR(amt)})
           ${r.notes ? `<div style="font-size:12px;color:#333;font-weight:normal;margin-top:4px;">Notes: ${esc(r.notes)}</div>` : ''}
         </div>
+        ${r.terms_conditions ? `
+          <div style="margin-bottom:14px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;font-size:11px;color:#1e293b;">
+            <div style="font-weight:bold;text-decoration:underline;margin-bottom:2px;color:#0f172a;">Company Terms &amp; Notes:</div>
+            <div style="white-space:pre-line;line-height:1.35;">${esc(r.terms_conditions)}</div>
+          </div>
+        ` : ''}
 
         <div style="margin-top:16px;padding:8px 12px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;display:flex;align-items:center;gap:12px;">
           <div>
@@ -10342,9 +10479,11 @@ function printSalesReturnReceipt(returnData, saleData, productData, companyData)
         
         <!-- Header Banner -->
         <div style="text-align:center;border-bottom:2px double #000;padding-bottom:8px;margin-bottom:12px;">
-          <h2 style="margin:0;font-size:20px;text-transform:uppercase;color:#000;">${esc(company.name || 'MANASWINI AGENCIES')}</h2>
-          <div style="font-size:12px;color:#333;">${esc(company.address || '')}, ${esc(company.city || '')}, ${esc(company.state || '')} — Phone: ${esc(company.phone || '9848123456')}</div>
-          ${company.gstin ? `<div style="font-size:12px;font-weight:bold;">GSTIN: ${esc(company.gstin)}</div>` : ''}
+          ${window.renderPrintCompanyBlock(company, `
+            <h2 style="margin:0;font-size:20px;text-transform:uppercase;color:#000;">${esc(company.name || 'MANASWINI AGENCIES')}</h2>
+            <div style="font-size:12px;color:#333;">${esc(company.address || '')}, ${esc(company.city || '')}, ${esc(company.state || '')} — Phone: ${esc(company.phone || '9848123456')}</div>
+            ${company.gstin ? `<div style="font-size:12px;font-weight:bold;">GSTIN: ${esc(company.gstin)}</div>` : ''}
+          `, { centered: true, size: 50 })}
           <div style="display:inline-block;background:#000;color:#fff;font-weight:bold;padding:4px 14px;border-radius:4px;font-size:13px;margin-top:6px;letter-spacing:0.5px;">
             ${copyTitle}
           </div>

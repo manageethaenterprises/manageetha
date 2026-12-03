@@ -349,6 +349,13 @@ module.exports = async function handler(req, res) {
         }
       }
 
+      let existingCompLogo = null;
+      try {
+        const curRows = await sql`SELECT logo_data FROM companies WHERE id = ${parseInt(id)}`;
+        existingCompLogo = curRows[0]?.logo_data ?? null;
+      } catch (_) {}
+      const finalLogoData = logo_data !== undefined ? (logo_data || null) : existingCompLogo;
+
       const updated = await sql`
         UPDATE companies SET
           name = ${name},
@@ -365,7 +372,7 @@ module.exports = async function handler(req, res) {
           pincode = ${pincode || null},
           phone = ${phone || null},
           email = ${email || null},
-          logo_data = ${logo_data || null},
+          logo_data = ${finalLogoData},
           bank_name = ${bank_name || null},
           bank_account = ${bank_account || null},
           bank_ifsc = ${bank_ifsc || null},
@@ -398,25 +405,69 @@ module.exports = async function handler(req, res) {
     else if (action === 'get-payment-terms') {
       const companyId = req.query.company_id || user.company_id || 1;
       const cId = !isNaN(parseInt(companyId)) ? parseInt(companyId) : 1;
-      const terms = await sql`SELECT * FROM company_payment_terms WHERE company_id = ${cId}`;
-      return res.status(200).json({ success: true, terms });
+      let terms = [];
+      let parentTerms = [];
+      try {
+        terms = await sql`SELECT * FROM company_payment_terms WHERE company_id = ${cId} ORDER BY payment_mode ASC`;
+        const pComp = await sql`SELECT parent_company_id FROM companies WHERE id = ${cId}`;
+        if (pComp[0]?.parent_company_id) {
+          parentTerms = await sql`SELECT * FROM company_payment_terms WHERE company_id = ${parseInt(pComp[0].parent_company_id)} ORDER BY payment_mode ASC`;
+        }
+      } catch (_) {}
+      return res.status(200).json({ success: true, company_id: cId, terms, parent_terms: parentTerms });
     }
 
     else if (action === 'save-payment-terms') {
-      if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
-      const { company_id, payment_mode, terms_text } = req.body;
-      const cId = parseInt(company_id || 1);
-      if (!payment_mode) return res.status(400).json({ error: 'payment_mode required' });
+      if (user.role !== 'superadmin' && user.role !== 'accountant') {
+        return res.status(403).json({ error: 'Superadmin or Accountant access required' });
+      }
+      const { company_id, payment_mode, terms_text, terms_list } = req.body;
+      const requestedCId = parseInt(company_id || user.company_id || 1);
+      const cId = user.role === 'superadmin' ? requestedCId : (user.company_id ? parseInt(user.company_id) : requestedCId);
 
-      await sql`
-        INSERT INTO company_payment_terms (company_id, payment_mode, terms_text, updated_at)
-        VALUES (${cId}, ${payment_mode}, ${terms_text || ''}, NOW())
-        ON CONFLICT (company_id, payment_mode) DO UPDATE SET
-          terms_text = EXCLUDED.terms_text,
-          updated_at = NOW()
-      `;
+      try {
+        await sql`
+          CREATE TABLE IF NOT EXISTS company_payment_terms (
+            id SERIAL PRIMARY KEY,
+            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+            payment_mode VARCHAR(50) NOT NULL,
+            terms_text TEXT,
+            updated_at TIMESTAMP DEFAULT NOW(),
+            UNIQUE(company_id, payment_mode)
+          )
+        `;
+      } catch (_) {}
 
-      return res.status(200).json({ success: true, message: `Payment terms updated for ${payment_mode.toUpperCase()}` });
+      const entries = Array.isArray(terms_list) && terms_list.length > 0
+        ? terms_list.filter(it => it && it.payment_mode).map(it => ({
+            payment_mode: String(it.payment_mode).toLowerCase().trim(),
+            terms_text: it.terms_text !== undefined && it.terms_text !== null ? String(it.terms_text) : ''
+          }))
+        : (payment_mode ? [{
+            payment_mode: String(payment_mode).toLowerCase().trim(),
+            terms_text: terms_text !== undefined && terms_text !== null ? String(terms_text) : ''
+          }] : []);
+
+      if (entries.length === 0) return res.status(400).json({ error: 'payment_mode or terms_list required' });
+
+      for (const entry of entries) {
+        await sql`
+          INSERT INTO company_payment_terms (company_id, payment_mode, terms_text, updated_at)
+          VALUES (${cId}, ${entry.payment_mode}, ${entry.terms_text}, NOW())
+          ON CONFLICT (company_id, payment_mode) DO UPDATE SET
+            terms_text = EXCLUDED.terms_text,
+            updated_at = NOW()
+        `;
+      }
+
+      const savedTerms = await sql`SELECT * FROM company_payment_terms WHERE company_id = ${cId} ORDER BY payment_mode ASC`;
+      return res.status(200).json({
+        success: true,
+        terms: savedTerms,
+        message: entries.length > 1
+          ? `Payment terms saved across ${entries.length} payment modes!`
+          : `Payment terms updated for ${entries[0].payment_mode.toUpperCase()}`
+      });
     }
 
     // ═══════════════ INVOICE NUMBER & FORMAT CONFIGURATION ═══════════════

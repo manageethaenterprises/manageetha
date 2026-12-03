@@ -380,7 +380,7 @@ async function loadCompaniesSubTab() {
 
     <!-- ADD/EDIT COMPANY MODAL -->
     <div class="modal-overlay" id="companyModal" style="display:none;">
-      <div class="modal-box" style="max-width:700px;">
+      <div class="modal-box" style="max-width:740px;max-height:92vh;overflow-y:auto;">
         <div class="modal-header">
           <h3 id="compModalTitle">Add New Business Entity</h3>
           <button class="modal-close" id="compModalClose">&times;</button>
@@ -445,6 +445,49 @@ async function loadCompaniesSubTab() {
               <input type="email" id="compEmail" class="form-input" placeholder="contact@company.com">
             </div>
           </div>
+
+          <!-- COMPANY LOGO UPLOAD (720x720 / 1080x1080 FLEXIBLE SQUARE NORMALIZER) -->
+          <div style="margin-top:14px;padding:14px;background:var(--bg-primary);border:1px dashed var(--border);border-radius:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+              <div>
+                <div style="font-size:13px;font-weight:700;color:var(--text1);">🖼️ Company Logo (Invoices &amp; All Printables)</div>
+                <div style="font-size:11px;color:var(--text3);">Displayed on the left side of the Company Name across all invoices, DCs, quotations &amp; receipts.</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-danger" id="compLogoRemoveBtn" style="display:none;font-size:11px;padding:4px 10px;">🗑️ Remove Logo</button>
+            </div>
+            <input type="hidden" id="compLogoData" value="">
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+              <div id="compLogoPreviewBox" style="width:84px;height:84px;border-radius:10px;border:1px solid var(--border);background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;font-size:11px;color:#64748b;text-align:center;padding:4px;">
+                No Logo
+              </div>
+              <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
+                <input type="file" id="compLogoFileInput" class="form-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="font-size:12px;padding:6px;">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <div>
+                    <label style="font-size:11px;color:var(--text3);font-weight:600;display:block;margin-bottom:2px;">Fixed Square Resolution</label>
+                    <select id="compLogoSizeSelect" class="form-select" style="font-size:12px;padding:5px 8px;">
+                      <option value="720" selected>720 × 720 px (Recommended)</option>
+                      <option value="1080">1080 × 1080 px (HD Print)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style="font-size:11px;color:var(--text3);font-weight:600;display:block;margin-bottom:2px;">Square Framing Mode</label>
+                    <select id="compLogoFitSelect" class="form-select" style="font-size:12px;padding:5px 8px;">
+                      <option value="contain" selected>Fit Full Logo (No Crop)</option>
+                      <option value="cover">Fill Square (Center Crop)</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="compLogoMetaText" style="font-size:11px;color:var(--text3);">Upload PNG, JPG, WEBP, or SVG — auto-formatted into crisp square resolution.</div>
+              </div>
+            </div>
+          </div>
+
+          <details id="compModalTermsDetails" style="display:none;margin-top:14px;padding:12px 14px;background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;">
+            <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--primary-light);user-select:none;">📝 Configure Company Terms / Notes (All Payment Types) ▾</summary>
+            <div id="compModalTermsBody" style="margin-top:12px;"></div>
+          </details>
+
           <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px;">
             <button type="button" class="btn btn-secondary" id="compModalCancel">Cancel</button>
             <button type="submit" class="btn btn-primary">Save Company</button>
@@ -455,6 +498,59 @@ async function loadCompaniesSubTab() {
   `;
 
   let companiesList = [];
+  let compRawLogoSrc = null;
+
+  function renderCompLogoPreview(dataUrl, metaNote = "") {
+    const prevBox = document.getElementById("compLogoPreviewBox");
+    const remBtn = document.getElementById("compLogoRemoveBtn");
+    const metaEl = document.getElementById("compLogoMetaText");
+    const hiddenInp = document.getElementById("compLogoData");
+    if (hiddenInp) hiddenInp.value = dataUrl || "";
+    if (prevBox) {
+      prevBox.innerHTML = dataUrl
+        ? `<img src="${dataUrl}" alt="Preview" style="width:100%;height:100%;object-fit:contain;">`
+        : "No Logo";
+    }
+    if (remBtn) remBtn.style.display = dataUrl ? "inline-flex" : "none";
+    if (metaEl) {
+      metaEl.textContent = metaNote || (dataUrl
+        ? "Logo ready — printed on left of Company Name across all invoices & documents."
+        : "Upload PNG, JPG, WEBP, or SVG — auto-formatted into crisp 720×720 or 1080×1080 square.");
+    }
+  }
+
+  async function processAndPreviewCompanyLogo() {
+    if (!compRawLogoSrc) return;
+    const size = document.getElementById("compLogoSizeSelect")?.value || "720";
+    const fit = document.getElementById("compLogoFitSelect")?.value || "contain";
+    try {
+      const processed = await window.processCompanyLogoFile(compRawLogoSrc, size, fit);
+      const kb = Math.round(processed.bytes / 1024);
+      renderCompLogoPreview(processed.dataUrl, `Normalized to ${processed.width}×${processed.height} px square (${fit === 'cover' ? 'Center Crop' : 'Full Fit'}, ~${kb} KB).`);
+    } catch (err) {
+      showToast("Logo processing error: " + err.message, "error");
+    }
+  }
+
+  on("compLogoFileInput", "change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      compRawLogoSrc = reader.result;
+      processAndPreviewCompanyLogo();
+    };
+    reader.onerror = () => showToast("Failed to read selected image", "error");
+    reader.readAsDataURL(file);
+  });
+  on("compLogoSizeSelect", "change", processAndPreviewCompanyLogo);
+  on("compLogoFitSelect", "change", processAndPreviewCompanyLogo);
+  on("compLogoRemoveBtn", "click", () => {
+    compRawLogoSrc = null;
+    const fInp = document.getElementById("compLogoFileInput");
+    if (fInp) fInp.value = "";
+    renderCompLogoPreview("", "Logo removed — click Save Company to apply.");
+  });
 
   function syncParentGstinLock() {
     const parentId = document.getElementById("compParentId")?.value;
@@ -521,7 +617,12 @@ async function loadCompaniesSubTab() {
       tbody.innerHTML = companiesList.map(c => `
         <tr>
           <td>#${c.id}</td>
-          <td style="font-weight:600;color:var(--text1);">${esc(c.name)}</td>
+          <td style="font-weight:600;color:var(--text1);">
+            <div style="display:flex;align-items:center;gap:10px;">
+              ${c.logo_data ? `<img src="${c.logo_data}" alt="Logo" style="width:32px;height:32px;object-fit:contain;border-radius:6px;background:#fff;border:1px solid var(--border);flex-shrink:0;">` : `<div style="width:32px;height:32px;border-radius:6px;background:rgba(148,163,184,0.12);border:1px dashed var(--border);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text3);flex-shrink:0;">🏢</div>`}
+              <span>${esc(c.name)}</span>
+            </div>
+          </td>
           <td>${c.parent_name ? `↳ ${esc(c.parent_name)}` : '<span style="color:var(--text3);">Parent Group</span>'}</td>
           <td><span class="badge badge-purple">${esc(c.gstin || 'N/A')}</span></td>
           <td>${esc(c.city || '—')}, ${esc(c.state || '—')}</td>
@@ -586,6 +687,17 @@ async function loadCompaniesSubTab() {
           document.getElementById("compPincode").value = comp.pincode || "";
           document.getElementById("compPhone").value = comp.phone || "";
           document.getElementById("compEmail").value = comp.email || "";
+          const fInp = document.getElementById("compLogoFileInput");
+          if (fInp) fInp.value = "";
+          compRawLogoSrc = comp.logo_data || null;
+          renderCompLogoPreview(comp.logo_data || "");
+          const termsDet = document.getElementById("compModalTermsDetails");
+          const termsBody = document.getElementById("compModalTermsBody");
+          if (termsDet && termsBody && typeof window.mountPaymentTermsEditor === "function") {
+            termsDet.style.display = "block";
+            termsDet.open = false;
+            window.mountPaymentTermsEditor(termsBody, comp.id, false);
+          }
           syncParentGstinLock();
           document.getElementById("companyModal").style.display = "flex";
         });
@@ -601,6 +713,10 @@ async function loadCompaniesSubTab() {
     document.getElementById("compEditId").value = "";
     document.getElementById("companyForm").reset();
     if (document.getElementById("compWebsite")) document.getElementById("compWebsite").value = "https://manageetha.in";
+    compRawLogoSrc = null;
+    renderCompLogoPreview("");
+    const termsDet = document.getElementById("compModalTermsDetails");
+    if (termsDet) { termsDet.style.display = "none"; termsDet.open = false; }
     syncParentGstinLock();
     document.getElementById("companyModal").style.display = "flex";
   });
@@ -634,6 +750,7 @@ async function loadCompaniesSubTab() {
       pincode: document.getElementById("compPincode").value.trim(),
       phone: document.getElementById("compPhone").value.trim(),
       email: document.getElementById("compEmail").value.trim(),
+      logo_data: document.getElementById("compLogoData") ? (document.getElementById("compLogoData").value || null) : undefined,
     };
 
     const action = editId ? `company-update&id=${editId}` : "company-create";
@@ -647,7 +764,20 @@ async function loadCompaniesSubTab() {
       if (data.success) {
         showToast(data.message, "success");
         document.getElementById("companyModal").style.display = "none";
-        fetchCompanies();
+        await fetchCompanies();
+        window.currentCompanies = companiesList;
+        const activeUser = typeof getUser === "function" ? getUser() : null;
+        if (data.company && activeUser && String(activeUser.company_id) === String(data.company.id)) {
+          activeUser.company_logo = data.company.logo_data || null;
+          localStorage.setItem("erp_user", JSON.stringify(activeUser));
+          if (typeof currentUser !== "undefined" && currentUser) currentUser.company_logo = activeUser.company_logo;
+          const logoBox = document.getElementById("companyLogoBox");
+          if (logoBox) {
+            logoBox.innerHTML = activeUser.company_logo
+              ? `<img src="${activeUser.company_logo}" style="width:100%;height:100%;object-fit:contain;border-radius:8px;" alt="Logo">`
+              : "ERP";
+          }
+        }
       } else {
         showToast(data.error || "Failed to save company", "error");
       }
@@ -1973,8 +2103,21 @@ async function loadControlsSubTab() {
           <div class="spinner"></div> Loading company toggles...
         </div>
       </div>
+
+      <!-- SECTION 3: COMPANY TERMS / NOTES FOR ALL PAYMENT TYPES -->
+      <div class="card" style="background:var(--bg-primary);margin-bottom:24px;border-radius:12px;padding:22px;">
+        <div id="ctrlPaymentTermsContainer">
+          <div class="spinner"></div> Loading payment terms editor...
+        </div>
+      </div>
     </div>
   `;
+
+  // Render Payment Terms Editor for all payment modes per company
+  const ctrlTermsEl = document.getElementById("ctrlPaymentTermsContainer");
+  if (ctrlTermsEl && typeof window.mountPaymentTermsEditor === "function") {
+    window.mountPaymentTermsEditor(ctrlTermsEl, defaultCompId, true);
+  }
 
   // Render Capital Toggles
   const capContainer = document.getElementById("companyCapitalToggles");

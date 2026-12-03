@@ -1380,8 +1380,10 @@ async function printJobSheet(jobId) {
       </head>
       <body>
         <div class="header">
-          <h1>${esc(j.company_name || 'MANASWINI ENTERPRISES')}</h1>
-          <p>AUTHORIZED SERVICE & REPAIR CENTER</p>
+          ${window.renderPrintCompanyBlock({ company_id: j.company_id, company_name: j.company_name || 'MANASWINI ENTERPRISES' }, `
+            <h1>${esc(j.company_name || 'MANASWINI ENTERPRISES')}</h1>
+            <p>AUTHORIZED SERVICE &amp; REPAIR CENTER</p>
+          `, { centered: true, size: 48 })}
           <div class="badge-banner">
             <span class="${isWarranty ? 'badge badge-warranty' : 'badge badge-paid'}">
               ${isWarranty ? '🛡️ FREE WARRANTY REPAIR VOUCHER' : '💰 PAID SERVICE REPAIR VOUCHER'}
@@ -1497,8 +1499,10 @@ async function printJobInvoice(jobId) {
       </head>
       <body>
         <div class="header">
-          <h1>${esc(j.company_name || 'MANASWINI ENTERPRISES')}</h1>
-          <p>AUTHORIZED SERVICE & REPAIR CENTER TAX INVOICE</p>
+          ${window.renderPrintCompanyBlock({ company_id: j.company_id, company_name: j.company_name || 'MANASWINI ENTERPRISES' }, `
+            <h1>${esc(j.company_name || 'MANASWINI ENTERPRISES')}</h1>
+            <p>AUTHORIZED SERVICE &amp; REPAIR CENTER TAX INVOICE</p>
+          `, { centered: true, size: 50 })}
           <div style="margin-top:10px;">
             <span class="${isWarranty ? 'badge badge-warranty' : 'badge badge-paid'}">
               ${isWarranty ? '🛡️ FREE WARRANTY REPAIR' : '💰 PAID SERVICE INVOICE'}

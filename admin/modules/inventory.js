@@ -725,6 +725,12 @@ function printSupplierProfile(s) {
         <button onclick="window.print()" style="background:#2563eb;color:#fff;border:none;padding:10px 22px;border-radius:6px;font-weight:bold;cursor:pointer;">🖨️ Print Profile</button>
       </div>
       <div class="card">
+        <div style="margin-bottom:10px;padding-bottom:8px;border-bottom:1px dashed #cbd5e1;">
+          ${window.renderPrintCompanyBlock({ company_id: s.company_id, company_name: s.company_name }, `
+            <div style="font-size:15px;font-weight:800;color:#0f172a;text-transform:uppercase;">${esc(s.company_name || 'Company Profile')}</div>
+            <div style="font-size:11px;color:#64748b;">Supplier Profile &amp; Opening Ledger Summary</div>
+          `, { size: 40 })}
+        </div>
         <div class="header">
           <div>
             <div class="title">${esc(s.legal_name)}</div>
@@ -3026,8 +3032,10 @@ function printTransferChallan(t) {
           <span class="gst-badge">GST No. : ${esc(headerGstin)}</span>
           <span class="phone-badge">Cell : ${esc(headerPhone)}</span>
           <div class="dc-title" style="color:${isConsigneeCopy ? '#1d4ed8' : '#15803d'};">TRANSFER DC FOR INTERBRANCH</div>
-          <div class="company-name" style="color:${isConsigneeCopy ? '#1d4ed8' : '#15803d'};">${esc(headerCompName)}</div>
-          <div class="comp-info">${esc(headerAddress)}</div>
+          ${window.renderPrintCompanyBlock(isConsigneeCopy ? matchedToComp : matchedFromComp, `
+            <div class="company-name" style="color:${isConsigneeCopy ? '#1d4ed8' : '#15803d'};">${esc(headerCompName)}</div>
+            <div class="comp-info">${esc(headerAddress)}</div>
+          `, { centered: true, size: 50 })}
           ${isConsigneeCopy ? `<div style="font-size:11px;font-weight:bold;color:#1e40af;margin-top:3px;">DESTINATION BRANCH / CONSIGNEE COPY</div>` : ''}
         </div>
 
@@ -4595,10 +4603,12 @@ function printPurchaseOrder(po, items) {
 
       <div class="header-box">
         <div>
-          <h1 class="company-title">${esc(compName)}</h1>
-          <div>${esc(compAddr)}</div>
-          <div>Phone: ${esc(compPhone)} | Email: ${esc(compEmail)}</div>
-          <div><strong>GSTIN:</strong> ${esc(compGstin)}</div>
+          ${window.renderPrintCompanyBlock({ company_id: po.company_id, company_name: compName }, `
+            <h1 class="company-title">${esc(compName)}</h1>
+            <div>${esc(compAddr)}</div>
+            <div>Phone: ${esc(compPhone)} | Email: ${esc(compEmail)}</div>
+            <div><strong>GSTIN:</strong> ${esc(compGstin)}</div>
+          `, { size: 54, alignItems: 'flex-start' })}
         </div>
         <div style="text-align:right;">
           <h2 class="po-title-badge">PURCHASE ORDER</h2>
@@ -7297,6 +7307,8 @@ async function loadInventoryReportsSubTab() {
           printWin.document.write('<html><head><title>Print Report</title>');
           printWin.document.write('<style>body{font-family:sans-serif;padding:20px;color:#000;} table{width:100%;border-collapse:collapse;margin-top:10px;} th,td{border:1px solid #ddd;padding:8px;font-size:12px;text-align:left;} th{background:#f5f5f5;font-weight:bold;} .badge{padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;display:inline-block;}</style>');
           printWin.document.write('</head><body>');
+          const invCompBanner = window.renderPrintCompanyBlock(compId !== 'all' ? compId : compLabel, `<div style="font-size:18px;font-weight:800;text-transform:uppercase;">${esc(compLabel)}</div><div style="font-size:12px;color:#475569;">${esc(repObj?.name || 'Inventory Report')}</div>`, { size: 44 });
+          printWin.document.write(`<div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">${invCompBanner}</div>`);
           printWin.document.write(printContents);
           printWin.document.write('</body></html>');
           printWin.document.close();
@@ -11034,9 +11046,11 @@ function printEntityLedgerStatement(data) {
   </div>
 
   <div class="acc-header">
-    <div class="acc-code">${esc(entity.account_code || ('2100000' + entity.id))}</div>
-    <div class="acc-name">${esc(company.name || 'GEETHA ENTERPRISES RAMACHANDRAPURAM')}</div>
-    <div>${esc(company.address || '')}</div>
+    ${window.renderPrintCompanyBlock(company, `
+      <div class="acc-code">${esc(entity.account_code || ('2100000' + entity.id))}</div>
+      <div class="acc-name">${esc(company.name || 'GEETHA ENTERPRISES RAMACHANDRAPURAM')}</div>
+      <div>${esc(company.address || '')}</div>
+    `, { size: 42 })}
   </div>
 
   <div class="op-line">

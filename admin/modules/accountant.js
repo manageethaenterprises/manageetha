@@ -398,9 +398,11 @@ async function loadExpensesSubTab() {
 
         <div class="header">
           <div>
-            <h1 class="title">${esc(compName)}</h1>
-            <div class="subtitle">Company Operating & Purchase Expenses Register</div>
-            <div style="font-size:11px;color:#64748b;margin-top:4px;">Generated on ${new Date().toLocaleDateString('en-IN', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</div>
+            ${window.renderPrintCompanyBlock((typeof selectedCompanyId !== 'undefined' && selectedCompanyId !== 'all') ? selectedCompanyId : compName, `
+              <h1 class="title">${esc(compName)}</h1>
+              <div class="subtitle">Company Operating &amp; Purchase Expenses Register</div>
+              <div style="font-size:11px;color:#64748b;margin-top:4px;">Generated on ${new Date().toLocaleDateString('en-IN', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })}</div>
+            `, { size: 52 })}
           </div>
           <div style="text-align:right;">
             <div style="font-weight:bold;font-size:13px;">Total Expenses Recorded: ${expenses.length}</div>
@@ -519,11 +521,13 @@ async function loadExpensesSubTab() {
           <!-- HEADER -->
           <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1.5px solid #000;padding-bottom:5px;margin-bottom:6px;">
             <div style="flex:1;">
-              <div style="font-size:14px;font-weight:900;text-transform:uppercase;color:#0f172a;letter-spacing:0.5px;">${esc(compName)}</div>
-              <div style="font-size:9.5px;color:#334155;line-height:1.3;margin-top:2px;">
-                ${compAddr ? `<div>Address: ${esc(compAddr)}</div>` : ''}
-                <div>GSTIN: <b>${esc(compGstin)}</b> | Phone: <b>${esc(compPhone)}</b>${compEmail ? ` | Email: ${esc(compEmail)}` : ''}</div>
-              </div>
+              ${window.renderPrintCompanyBlock({ ...matchedComp, company_id: compIdToMatch, company_name: compName }, `
+                <div style="font-size:14px;font-weight:900;text-transform:uppercase;color:#0f172a;letter-spacing:0.5px;">${esc(compName)}</div>
+                <div style="font-size:9.5px;color:#334155;line-height:1.3;margin-top:2px;">
+                  ${compAddr ? `<div>Address: ${esc(compAddr)}</div>` : ''}
+                  <div>GSTIN: <b>${esc(compGstin)}</b> | Phone: <b>${esc(compPhone)}</b>${compEmail ? ` | Email: ${esc(compEmail)}` : ''}</div>
+                </div>
+              `, { size: 46, alignItems: 'flex-start' })}
             </div>
             <div style="text-align:right;min-width:180px;">
               <div style="display:inline-block;padding:2px 8px;border-radius:3px;background:${copyBadgeBg};color:#fff;font-size:9px;font-weight:800;letter-spacing:0.5px;margin-bottom:2px;">
@@ -1167,6 +1171,11 @@ async function loadSettingsSubTab() {
       <div style="text-align:center;padding:40px;color:var(--text3);"><div class="spinner"></div> Loading bank accounts...</div>
     </div>
 
+    <!-- COMPANY PAYMENT TERMS / NOTES FOR ALL PAYMENT TYPES -->
+    <div id="accPaymentTermsContainer" style="margin-top:24px;padding:20px;background:var(--bg-primary);border:1px solid var(--border);border-radius:12px;">
+      <div style="text-align:center;padding:20px;color:var(--text3);">Loading payment terms settings...</div>
+    </div>
+
     <!-- DATALIST FOR INDIAN BANKS -->
     <datalist id="indianBankList">
       <option value="State Bank of India (SBI)">
@@ -1308,10 +1317,17 @@ async function loadSettingsSubTab() {
 
   // Dynamic filter for superadmin
   const compFilter = document.getElementById("setCompFilter");
+  const accTermsEl = document.getElementById("accPaymentTermsContainer");
+  if (accTermsEl && typeof window.mountPaymentTermsEditor === "function") {
+    window.mountPaymentTermsEditor(accTermsEl, compId, isSuper);
+  }
   if (compFilter) {
     compFilter.addEventListener("change", () => {
       compId = compFilter.value;
       fetchBankAccounts();
+      if (accTermsEl && typeof window.mountPaymentTermsEditor === "function") {
+        window.mountPaymentTermsEditor(accTermsEl, compId, isSuper);
+      }
     });
   }
 
@@ -4668,9 +4684,11 @@ function printAssetsLiabilitiesStatement(items, summary) {
       </div>
 
       <div class="header">
-        <div class="comp-title">${esc(compName)}</div>
-        <div class="doc-title">COMPANY ASSETS & LIABILITIES STATEMENT</div>
-        <div style="font-size:11px;margin-top:2px;">As of Date: ${new Date().toLocaleDateString('en-IN')}</div>
+        ${window.renderPrintCompanyBlock(matchedComp, `
+          <div class="comp-title">${esc(compName)}</div>
+          <div class="doc-title">COMPANY ASSETS &amp; LIABILITIES STATEMENT</div>
+          <div style="font-size:11px;margin-top:2px;">As of Date: ${new Date().toLocaleDateString('en-IN')}</div>
+        `, { centered: true, size: 50 })}
       </div>
 
       <div class="grid-container">

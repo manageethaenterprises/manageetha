@@ -721,11 +721,13 @@ async function loadGSTReportSubTab() {
         </div>
 
         <div class="header">
-          <div class="company-name">${esc(compName)}</div>
-          ${compGstin ? `<div class="company-sub"><strong>GSTIN:</strong> ${esc(compGstin)}</div>` : ''}
-          <div class="report-title">AUDITOR & FINANCIAL TRANSACTIONS STATEMENT</div>
-          <div class="period-box">Period: <strong>${formatDate(sDate)}</strong> to <strong>${formatDate(eDate)}</strong> &nbsp;|&nbsp; Module: <strong>${esc(modFilter)}</strong> &nbsp;|&nbsp; Flow: <strong>${esc(flowFilter)}</strong></div>
-          <div style="font-size:10px;color:#555;margin-top:2px;">Generated on: ${new Date().toLocaleString('en-IN')}</div>
+          ${window.renderPrintCompanyBlock(compId !== "all" ? compId : compName, `
+            <div class="company-name">${esc(compName)}</div>
+            ${compGstin ? `<div class="company-sub"><strong>GSTIN:</strong> ${esc(compGstin)}</div>` : ''}
+            <div class="report-title">AUDITOR &amp; FINANCIAL TRANSACTIONS STATEMENT</div>
+            <div class="period-box">Period: <strong>${formatDate(sDate)}</strong> to <strong>${formatDate(eDate)}</strong> &nbsp;|&nbsp; Module: <strong>${esc(modFilter)}</strong> &nbsp;|&nbsp; Flow: <strong>${esc(flowFilter)}</strong></div>
+            <div style="font-size:10px;color:#555;margin-top:2px;">Generated on: ${new Date().toLocaleString('en-IN')}</div>
+          `, { centered: true, size: 52 })}
         </div>
 
         <table class="kpi-summary-table">
@@ -1459,11 +1461,13 @@ async function loadSalesReportSubTab() {
         </div>
 
         <div class="header">
-          <div class="company-name">${esc(compName)}</div>
-          ${compGstin ? `<div class="company-sub"><strong>GSTIN:</strong> ${esc(compGstin)}</div>` : ''}
-          <div class="report-title">EXECUTIVE SALES ANALYTICS & PERFORMANCE REPORT</div>
-          <div class="period-box">Period: <strong>${formatDate(sDate)}</strong> to <strong>${formatDate(eDate)}</strong></div>
-          <div style="font-size:10px;color:#555;margin-top:2px;">Generated on: ${new Date().toLocaleString('en-IN')}</div>
+          ${window.renderPrintCompanyBlock(compId !== "all" ? compId : compName, `
+            <div class="company-name">${esc(compName)}</div>
+            ${compGstin ? `<div class="company-sub"><strong>GSTIN:</strong> ${esc(compGstin)}</div>` : ''}
+            <div class="report-title">EXECUTIVE SALES ANALYTICS &amp; PERFORMANCE REPORT</div>
+            <div class="period-box">Period: <strong>${formatDate(sDate)}</strong> to <strong>${formatDate(eDate)}</strong></div>
+            <div style="font-size:10px;color:#555;margin-top:2px;">Generated on: ${new Date().toLocaleString('en-IN')}</div>
+          `, { centered: true, size: 52 })}
         </div>
 
         <table class="kpi-table">
@@ -2226,9 +2230,11 @@ window.printCashDenominationsReport = function(data, sDate, eDate, compName = "A
 </head>
 <body>
   <div class="header-box">
-    <div class="comp-name">${esc(compName)}</div>
-    <div class="doc-title">DAILY CASH REGISTER & CURRENCY DENOMINATIONS STATEMENT</div>
-    <div class="doc-period">Audit Period: ${sDate} to ${eDate} | Generated on ${new Date().toLocaleString('en-IN')}</div>
+    ${window.renderPrintCompanyBlock(compName, `
+      <div class="comp-name">${esc(compName)}</div>
+      <div class="doc-title">DAILY CASH REGISTER &amp; CURRENCY DENOMINATIONS STATEMENT</div>
+      <div class="doc-period">Audit Period: ${sDate} to ${eDate} | Generated on ${new Date().toLocaleString('en-IN')}</div>
+    `, { centered: true, size: 50 })}
   </div>
 
   <div class="kpi-row">

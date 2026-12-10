@@ -69,7 +69,7 @@ window.renderInventoryModule = async function (tabKey, container) {
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
-      'inventory', 'products', 'reorder', 'po', 'stock', 'suppliers',
+      'inventory', 'products', 'reorder', 'po', 'stock', 'stock_receipt', 'suppliers', 'inv_tasks',
       'inv_today_tasks', 'inv_suppliers', 'inv_inventory', 'inv_branch_transfer', 'branch_transfer', 'transfers',
       'inv_stock_receipt', 'inv_purchase_order', 'inv_payables', 'payables', 'inv_hsn', 'hsn_master', 'hsn', 'inv_reports'
     ],

@@ -1,5 +1,6 @@
 const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
+const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 
 module.exports = async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
@@ -1559,98 +1560,7 @@ module.exports = async function handler(req, res) {
     // ═══════════════════════════════════════════════════════════
     // SEED: DEFAULT MENU CATEGORIES & MENUS
     // ═══════════════════════════════════════════════════════════
-
-    // Seed menu categories
-    const categories = [
-      { key: 'superadmin', label: 'Superadmin Panel', icon: '🛡️', sort: 0 },
-      { key: 'accountant', label: 'Accountant Management', icon: '📊', sort: 1 },
-      { key: 'inventory', label: 'Inventory Management', icon: '📦', sort: 2 },
-      { key: 'hr', label: 'HR Management', icon: '👥', sort: 3 },
-      { key: 'sales', label: 'Sales Management', icon: '🛒', sort: 4 },
-      { key: 'service', label: 'Service Management', icon: '🔧', sort: 5 },
-      { key: 'marketing', label: 'Marketing Management', icon: '📢', sort: 6 },
-      { key: 'general', label: 'General', icon: '📋', sort: 7 },
-    ];
-    for (const c of categories) {
-      await sql`
-        INSERT INTO menu_categories (category_key, category_label, icon, sort_order)
-        VALUES (${c.key}, ${c.label}, ${c.icon}, ${c.sort})
-        ON CONFLICT (category_key) DO UPDATE SET category_label = ${c.label}, icon = ${c.icon}, sort_order = ${c.sort}
-      `;
-    }
-
-    // Seed menus
-    const menuItems = [
-      // Superadmin
-      { cat: 'superadmin', key: 'sa_dashboard', label: 'Dashboard', icon: '📈', sort: 0 },
-      { cat: 'superadmin', key: 'sa_superpanel', label: 'Super Panel', icon: '🛡️', sort: 1 },
-      { cat: 'superadmin', key: 'sa_work_mgmt', label: 'Work Management', icon: '👁️', sort: 2 },
-      { cat: 'superadmin', key: 'sa_work_schedule', label: 'Work Schedule', icon: '📅', sort: 3 },
-      { cat: 'superadmin', key: 'sa_inventory_stock', label: 'Inventory Stock', icon: '📦', sort: 4 },
-      // Accountant
-      { cat: 'accountant', key: 'acc_today_tasks', label: 'Today Tasks', icon: '📋', sort: 0 },
-      { cat: 'accountant', key: 'acc_capital', label: 'Set Capital', icon: '💰', sort: 1 },
-      { cat: 'accountant', key: 'acc_loans', label: 'Loans / Contra', icon: '🏦', sort: 2 },
-      { cat: 'accountant', key: 'acc_expenses', label: 'Expenses', icon: '💸', sort: 3 },
-      { cat: 'accountant', key: 'acc_assets_liabilities', label: 'Assets & Liabilities', icon: '🏛️', sort: 4 },
-      { cat: 'accountant', key: 'acc_settings', label: 'Settings', icon: '⚙️', sort: 5 },
-      { cat: 'accountant', key: 'rpt_auditor_gst', label: 'Reports', icon: '📊', sort: 6 },
-      // Inventory
-      { cat: 'inventory', key: 'inv_today_tasks', label: 'Today Tasks', icon: '📋', sort: 0 },
-      { cat: 'inventory', key: 'inv_suppliers', label: 'Suppliers', icon: '🚚', sort: 1 },
-      { cat: 'inventory', key: 'inv_inventory', label: 'Inventory', icon: '📦', sort: 2 },
-      { cat: 'inventory', key: 'inv_branch_transfer', label: 'Transport bw Branches', icon: '🚚', sort: 3 },
-      { cat: 'inventory', key: 'inv_purchase_order', label: 'Purchase Order / Reorder', icon: '📝', sort: 4 },
-      { cat: 'inventory', key: 'inv_stock_receipt', label: 'Purchase / Stock Receipt', icon: '📥', sort: 5 },
-      { cat: 'inventory', key: 'inv_reports', label: 'Reports', icon: '📊', sort: 6 },
-      // HR
-      { cat: 'hr', key: 'hr_today_tasks', label: 'Today Tasks', icon: '📋', sort: 0 },
-      { cat: 'hr', key: 'hr_employees', label: 'Employees', icon: '👤', sort: 1 },
-      { cat: 'hr', key: 'hr_dealers', label: 'Dealers', icon: '🏪', sort: 2 },
-      { cat: 'hr', key: 'hr_financers', label: 'Financers', icon: '🏛️', sort: 3 },
-      { cat: 'hr', key: 'hr_customers', label: 'Customers', icon: '🧑', sort: 4 },
-      { cat: 'hr', key: 'hr_attendance', label: 'Attendance', icon: '📅', sort: 5 },
-      { cat: 'hr', key: 'hr_leave_mgmt', label: 'Leave Management', icon: '🏖️', sort: 6 },
-      { cat: 'hr', key: 'hr_process_salary', label: 'Process Salaries', icon: '💵', sort: 7 },
-      { cat: 'hr', key: 'hr_advances', label: 'Salary Advances', icon: '💳', sort: 8 },
-      { cat: 'hr', key: 'hr_payslips', label: 'Payslips', icon: '🧾', sort: 9 },
-      { cat: 'hr', key: 'hr_incentives', label: 'Release Incentives', icon: '🎁', sort: 10 },
-      { cat: 'hr', key: 'hr_reports', label: 'Reports', icon: '📊', sort: 11 },
-
-      // Sales
-      { cat: 'sales', key: 'sales_today_tasks', label: 'Today Tasks', icon: '📋', sort: 0 },
-      { cat: 'sales', key: 'sales_dc_payments', label: 'Quotation, DC & Counter Bills', icon: '🚛', sort: 1 },
-      { cat: 'sales', key: 'sales_invoices', label: 'Invoices', icon: '🧾', sort: 2 },
-      { cat: 'sales', key: 'sales_receipts', label: 'Payment Receipts', icon: '🧾', sort: 3 },
-      { cat: 'sales', key: 'sales_returns', label: 'Returns', icon: '↩️', sort: 4 },
-      // Service
-      { cat: 'service', key: 'svc_today_tasks', label: 'Today Tasks', icon: '📋', sort: 0 },
-      { cat: 'service', key: 'svc_get_details', label: 'Get Details', icon: '🔍', sort: 1 },
-      { cat: 'service', key: 'svc_warranty', label: 'Warranty Services', icon: '🛡️', sort: 2 },
-      { cat: 'service', key: 'svc_paid', label: 'Paid Services', icon: '💰', sort: 3 },
-      { cat: 'service', key: 'svc_mechanics', label: 'Mechanics & Staff', icon: '🔧', sort: 4 },
-      { cat: 'service', key: 'svc_payments', label: 'Payments & Spare Parts', icon: '💸', sort: 5 },
-      { cat: 'service', key: 'svc_receipts', label: 'Receipts', icon: '🧾', sort: 6 },
-      { cat: 'service', key: 'svc_replacement', label: 'Warranty Replacement', icon: '🔄', sort: 7 },
-      // Marketing
-      { cat: 'marketing', key: 'mkt_today_tasks', label: 'Today Tasks', icon: '📋', sort: 0 },
-      { cat: 'marketing', key: 'mkt_email', label: 'Email Marketing', icon: '✉️', sort: 1 },
-      { cat: 'marketing', key: 'mkt_sms', label: 'SMS Marketing', icon: '📱', sort: 2 },
-      // General
-      { cat: 'general', key: 'gen_apply_leave', label: 'Apply Leave', icon: '🏖️', sort: 0 },
-      { cat: 'general', key: 'gen_today_tasks', label: 'Today Tasks', icon: '📋', sort: 1 },
-      { cat: 'general', key: 'gen_settings', label: 'Settings', icon: '⚙️', sort: 2 },
-    ];
-
-    for (const m of menuItems) {
-      const catRows = await sql`SELECT id FROM menu_categories WHERE category_key = ${m.cat}`;
-      const catId = catRows.length > 0 ? catRows[0].id : null;
-      await sql`
-        INSERT INTO menus (category_id, menu_key, menu_label, icon, sort_order)
-        VALUES (${catId}, ${m.key}, ${m.label}, ${m.icon}, ${m.sort})
-        ON CONFLICT (menu_key) DO UPDATE SET menu_label = ${m.label}, icon = ${m.icon}, sort_order = ${m.sort}, category_id = ${catId}
-      `;
-    }
+    await ensureMenuCatalogSynced(sql, { force: true, resetSortOrder: true });
 
     // ═══════════════════════════════════════════════════════════
     // SEED: DEFAULT SUPERADMIN USER

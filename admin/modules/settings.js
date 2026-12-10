@@ -13,10 +13,19 @@ let otpCooldownSeconds = 0;
 async function renderSettingsModule(tabKey, container) {
   const isSuperadmin = currentUser && currentUser.role === "superadmin";
 
-  let savedSubtab = localStorage.getItem("settings_active_subtab") || "profileTab";
-  if (savedSubtab === "manageUsersTab" && !isSuperadmin) {
-    savedSubtab = "profileTab";
+  const settingsTabs = [
+    { key: "gen_settings", label: "My Profile", icon: "👤", aliases: ["settings", "profile_settings", "profile", "profileTab"] },
+    { key: "gen_security", label: "Security & Password Reset (Email OTP)", icon: "🔐", aliases: ["securityTab"] },
+    ...(isSuperadmin ? [{ key: "gen_manage_users", label: "Manage User Profiles (Superadmin)", icon: "👥", aliases: ["manageUsersTab"] }] : [])
+  ];
+
+  const subBar = window.renderModuleSubTabsBar(settingsTabs, tabKey);
+  if (!subBar.activeKey) {
+    container.innerHTML = subBar.html;
+    return;
   }
+
+  const effectiveKey = subBar.activeKey;
 
   container.innerHTML = `
     <div class="card" style="padding:0;overflow:hidden;margin-bottom:20px;">
@@ -41,20 +50,8 @@ async function renderSettingsModule(tabKey, container) {
         </div>
       </div>
 
-      <!-- SUB-TABS -->
-      <div class="sub-tabs-bar" style="margin:0;padding:10px 18px 0;background:var(--bg-secondary);border-bottom:1px solid var(--border);">
-        <button class="sub-tab ${savedSubtab === 'profileTab' ? 'active' : ''}" data-subtab="profileTab">
-          👤 My Profile
-        </button>
-        <button class="sub-tab ${savedSubtab === 'securityTab' ? 'active' : ''}" data-subtab="securityTab">
-          🔐 Security & Password Reset (Email OTP)
-        </button>
-        ${isSuperadmin ? `
-        <button class="sub-tab ${savedSubtab === 'manageUsersTab' ? 'active' : ''}" data-subtab="manageUsersTab">
-          👥 Manage User Profiles (Superadmin)
-        </button>
-        ` : ''}
-      </div>
+      <!-- SUB-TABS (Synced with Sidebar Submenu & Super Panel Permissions) -->
+      ${subBar.html}
 
       <!-- SUB-CONTENT AREA -->
       <div class="sub-content-area" id="settingsSubContent" style="padding:22px;">
@@ -63,25 +60,22 @@ async function renderSettingsModule(tabKey, container) {
     </div>
   `;
 
-  // Attach subtab click handlers
+  // Attach subtab click handlers synced via switchTab
   container.querySelectorAll(".sub-tab").forEach(tab => {
     tab.addEventListener("click", () => {
-      container.querySelectorAll(".sub-tab").forEach(t => t.classList.remove("active"));
-      tab.classList.add("active");
-      const target = tab.dataset.subtab;
-      localStorage.setItem("settings_active_subtab", target);
-      if (target === "profileTab") loadProfileSubTab();
-      else if (target === "securityTab") loadSecuritySubTab();
-      else if (target === "manageUsersTab" && isSuperadmin) loadManageUsersSubTab();
+      const key = tab.dataset.tabkey;
+      if (key && window.switchTab) {
+        window.switchTab(key);
+      }
     });
   });
 
-  // Load user profile data and activate preserved subtab
+  // Load user profile data and activate matching subtab
   await fetchUserProfileData();
 
-  if (savedSubtab === "manageUsersTab" && isSuperadmin) {
+  if (effectiveKey === "gen_manage_users" && isSuperadmin) {
     loadManageUsersSubTab();
-  } else if (savedSubtab === "securityTab") {
+  } else if (effectiveKey === "gen_security") {
     loadSecuritySubTab();
   } else {
     loadProfileSubTab();
@@ -210,8 +204,12 @@ function loadProfileSubTab() {
 
   // Go to security tab button
   document.getElementById("btnGoToPasswordReset")?.addEventListener("click", () => {
-    const secTab = document.querySelector(`.sub-tab[data-subtab="securityTab"]`);
-    if (secTab) secTab.click();
+    if (window.switchTab) {
+      window.switchTab("gen_security");
+    } else {
+      const secTab = document.querySelector(`.sub-tab[data-tabkey="gen_security"]`);
+      if (secTab) secTab.click();
+    }
   });
 
   // Save profile submit
@@ -387,8 +385,12 @@ function loadSecuritySubTab() {
 
   // Go to profile button
   document.getElementById("btnGoSetEmail")?.addEventListener("click", () => {
-    const profTab = document.querySelector(`.sub-tab[data-subtab="profileTab"]`);
-    if (profTab) profTab.click();
+    if (window.switchTab) {
+      window.switchTab("gen_settings");
+    } else {
+      const profTab = document.querySelector(`.sub-tab[data-tabkey="gen_settings"]`);
+      if (profTab) profTab.click();
+    }
   });
 
   // Toggle password visibility
@@ -1122,7 +1124,11 @@ function renderAdminUsersTable() {
 
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
-    ['gen_settings', 'settings', 'profile_settings', 'profile'],
+    [
+      'gen_settings', 'gen_security', 'gen_manage_users',
+      'settings', 'profile_settings', 'profile',
+      'profileTab', 'securityTab', 'manageUsersTab'
+    ],
     renderSettingsModule
   );
 }

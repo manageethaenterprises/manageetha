@@ -35,8 +35,9 @@ window.renderAccountantModule = async function (tabKey, container) {
     { key: 'acc_loans', label: 'Loans / Contra', icon: '🏦', aliases: ['loans'] },
     { key: 'acc_expenses', label: 'Expenses', icon: '💸', aliases: ['expenses'] },
     { key: 'acc_assets_liabilities', label: 'Assets & Liabilities', icon: '🏛️', aliases: ['assets_liabilities', 'assets'] },
-    { key: 'acc_settings', label: 'Settings', icon: '⚙️', aliases: ['settings'] },
-    { key: 'rpt_auditor_gst', label: 'Reports', icon: '📊', aliases: ['reports', 'acc_reports'] }
+    { key: 'acc_settings', label: 'Settings', icon: '⚙️', aliases: [] },
+    { key: 'rpt_auditor_gst', label: 'Auditor & GST Reports', icon: '📑', aliases: ['reports', 'acc_reports', 'gst_report', 'audit', 'transactions', 'gstTab'] },
+    { key: 'rpt_sales_analytics', label: 'Sales Analytics', icon: '📊', aliases: ['sales_report', 'salesTab'] }
   ];
 
   
@@ -76,8 +77,8 @@ window.renderAccountantModule = async function (tabKey, container) {
   else if (effectiveKey === 'acc_loans') loadLoansSubTab();
   else if (effectiveKey === 'acc_assets_liabilities') loadAssetsLiabilitiesSubTab();
   else if (effectiveKey === 'acc_settings') loadSettingsSubTab();
-  else if (effectiveKey === 'rpt_auditor_gst') {
-    if (window.renderReportsModule) await window.renderReportsModule('rpt_auditor_gst', subArea);
+  else if (effectiveKey === 'rpt_auditor_gst' || effectiveKey === 'rpt_sales_analytics') {
+    if (window.renderReportsModule) await window.renderReportsModule(effectiveKey, subArea, { hideSubTabs: true });
     else loadExpensesSubTab();
   }
   else loadExpensesSubTab();
@@ -86,9 +87,11 @@ window.renderAccountantModule = async function (tabKey, container) {
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
-      'accountant', 'expenses', 'capital', 'loans', 'assets_liabilities',
-      'acc_today_tasks', 'acc_capital', 'acc_loans', 'acc_assets_liabilities',
-      'acc_expenses', 'acc_settings', 'rpt_auditor_gst'
+      'accountant', 'expenses', 'capital', 'loans', 'assets_liabilities', 'assets',
+      'acc_today_tasks', 'acc_tasks', 'acc_capital', 'acc_loans', 'acc_assets_liabilities',
+      'acc_expenses', 'acc_settings',
+      'rpt_auditor_gst', 'acc_reports', 'reports', 'gst_report', 'audit', 'transactions', 'gstTab',
+      'rpt_sales_analytics', 'sales_report', 'salesTab'
     ],
     window.renderAccountantModule
   );

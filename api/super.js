@@ -14,6 +14,7 @@ const {
   resequenceInvoices,
   getIndianFinancialYear
 } = require('../shared/companyFamily');
+const { ensureMenuCatalogSynced } = require('../shared/menuCatalog');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 
@@ -1096,14 +1097,18 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === 'menu-categories-list') {
+      await ensureMenuCatalogSynced(sql);
       const categories = await sql`
         SELECT mc.*,
-               json_agg(json_build_object(
-                 'menu_key', m.menu_key,
-                 'menu_label', m.menu_label,
-                 'icon', m.icon,
-                 'sort_order', m.sort_order
-               ) ORDER BY m.sort_order) as menus
+               COALESCE(
+                 json_agg(json_build_object(
+                   'menu_key', m.menu_key,
+                   'menu_label', m.menu_label,
+                   'icon', m.icon,
+                   'sort_order', m.sort_order
+                 ) ORDER BY m.sort_order) FILTER (WHERE m.id IS NOT NULL),
+                 '[]'::json
+               ) as menus
         FROM menu_categories mc
         LEFT JOIN menus m ON mc.id = m.category_id
         GROUP BY mc.id
@@ -1113,6 +1118,7 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === 'get-role-menu-mapping') {
+      await ensureMenuCatalogSynced(sql);
       const { role_name, company_id } = req.query;
       if (!role_name) return res.status(400).json({ error: 'role_name required' });
 
@@ -1124,6 +1130,7 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === 'get-user-menu-mapping') {
+      await ensureMenuCatalogSynced(sql);
       const { user_id } = req.query;
       if (!user_id) return res.status(400).json({ error: 'user_id required' });
 
@@ -1174,6 +1181,7 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === 'save-user-menu-mapping') {
+      await ensureMenuCatalogSynced(sql);
       const allowedRoles = ['superadmin', 'storeadmin', 'hr', 'hr_manager'];
       if (!allowedRoles.includes(user.role)) return res.status(403).json({ error: 'Access denied' });
 
@@ -1209,6 +1217,7 @@ module.exports = async function handler(req, res) {
 
     else if (action === 'save-role-menu-mapping') {
       if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
+      await ensureMenuCatalogSynced(sql);
       const { company_id, role_name, menu_keys } = req.body;
 
       if (!company_id || !role_name || !Array.isArray(menu_keys)) {
@@ -1241,6 +1250,7 @@ module.exports = async function handler(req, res) {
 
     else if (action === 'menu-reorder') {
       if (user.role !== 'superadmin') return res.status(403).json({ error: 'Superadmin access required' });
+      await ensureMenuCatalogSynced(sql);
       const { menu_orders } = req.body;
       if (!Array.isArray(menu_orders)) return res.status(400).json({ error: 'menu_orders array required' });
 

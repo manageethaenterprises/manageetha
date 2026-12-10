@@ -3,7 +3,18 @@
 // Auditor Financial Transactions Ledger & Sales Analytics
 // ═══════════════════════════════════════════════════
 
-window.renderReportsModule = async function (tabKey, container) {
+window.renderReportsModule = async function (tabKey, container, opts = {}) {
+  if (opts && opts.hideSubTabs) {
+    const cleanKey = String(tabKey || '').trim().toLowerCase();
+    container.innerHTML = `<div class="sub-content-area" id="rptSubContent"></div>`;
+    if (cleanKey === 'rpt_sales_analytics' || cleanKey === 'sales_report' || cleanKey === 'salestab') {
+      loadSalesReportSubTab();
+    } else {
+      loadGSTReportSubTab();
+    }
+    return;
+  }
+
   const reportsTabs = [
     { key: 'rpt_auditor_gst', label: 'Auditor & Financial Transactions', icon: '📑', aliases: ['gstTab', 'gst_report', 'audit', 'transactions'] },
     { key: 'rpt_sales_analytics', label: 'Sales Analytics & Performance', icon: '📊', aliases: ['salesTab', 'sales_report'] }
@@ -41,13 +52,14 @@ window.renderReportsModule = async function (tabKey, container) {
 };
 
 if (window.registerModuleRoute) {
-  window.registerModuleRoute(
-    [
-      'reports', 'gst_report', 'sales_report', 'audit', 'transactions',
-      'rpt_auditor_gst', 'rpt_sales_analytics'
-    ],
-    window.renderReportsModule
-  );
+  const reportRouteKeys = [
+    'reports', 'gst_report', 'sales_report', 'audit', 'transactions',
+    'rpt_auditor_gst', 'rpt_sales_analytics'
+  ];
+  const unclaimed = reportRouteKeys.filter(k => !window.moduleRoutes || typeof window.moduleRoutes[k] !== 'function');
+  if (unclaimed.length > 0) {
+    window.registerModuleRoute(unclaimed, window.renderReportsModule);
+  }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

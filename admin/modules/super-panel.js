@@ -7,8 +7,6 @@
 window.renderSuperPanelModule = async function (tabKey, container) {
   if (tabKey === "dashboard" || tabKey === "sa_dashboard") {
     await renderSuperDashboard(container);
-  } else if (tabKey === "superpanel" || tabKey === "sa_superpanel") {
-    await renderSuperpanelUI(container);
   } else if (tabKey === "work_management" || tabKey === "sa_work_mgmt") {
     await renderWorkManagementUI(container);
   } else if (tabKey === "work_schedule" || tabKey === "sa_work_schedule") {
@@ -20,13 +18,18 @@ window.renderSuperPanelModule = async function (tabKey, container) {
       await renderSuperDashboard(container);
     }
   } else {
-    await renderSuperDashboard(container);
+    await renderSuperpanelUI(container, tabKey);
   }
 };
 
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
-    ["dashboard", "superpanel", "work_management", "sa_dashboard", "sa_superpanel", "sa_work_mgmt", "sa_work_schedule", "sa_inventory_stock"],
+    [
+      "dashboard", "superpanel", "companies", "work_management", "work_schedule",
+      "sa_dashboard", "sa_superpanel", "sa_companies", "sa_menu_mapping", "sa_users", "sa_controls",
+      "sa_work_mgmt", "sa_work_schedule", "sa_inventory_stock",
+      "companiesTab", "menuMappingTab", "usersTab", "controlsTab"
+    ],
     window.renderSuperPanelModule
   );
 }
@@ -309,43 +312,53 @@ async function renderSuperDashboard(container) {
 // 2. SUPERPANEL (COMPANIES, ROLES, MENU MAPPINGS, USERS, CONTROLS)
 // ═══════════════════════════════════════════════════
 
-async function renderSuperpanelUI(container) {
-  const savedSubtab = localStorage.getItem("superpanel_active_subtab") || "companiesTab";
+async function renderSuperpanelUI(container, activeSubTabKey = "sa_companies") {
+  const superPanelTabs = [
+    { key: "sa_companies", label: "Companies & Branches", icon: "🏢", aliases: ["sa_superpanel", "superpanel", "companies", "companiesTab"] },
+    { key: "sa_menu_mapping", label: "Roles & Menu Permissions", icon: "🔐", aliases: ["menuMappingTab"] },
+    { key: "sa_users", label: "User Accounts", icon: "👤", aliases: ["usersTab"] },
+    { key: "sa_controls", label: "System Toggles", icon: "⚙️", aliases: ["controlsTab"] }
+  ];
+
+  const subBar = window.renderModuleSubTabsBar(superPanelTabs, activeSubTabKey);
+  if (!subBar.activeKey) {
+    container.innerHTML = subBar.html;
+    return;
+  }
+
+  const effectiveKey = subBar.activeKey;
 
   container.innerHTML = `
     <div class="card" style="padding:0;overflow:hidden;">
-      <div class="sub-tabs-bar">
-        <button class="sub-tab ${savedSubtab === 'companiesTab' ? 'active' : ''}" data-subtab="companiesTab">🏢 Companies & Branches</button>
-        <button class="sub-tab ${savedSubtab === 'menuMappingTab' ? 'active' : ''}" data-subtab="menuMappingTab">🔐 Roles & Menu Permissions</button>
-        <button class="sub-tab ${savedSubtab === 'usersTab' ? 'active' : ''}" data-subtab="usersTab">👤 User Accounts</button>
-        <button class="sub-tab ${savedSubtab === 'controlsTab' ? 'active' : ''}" data-subtab="controlsTab">⚙️ System Toggles</button>
-      </div>
-
+      ${subBar.html}
       <div class="sub-content-area" id="superpanelSubContent">
         <!-- Subcontent loaded here -->
       </div>
     </div>
   `;
 
-  // Sub-tab handling
+  // Sub-tab handling (synced 1-to-1 with sidebar submenu & URL hash)
   const buttons = container.querySelectorAll(".sub-tab");
   buttons.forEach(btn => {
     btn.addEventListener("click", () => {
-      buttons.forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      const target = btn.dataset.subtab;
-      localStorage.setItem("superpanel_active_subtab", target);
-      if (target === "companiesTab") loadCompaniesSubTab();
-      else if (target === "menuMappingTab") loadMenuMappingSubTab();
-      else if (target === "usersTab") loadUsersSubTab();
-      else if (target === "controlsTab") loadControlsSubTab();
+      const key = btn.dataset.tabkey;
+      if (key && window.switchTab) {
+        window.switchTab(key);
+      }
     });
   });
 
-  if (savedSubtab === "menuMappingTab") loadMenuMappingSubTab();
-  else if (savedSubtab === "usersTab") loadUsersSubTab();
-  else if (savedSubtab === "controlsTab") loadControlsSubTab();
-  else loadCompaniesSubTab();
+  if (effectiveKey === "sa_menu_mapping") {
+    const pendingTarget = window._pendingSuperMenuTarget;
+    window._pendingSuperMenuTarget = null;
+    loadMenuMappingSubTab(pendingTarget?.userId, pendingTarget?.compId);
+  } else if (effectiveKey === "sa_users") {
+    loadUsersSubTab();
+  } else if (effectiveKey === "sa_controls") {
+    loadControlsSubTab();
+  } else {
+    loadCompaniesSubTab();
+  }
 }
 
 // ── SubTab 1: Companies Management ──
@@ -1484,12 +1497,12 @@ async function loadUsersSubTab() {
             btn.addEventListener("click", () => {
               const userId = btn.dataset.id;
               const compId = btn.dataset.comp;
-              const menuTabBtn = document.querySelector('.sub-tab[data-subtab="menuMappingTab"]');
-              if (menuTabBtn) {
-                document.querySelectorAll(".sub-tab").forEach(b => b.classList.remove("active"));
-                menuTabBtn.classList.add("active");
+              window._pendingSuperMenuTarget = { userId, compId };
+              if (window.switchTab) {
+                window.switchTab("sa_menu_mapping");
+              } else {
+                loadMenuMappingSubTab(userId, compId);
               }
-              loadMenuMappingSubTab(userId, compId);
             });
           });
 
@@ -2629,7 +2642,7 @@ async function loadControlsSubTab() {
   window.openSuperPanelSeriesRule = (companyId, partyType = 'all', billingType = 'all') => {
     window._pendingSuperSeriesTarget = { companyId, partyType, billingType };
     if (window.switchTab) {
-      window.switchTab('sa_superpanel');
+      window.switchTab('sa_controls');
     }
   };
 

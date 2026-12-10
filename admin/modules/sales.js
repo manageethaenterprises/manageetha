@@ -54,7 +54,7 @@ window.renderSalesModule = async function (tabKey, container) {
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
-      'sales', 'pos', 'sales_history', 'invoices', 'dc',
+      'sales', 'pos', 'sales_history', 'invoices', 'dc', 'receipts', 'returns', 'sales_tasks',
       'sales_today_tasks', 'sales_dc_payments', 'sales_invoices',
       'sales_receipts', 'sales_returns'
     ],
@@ -6069,7 +6069,7 @@ async function loadSalesPOSSubTab() {
     if (window.openSuperPanelSeriesRule) {
       window.openSuperPanelSeriesRule(compIdVal, pType, bType);
     } else if (window.switchTab) {
-      window.switchTab('sa_superpanel');
+      window.switchTab('sa_controls');
     }
   });
 

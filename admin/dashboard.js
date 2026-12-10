@@ -571,7 +571,7 @@ async function initDashboard() {
       if (todayTasksMenu) switchTab(todayTasksMenu.menu_key);
       else if (currentMenus.length > 0) switchTab(currentMenus[0].menu_key);
     } else if (currentMenus.length > 0) {
-      const saDefault = currentMenus.find(m => m.menu_key === 'sa_dashboard' || m.menu_key === 'sa_superpanel') ||
+      const saDefault = currentMenus.find(m => m.menu_key === 'sa_dashboard' || m.menu_key === 'sa_companies' || m.menu_key === 'sa_superpanel') ||
                         currentMenus.find(m => !m.menu_key.includes('today_tasks')) ||
                         currentMenus[0];
       if (saDefault) switchTab(saDefault.menu_key);
@@ -719,8 +719,15 @@ function renderSidebar() {
   const groupEntries = Object.entries(grouped).filter(([, cat]) => cat.items && cat.items.length > 0);
   const savedOpen = getOpenNavGroupKeys();
   const routeKey = (activeTab || localStorage.getItem("currentRoute") || "").trim();
-  const activeCatKey = routeKey
-    ? (groupEntries.find(([, cat]) => cat.items.some((m) => (m.menu_key || "").trim() === routeKey))?.[0] || null)
+  const canonicalRouteKey = routeKey
+    ? ((typeof ALIAS_TO_CANONICAL_MAP !== "undefined" && ALIAS_TO_CANONICAL_MAP[routeKey.toLowerCase()]) || routeKey)
+    : "";
+  const canonicalRouteLower = canonicalRouteKey.toLowerCase();
+  const activeCatKey = canonicalRouteKey
+    ? (groupEntries.find(([, cat]) => cat.items.some((m) => {
+        const mk = (m.menu_key || "").trim().toLowerCase();
+        return mk === routeKey.toLowerCase() || mk === canonicalRouteLower;
+      }))?.[0] || null)
     : null;
   const singleSavedKey = (!activeCatKey && savedOpen && savedOpen.size > 0)
     ? Array.from(savedOpen).find(k => groupEntries.some(([ck]) => ck === k)) || null
@@ -733,9 +740,11 @@ function renderSidebar() {
     const safePanelId = `navGroup_${catKey.replace(/[^a-zA-Z0-9_-]/g, "_")}_${idx}`;
 
     const itemsHtml = cat.items.map((m) => {
-      const cleanKey = esc((m.menu_key || "").trim());
+      const rawKey = (m.menu_key || "").trim();
+      const cleanKey = esc(rawKey);
+      const isItemActive = Boolean(canonicalRouteLower && (rawKey.toLowerCase() === canonicalRouteLower || rawKey.toLowerCase() === routeKey.toLowerCase()));
       return `
-        <a href="#" class="nav-item" data-tab="${cleanKey}" data-cat="${esc(catKey)}" title="${esc(m.menu_label)}">
+        <a href="#" class="nav-item${isItemActive ? ' active' : ''}" data-tab="${cleanKey}" data-cat="${esc(catKey)}" title="${esc(m.menu_label)}">
           <span class="nav-icon">${esc(m.icon)}</span>
           <span class="nav-item-text">${esc(m.menu_label)}</span>
         </a>`;
@@ -839,7 +848,9 @@ window.registerModuleRoute = function (keys, renderFn) {
 };
 
 window.renderModuleTab = async function (tabKey, container) {
-  const handler = window.moduleRoutes[tabKey];
+  const clean = String(tabKey || "").trim();
+  const canonical = ALIAS_TO_CANONICAL_MAP[clean.toLowerCase()];
+  const handler = window.moduleRoutes[clean] || (canonical && window.moduleRoutes[canonical]);
   if (typeof handler === "function") {
     await handler(tabKey, container);
   } else {
@@ -904,8 +915,8 @@ const ALIAS_TO_CANONICAL_MAP = {
   'acc_loans': 'acc_loans', 'loans': 'acc_loans',
   'acc_expenses': 'acc_expenses', 'expenses': 'acc_expenses',
   'acc_assets_liabilities': 'acc_assets_liabilities', 'assets_liabilities': 'acc_assets_liabilities', 'assets': 'acc_assets_liabilities',
-  'acc_settings': 'acc_settings', 'settings': 'acc_settings',
-  'rpt_auditor_gst': 'rpt_auditor_gst', 'acc_reports': 'rpt_auditor_gst', 'gst_report': 'rpt_auditor_gst', 'audit': 'rpt_auditor_gst',
+  'acc_settings': 'acc_settings',
+  'rpt_auditor_gst': 'rpt_auditor_gst', 'acc_reports': 'rpt_auditor_gst', 'gst_report': 'rpt_auditor_gst', 'audit': 'rpt_auditor_gst', 'transactions': 'rpt_auditor_gst', 'reports': 'rpt_auditor_gst', 'gsttab': 'rpt_auditor_gst',
 
   // Marketing
   'mkt_today_tasks': 'mkt_today_tasks', 'mkt_tasks': 'mkt_today_tasks',
@@ -915,21 +926,27 @@ const ALIAS_TO_CANONICAL_MAP = {
   'mkt_logs': 'mkt_logs', 'logs': 'mkt_logs',
   'mkt_sms': 'mkt_sms', 'sms': 'mkt_sms',
 
-  // Reports
-  'rpt_sales_analytics': 'rpt_sales_analytics', 'sales_report': 'rpt_sales_analytics',
+  // Accountant Reports / Sales Analytics
+  'rpt_sales_analytics': 'rpt_sales_analytics', 'sales_report': 'rpt_sales_analytics', 'salestab': 'rpt_sales_analytics',
 
   // Superadmin
-  'sa_dashboard': 'sa_dashboard',
-  'sa_superpanel': 'sa_superpanel',
-  'sa_work_mgmt': 'sa_work_mgmt',
-  'sa_work_schedule': 'sa_work_schedule',
+  'sa_dashboard': 'sa_dashboard', 'dashboard': 'sa_dashboard',
+  'sa_companies': 'sa_companies', 'sa_superpanel': 'sa_companies', 'superpanel': 'sa_companies', 'companies': 'sa_companies', 'companiestab': 'sa_companies',
+  'sa_menu_mapping': 'sa_menu_mapping', 'menumappingtab': 'sa_menu_mapping',
+  'sa_users': 'sa_users', 'userstab': 'sa_users',
+  'sa_controls': 'sa_controls', 'controlstab': 'sa_controls',
+  'sa_work_mgmt': 'sa_work_mgmt', 'work_management': 'sa_work_mgmt',
+  'sa_work_schedule': 'sa_work_schedule', 'work_schedule': 'sa_work_schedule',
   'sa_inventory_stock': 'sa_inventory_stock',
 
   // General
   'gen_today_tasks': 'gen_today_tasks', 'today_tasks': 'gen_today_tasks',
   'gen_apply_leave': 'gen_apply_leave', 'apply_leave': 'gen_apply_leave',
-  'gen_settings': 'gen_settings', 'profile_settings': 'gen_settings', 'profile': 'gen_settings'
+  'gen_settings': 'gen_settings', 'settings': 'gen_settings', 'profile_settings': 'gen_settings', 'profile': 'gen_settings', 'profiletab': 'gen_settings',
+  'gen_security': 'gen_security', 'securitytab': 'gen_security',
+  'gen_manage_users': 'gen_manage_users', 'manageuserstab': 'gen_manage_users'
 };
+window.ALIAS_TO_CANONICAL_MAP = ALIAS_TO_CANONICAL_MAP;
 
 window.hasMenuAccess = function (tabOrMenuKey) {
   if (!tabOrMenuKey) return false;
@@ -945,8 +962,8 @@ window.hasMenuAccess = function (tabOrMenuKey) {
 
   const clean = String(tabOrMenuKey).trim().toLowerCase();
 
-  // Settings & Profile accessible to all authenticated users
-  if (['gen_settings', 'profile_settings', 'profile'].includes(clean)) {
+  // My Profile Settings is always accessible to authenticated users
+  if (['gen_settings', 'profile_settings', 'profile', 'profiletab'].includes(clean)) {
     return true;
   }
 
@@ -958,7 +975,7 @@ window.hasMenuAccess = function (tabOrMenuKey) {
     return true;
   }
 
-  // 2. Canonical & alias match
+  // 2. Canonical & alias match (strictly controlled per configured menu key in Super Panel)
   const canonical = ALIAS_TO_CANONICAL_MAP[clean];
   if (canonical) {
     if (menus.some(m => {
@@ -966,20 +983,6 @@ window.hasMenuAccess = function (tabOrMenuKey) {
       return mk === canonical || ALIAS_TO_CANONICAL_MAP[mk] === canonical;
     })) {
       return true;
-    }
-
-    // Secondary parent-permission check for subtabs without distinct seeding
-    if (canonical === 'inv_payables') {
-      return menus.some(m => ['inv_suppliers', 'inv_payables'].includes((m.menu_key || '').toLowerCase()));
-    }
-    if (canonical === 'inv_hsn') {
-      return menus.some(m => ['inv_inventory', 'inv_hsn'].includes((m.menu_key || '').toLowerCase()));
-    }
-    if (['mkt_templates', 'mkt_smtp', 'mkt_logs'].includes(canonical)) {
-      return menus.some(m => ['mkt_email', canonical].includes((m.menu_key || '').toLowerCase()));
-    }
-    if (canonical === 'gen_apply_leave') {
-      return menus.some(m => ['hr_leave_mgmt', 'gen_apply_leave'].includes((m.menu_key || '').toLowerCase()));
     }
   }
 
@@ -1030,11 +1033,14 @@ window.renderModuleSubTabsBar = function (allTabs, activeKey) {
   }
 
   // Find which permitted tab should be active
-  let activeTab = permitted.find(t => t.key === activeKey);
-  if (!activeTab && activeKey) {
+  const cleanActive = String(activeKey || '').trim().toLowerCase();
+  const canonicalActive = (cleanActive && ALIAS_TO_CANONICAL_MAP[cleanActive]) || cleanActive;
+  let activeTab = permitted.find(t => String(t.key || '').toLowerCase() === cleanActive);
+  if (!activeTab && cleanActive) {
     activeTab = permitted.find(t => {
+      if (String(t.key || '').toLowerCase() === canonicalActive) return true;
       if (t.aliases && Array.isArray(t.aliases)) {
-        return t.aliases.includes(activeKey);
+        return t.aliases.some(a => String(a).toLowerCase() === cleanActive || String(a).toLowerCase() === canonicalActive);
       }
       return false;
     });
@@ -1093,10 +1099,13 @@ function switchTab(tabKey) {
   }
 
   
-  activeTab = cleanKey;
-  localStorage.setItem("currentRoute", cleanKey);
-  if (location.hash !== `#${cleanKey}`) {
-    try { history.replaceState(null, '', `#${cleanKey}`); } catch (e) { location.hash = cleanKey; }
+  const canonicalKey = ALIAS_TO_CANONICAL_MAP[cleanKey.toLowerCase()] || cleanKey;
+  const routeToPersist = document.querySelector(`.nav-item[data-tab="${cleanKey}"]`) ? cleanKey : canonicalKey;
+
+  activeTab = routeToPersist;
+  localStorage.setItem("currentRoute", routeToPersist);
+  if (location.hash !== `#${routeToPersist}`) {
+    try { history.replaceState(null, '', `#${routeToPersist}`); } catch (e) { location.hash = routeToPersist; }
   }
 
   const contentArea = document.getElementById("contentArea");
@@ -1104,17 +1113,17 @@ function switchTab(tabKey) {
   // Update sidebar active item & ensure its dropdown group is opened
   document.querySelectorAll(".nav-item").forEach((el) => el.classList.remove("active"));
 
+  const cleanLower = cleanKey.toLowerCase();
+  const canonicalLower = canonicalKey.toLowerCase();
   let activeNav = document.querySelector(`.nav-item[data-tab="${cleanKey}"]`);
+  if (!activeNav && canonicalKey !== cleanKey) {
+    activeNav = document.querySelector(`.nav-item[data-tab="${canonicalKey}"]`);
+  }
   if (!activeNav) {
     document.querySelectorAll(".nav-item[data-tab]").forEach(navEl => {
-      const dt = (navEl.dataset.tab || "").trim();
-      if (dt === cleanKey) activeNav = navEl;
+      const dt = (navEl.dataset.tab || "").trim().toLowerCase();
+      if (dt === cleanLower || dt === canonicalLower) activeNav = navEl;
     });
-  }
-  if (!activeNav && ['rpt_auditor_gst', 'rpt_sales_analytics', 'acc_reports', 'reports'].includes(cleanKey)) {
-    activeNav = document.querySelector(`.nav-item[data-tab*="rpt_auditor_gst"]`) || 
-                document.querySelector(`.nav-item[data-tab*="acc_reports"]`) || 
-                document.querySelector(`.nav-item[data-tab="reports"]`);
   }
 
   if (activeNav) {
@@ -1137,14 +1146,26 @@ function switchTab(tabKey) {
     displayTitle = activeNav.querySelector(".nav-item-text")?.textContent.trim() || activeNav.textContent.trim();
   } else {
     const knownTitles = {
-      'rpt_auditor_gst': 'Account Reports',
-      'rpt_sales_analytics': 'Account Reports',
-      'acc_reports': 'Account Reports',
-      'reports': 'Reports',
+      'rpt_auditor_gst': 'Auditor & GST Reports',
+      'rpt_sales_analytics': 'Sales Analytics',
+      'acc_reports': 'Auditor & GST Reports',
+      'reports': 'Auditor & GST Reports',
       'inv_reports': 'Inventory Reports',
+      'inv_payables': 'Supplier Payables & Interest',
+      'inv_hsn': 'HSN Master / GST Rates',
+      'mkt_templates': 'Email Templates',
+      'mkt_smtp': 'SMTP Server Settings',
+      'mkt_logs': 'Sent Email Audit Logs',
+      'sa_companies': 'Companies & Branches',
+      'sa_menu_mapping': 'Roles & Menu Permissions',
+      'sa_users': 'User Accounts',
+      'sa_controls': 'System Toggles',
+      'gen_settings': 'My Profile',
+      'gen_security': 'Security & Password Reset',
+      'gen_manage_users': 'Manage User Profiles',
       'hr_reports': 'HR Reports'
     };
-    displayTitle = knownTitles[cleanKey] || cleanKey.replace(/^(sa_|acc_|inv_|hr_|sales_|svc_|rpt_)/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    displayTitle = knownTitles[canonicalLower] || knownTitles[cleanKey] || canonicalKey.replace(/^(sa_|acc_|inv_|hr_|sales_|svc_|rpt_|mkt_|gen_)/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
   }
   document.getElementById("pageTitle").textContent = displayTitle;
 
@@ -1187,7 +1208,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v3";
+const ERP_MODULE_VERSION = "20261210_v4";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1198,9 +1219,9 @@ function loadModules() {
     "/admin/modules/inventory.js",
     "/admin/modules/sales.js",
     "/admin/modules/services.js",
+    "/admin/modules/reports.js",
     "/admin/modules/accountant.js",
     "/admin/modules/marketing.js",
-    "/admin/modules/reports.js",
     "/admin/modules/settings.js",
   ];
 

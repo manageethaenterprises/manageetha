@@ -58,7 +58,8 @@ window.renderServicesModule = async function (tabKey, container) {
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
-      'service', 'service_jobs', 'mechanics',
+      'service', 'service_jobs', 'mechanics', 'svc_tasks', 'get_details',
+      'warranty', 'paid', 'staff', 'payments', 'replacement',
       'svc_today_tasks', 'svc_get_details', 'svc_warranty',
       'svc_paid', 'svc_mechanics', 'svc_payments', 'svc_receipts', 'svc_replacement'
     ],

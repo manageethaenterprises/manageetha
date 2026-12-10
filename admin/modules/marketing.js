@@ -65,7 +65,7 @@ window.renderMarketingModule = async function (tabKey, container) {
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
-      'marketing', 'sms', 'email',
+      'marketing', 'sms', 'email', 'mkt_tasks', 'templates', 'smtp', 'logs',
       'mkt_today_tasks', 'mkt_email', 'mkt_templates', 'mkt_sms', 'mkt_smtp', 'mkt_logs'
     ],
     window.renderMarketingModule

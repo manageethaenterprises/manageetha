@@ -77,7 +77,8 @@ window.renderHRModule = async function (tabKey, container) {
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
-      'hr', 'employees', 'dealers', 'financers', 'customers', 'attendance', 'leaves', 'payroll', 'advances', 'payslips', 'incentives',
+      'hr', 'hr_tasks', 'employees', 'dealers', 'financers', 'customers', 'attendance',
+      'leaves', 'leave_mgmt', 'payroll', 'process_salary', 'salary', 'advances', 'payslips', 'incentives',
       'hr_today_tasks', 'hr_employees', 'hr_dealers', 'hr_financers', 'hr_customers',
       'hr_attendance', 'hr_leave_mgmt', 'hr_process_salary', 'hr_advances', 'hr_payslips',
       'hr_reports', 'hr_incentives', 'gen_apply_leave'

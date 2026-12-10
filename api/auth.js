@@ -2,6 +2,7 @@ const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { handleSettings } = require("../shared/settingsHandler");
+const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -266,6 +267,8 @@ function getISTTime(d = new Date()) {
       }
       const user = userRows[0];
 
+      await ensureMenuCatalogSynced(sql);
+
       // Get mapped menus for this user (supports custom per-user menu configuration or role defaults)
       let mappedMenus = [];
       if (user.role === "superadmin") {
@@ -301,7 +304,7 @@ function getISTTime(d = new Date()) {
       } else if (user.company_id) {
         // Role default mapping
         mappedMenus = await sql`
-          SELECT rmm.menu_key, rmm.menu_label, rmm.menu_icon as icon,
+          SELECT rmm.menu_key, COALESCE(m.menu_label, rmm.menu_label) as menu_label, COALESCE(m.icon, rmm.menu_icon) as icon,
                  mc.category_key, mc.category_label, mc.icon as category_icon
           FROM role_menu_mappings rmm
           LEFT JOIN menus m ON rmm.menu_key = m.menu_key
@@ -311,12 +314,12 @@ function getISTTime(d = new Date()) {
         `;
       }
 
-      // Ensure 'gen_settings' (Settings in General menu) is always present for all users
+      // Ensure 'gen_settings' (My Profile in General menu) is always present for all users
       if (!mappedMenus.some(m => (m.menu_key || '').trim().toLowerCase() === 'gen_settings')) {
         mappedMenus.push({
           menu_key: 'gen_settings',
-          menu_label: 'Settings',
-          icon: '⚙️',
+          menu_label: 'My Profile',
+          icon: '👤',
           category_key: 'general',
           category_label: 'General',
           category_icon: '📋'

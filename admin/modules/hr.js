@@ -1233,12 +1233,7 @@ async function loaddealersSubTab() {
         <div style="font-size:12px;color:var(--text3);margin-top:2px;">Share dealers across branches of the same company or maintain separate branch-specific dealers.</div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <select id="dealerScopeFilter" class="form-select" style="max-width:185px;font-size:12.5px;padding:6px 10px;">
-          <option value="all">🔗 All Visible Scope</option>
-          <option value="shared">🏢 Shared (All Branches)</option>
-          <option value="separate">📍 Branch-Specific Only</option>
-        </select>
-        <input type="text" id="dealerSearchInp" class="form-input" placeholder="🔍 Search dealer, GSTIN, phone, contact..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:250px;max-width:100%;">
+        <input type="text" id="dealerSearchInp" class="form-input" placeholder="🔍 Search dealer, GSTIN, phone, contact..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:280px;max-width:100%;">
         <button class="btn btn-outline" id="addDealerLedgerHeaderBtn" style="font-weight:600;"><i class="fas fa-book-open me-1"></i>+ Ledger Entry</button>
         ${canAddEditdealer ? `<button class="btn btn-primary" id="adddealerBtn">+ Add Dealer (with GST & Finance)</button>` : ''}
       </div>
@@ -1639,11 +1634,7 @@ async function loaddealersSubTab() {
     if (!tbody) return;
 
     const query = (document.getElementById("dealerSearchInp")?.value || "").toLowerCase().trim();
-    const scopeFilter = document.getElementById("dealerScopeFilter")?.value || "all";
     const filtered = allDealersData.filter(v => {
-      const isShared = v.share_across_branches !== false;
-      if (scopeFilter === "shared" && !isShared) return false;
-      if (scopeFilter === "separate" && isShared) return false;
       if (!query) return true;
       const haystack = [
         v.legal_name,
@@ -1754,10 +1745,6 @@ async function loaddealersSubTab() {
   }
 
   on("dealerSearchInp", "input", () => {
-    renderDealersTable();
-  });
-
-  on("dealerScopeFilter", "change", () => {
     renderDealersTable();
   });
 

@@ -659,8 +659,19 @@ function saveOpenNavGroupKeys(keysSet) {
   } catch (_) {}
 }
 
-function setNavGroupOpen(groupEl, shouldOpen, persist = true) {
+function setNavGroupOpen(groupEl, shouldOpen, persist = true, collapseOthers = true) {
   if (!groupEl) return;
+  if (shouldOpen && collapseOthers) {
+    document.querySelectorAll("#sidebarNav .nav-group").forEach((otherEl) => {
+      if (otherEl !== groupEl) {
+        otherEl.classList.remove("is-open");
+        const oBtn = otherEl.querySelector(".nav-category");
+        const oPanel = otherEl.querySelector(".nav-group-items");
+        if (oBtn) oBtn.setAttribute("aria-expanded", "false");
+        if (oPanel) oPanel.setAttribute("aria-hidden", "true");
+      }
+    });
+  }
   groupEl.classList.toggle("is-open", shouldOpen);
   const btn = groupEl.querySelector(".nav-category");
   const panel = groupEl.querySelector(".nav-group-items");
@@ -708,13 +719,17 @@ function renderSidebar() {
   const groupEntries = Object.entries(grouped).filter(([, cat]) => cat.items && cat.items.length > 0);
   const savedOpen = getOpenNavGroupKeys();
   const routeKey = (activeTab || localStorage.getItem("currentRoute") || "").trim();
+  const activeCatKey = routeKey
+    ? (groupEntries.find(([, cat]) => cat.items.some((m) => (m.menu_key || "").trim() === routeKey))?.[0] || null)
+    : null;
+  const singleSavedKey = (!activeCatKey && savedOpen && savedOpen.size > 0)
+    ? Array.from(savedOpen).find(k => groupEntries.some(([ck]) => ck === k)) || null
+    : null;
+  const targetOpenCat = activeCatKey || singleSavedKey || (!routeKey && groupEntries[0]?.[0]) || null;
 
   let html = "";
   groupEntries.forEach(([catKey, cat], idx) => {
-    const hasActiveItem = routeKey && cat.items.some((m) => (m.menu_key || "").trim() === routeKey);
-    const shouldOpen = savedOpen !== null
-      ? (savedOpen.has(catKey) || hasActiveItem)
-      : (hasActiveItem || (!routeKey && idx === 0));
+    const shouldOpen = (targetOpenCat !== null && catKey === targetOpenCat);
     const safePanelId = `navGroup_${catKey.replace(/[^a-zA-Z0-9_-]/g, "_")}_${idx}`;
 
     const itemsHtml = cat.items.map((m) => {
@@ -746,13 +761,13 @@ function renderSidebar() {
   html += `<a href="#" class="nav-item" id="navLogout" title="Logout"><span class="nav-icon">🚪</span> <span class="nav-item-text">Logout</span></a>`;
   nav.innerHTML = html;
 
-  // Collapsible group dropdown handlers
+  // Collapsible group dropdown handlers (accordion: only clicked category remains open)
   nav.querySelectorAll(".nav-category").forEach((catBtn) => {
     catBtn.addEventListener("click", () => {
       const groupEl = catBtn.closest(".nav-group");
       if (!groupEl) return;
       const isOpen = groupEl.classList.contains("is-open");
-      setNavGroupOpen(groupEl, !isOpen, true);
+      setNavGroupOpen(groupEl, !isOpen, true, true);
     });
   });
 
@@ -1106,8 +1121,8 @@ function switchTab(tabKey) {
     activeNav.classList.add("active");
 
     const parentGroup = activeNav.closest(".nav-group");
-    if (parentGroup && !parentGroup.classList.contains("is-open")) {
-      setNavGroupOpen(parentGroup, true, true);
+    if (parentGroup) {
+      setNavGroupOpen(parentGroup, true, true, true);
     }
 
     // Auto scroll active menu item into view in sidebarNav
@@ -1172,7 +1187,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v2";
+const ERP_MODULE_VERSION = "20261210_v3";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

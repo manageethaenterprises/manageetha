@@ -2486,13 +2486,7 @@ async function loadSuppliersSubTab() {
           ${isSuper ? '<option value="all">-- All Companies --</option>' : ''}
           ${compOptionsHtml}
         </select>
-        <select id="supScopeFilter" class="form-select" style="max-width:175px;font-size:12.5px;padding:6px 10px;" title="Filter by branch sharing or in-house status">
-          <option value="all">🔗 All Visible Scope</option>
-          <option value="shared">🏢 Shared (All Branches)</option>
-          <option value="inhouse">🏭 In-House Suppliers</option>
-          <option value="separate">📍 Branch-Specific Only</option>
-        </select>
-        <input type="text" id="supSearchInp" class="form-input" placeholder="🔍 Search legal name, GSTIN, location, contact, email..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:250px;">
+        <input type="text" id="supSearchInp" class="form-input" placeholder="🔍 Search legal name, GSTIN, location, contact, email..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:280px;">
         <button class="btn btn-outline" id="addSupLedgerHeaderBtn" style="font-weight:600;"><i class="fas fa-book-open me-1"></i>+ Ledger Entry</button>
         <button class="btn btn-primary" id="addSupMainBtn">+ Register New Supplier</button>
       </div>
@@ -2551,18 +2545,13 @@ async function loadSuppliersSubTab() {
 
     const searchTerm = (document.getElementById("supSearchInp")?.value || "").toLowerCase().trim();
     const compFilter = document.getElementById("supCompanyFilter")?.value || "all";
-    const scopeFilter = document.getElementById("supScopeFilter")?.value || "all";
 
     let filtered = allSuppliersList.filter(s => {
       const isShared = s.share_across_branches !== false;
-      const isInhouse = Boolean(s.is_inhouse);
       // Backend already scoped by company family; only exclude non-shared records from other branches
       if (compFilter !== "all" && s.company_id && String(s.company_id) !== String(compFilter) && !isShared) {
         return false;
       }
-      if (scopeFilter === "shared" && !isShared) return false;
-      if (scopeFilter === "inhouse" && !isInhouse) return false;
-      if (scopeFilter === "separate" && isShared) return false;
       if (!searchTerm) return true;
 
       let contactsStr = "";
@@ -2758,7 +2747,6 @@ async function loadSuppliersSubTab() {
   });
 
   on("supSearchInp", "input", renderSuppliersTable);
-  on("supScopeFilter", "change", renderSuppliersTable);
   on("supCompanyFilter", "change", () => fetchSuppliers());
   on("addSupLedgerHeaderBtn", "click", () => openEntityLedgerEntryModal("supplier", null, () => fetchSuppliers()));
   on("addSupMainBtn", "click", async function () {

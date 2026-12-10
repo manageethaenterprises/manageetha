@@ -5,6 +5,12 @@ const { handleSettings } = require("../shared/settingsHandler");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
+let usersLogoutColChecked = false;
+async function ensureUsersLogoutCol(sql) {
+  if (usersLogoutColChecked) return;
+  try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_logout_at TIMESTAMP`; } catch (e) {}
+  usersLogoutColChecked = true;
+}
 
 module.exports = async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
@@ -72,7 +78,7 @@ module.exports = async function handler(req, res) {
       }
 
       // Update last login
-      try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_logout_at TIMESTAMP`; } catch (e) {}
+      await ensureUsersLogoutCol(sql);
       await sql`UPDATE users SET last_login_at = NOW(), last_logout_at = NULL WHERE id = ${user.id}`;
 
 function getISTDate(d = new Date()) {
@@ -139,33 +145,36 @@ function getISTTime(d = new Date()) {
       const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: "24h" });
 
       // Get companies list (all for superadmin, assigned company + branches for others)
+      const menusOnly = String(req.query.menus_only || "") === "1";
       let companies = [];
-      if (user.role === "superadmin") {
-        companies = await sql`
-          SELECT * FROM companies ORDER BY name ASC
-        `;
-      } else if (user.company_id) {
-        const userCompId = parseInt(user.company_id);
-        const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
-        const uComp = compRows[0];
-        const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
-        const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
+      if (!menusOnly) {
+        if (user.role === "superadmin") {
+          companies = await sql`
+            SELECT * FROM companies ORDER BY name ASC
+          `;
+        } else if (user.company_id) {
+          const userCompId = parseInt(user.company_id);
+          const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
+          const uComp = compRows[0];
+          const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
+          const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
 
-        if (gstinVal) {
-          companies = await sql`
-            SELECT * FROM companies 
-            WHERE id = ${rootId}
-               OR parent_company_id = ${rootId}
-               OR (gstin IS NOT NULL AND gstin != '' AND LOWER(TRIM(gstin)) = LOWER(TRIM(${gstinVal})))
-            ORDER BY id ASC
-          `;
-        } else {
-          companies = await sql`
-            SELECT * FROM companies 
-            WHERE id = ${rootId}
-               OR parent_company_id = ${rootId}
-            ORDER BY id ASC
-          `;
+          if (gstinVal) {
+            companies = await sql`
+              SELECT * FROM companies 
+              WHERE id = ${rootId}
+                 OR parent_company_id = ${rootId}
+                 OR (gstin IS NOT NULL AND gstin != '' AND LOWER(TRIM(gstin)) = LOWER(TRIM(${gstinVal})))
+              ORDER BY id ASC
+            `;
+          } else {
+            companies = await sql`
+              SELECT * FROM companies 
+              WHERE id = ${rootId}
+                 OR parent_company_id = ${rootId}
+              ORDER BY id ASC
+            `;
+          }
         }
       }
 
@@ -229,7 +238,7 @@ function getISTTime(d = new Date()) {
       }
 
       if (userId) {
-        try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_logout_at TIMESTAMP`; } catch (e) {}
+        await ensureUsersLogoutCol(sql);
         await sql`UPDATE users SET last_logout_at = NOW() WHERE id = ${userId}`;
       }
       return res.status(200).json({ success: true, message: "Logged out successfully" });
@@ -327,33 +336,36 @@ function getISTTime(d = new Date()) {
       }
 
       // Send companies (all for superadmin, assigned company + branches for others)
+      const menusOnly = String(req.query.menus_only || "") === "1";
       let companies = [];
-      if (user.role === "superadmin") {
-        companies = await sql`
-          SELECT * FROM companies ORDER BY name ASC
-        `;
-      } else if (user.company_id) {
-        const userCompId = parseInt(user.company_id);
-        const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
-        const uComp = compRows[0];
-        const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
-        const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
+      if (!menusOnly) {
+        if (user.role === "superadmin") {
+          companies = await sql`
+            SELECT * FROM companies ORDER BY name ASC
+          `;
+        } else if (user.company_id) {
+          const userCompId = parseInt(user.company_id);
+          const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
+          const uComp = compRows[0];
+          const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
+          const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
 
-        if (gstinVal) {
-          companies = await sql`
-            SELECT * FROM companies 
-            WHERE id = ${rootId}
-               OR parent_company_id = ${rootId}
-               OR (gstin IS NOT NULL AND gstin != '' AND LOWER(TRIM(gstin)) = LOWER(TRIM(${gstinVal})))
-            ORDER BY id ASC
-          `;
-        } else {
-          companies = await sql`
-            SELECT * FROM companies 
-            WHERE id = ${rootId}
-               OR parent_company_id = ${rootId}
-            ORDER BY id ASC
-          `;
+          if (gstinVal) {
+            companies = await sql`
+              SELECT * FROM companies 
+              WHERE id = ${rootId}
+                 OR parent_company_id = ${rootId}
+                 OR (gstin IS NOT NULL AND gstin != '' AND LOWER(TRIM(gstin)) = LOWER(TRIM(${gstinVal})))
+              ORDER BY id ASC
+            `;
+          } else {
+            companies = await sql`
+              SELECT * FROM companies 
+              WHERE id = ${rootId}
+                 OR parent_company_id = ${rootId}
+              ORDER BY id ASC
+            `;
+          }
         }
       }
 

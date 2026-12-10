@@ -1388,8 +1388,8 @@ async function loaddealersSubTab() {
                   <input type="date" id="vOpeningBalanceDate" class="form-input">
                 </div>
                 <div class="form-group">
-                  <label class="form-label">Upload Proof Document (PDF / Image)</label>
-                  <input type="file" id="vOpeningBalanceDocFile" class="form-input" accept="image/*,application/pdf">
+                  <label class="form-label">Upload Proof Document (PDF / Image &lt; 10 MB)</label>
+                  <input type="file" id="vOpeningBalanceDocFile" class="form-input" accept="application/pdf,image/png,image/jpeg,image/webp">
                   <div id="vDocPreviewArea" style="margin-top:4px;"></div>
                 </div>
                 <div class="form-group" style="grid-column: span 2;">
@@ -1409,7 +1409,8 @@ async function loaddealersSubTab() {
     </div>
   `;
 
-  let vOpeningBalanceDocBase64 = "";
+  let vOpeningBalanceDocBase64 = undefined;
+  let vOpeningBalanceDocDirty = false;
 
   function populatedealerCompanySelect(selectedId) {
     const compSelect = document.getElementById("vCompanySelect");
@@ -1542,12 +1543,13 @@ async function loaddealersSubTab() {
         document.getElementById("vOpeningBalanceDate").value = v.opening_balance_date || "";
         document.getElementById("vOpeningBalanceNotes").value = v.opening_balance_notes || "";
         
-        vOpeningBalanceDocBase64 = v.opening_balance_doc || "";
+        vOpeningBalanceDocBase64 = undefined;
+        vOpeningBalanceDocDirty = false;
         document.getElementById("vOpeningBalanceDocFile").value = "";
         const previewEl = document.getElementById("vDocPreviewArea");
         if (previewEl) {
-          if (v.opening_balance_doc) {
-            previewEl.innerHTML = `<span class="badge badge-info">📄 Existing Doc Attached</span> <a href="${API_BASE}/inventory?action=view-doc&type=dealer&id=${v.id}" target="_blank" style="font-size:11px;" class="ms-1">View Document</a>`;
+          if (v.has_opening_doc || v.opening_balance_doc) {
+            previewEl.innerHTML = `<span class="badge badge-info">📄 Existing Doc Attached</span> <button type="button" class="btn btn-xs btn-outline ms-1" onclick="window.openSecureErpDocument('${API_BASE}/employees?action=view-doc&type=dealer&id=${v.id}', 'Dealer_Opening_Doc_${v.id}')" style="font-size:11px;padding:2px 6px;">View Document</button>`;
           } else {
             previewEl.innerHTML = `<span class="text-muted" style="font-size:11px;">No file uploaded</span>`;
           }
@@ -1588,6 +1590,7 @@ async function loaddealersSubTab() {
         document.getElementById("vOpeningBalanceDate").value = "";
         document.getElementById("vOpeningBalanceNotes").value = "";
         vOpeningBalanceDocBase64 = "";
+        vOpeningBalanceDocDirty = false;
         document.getElementById("vOpeningBalanceDocFile").value = "";
         const previewEl = document.getElementById("vDocPreviewArea");
         if (previewEl) previewEl.innerHTML = `<span class="text-muted" style="font-size:11px;">Independent branch opening balance (starts at ₹0)</span>`;
@@ -1683,8 +1686,8 @@ async function loaddealersSubTab() {
           ${v.opening_balance_date ? `<div style="font-size:11px;color:var(--text3);">${v.opening_balance_date}</div>` : ''}
         ` : '<span class="text-muted">₹0.00</span>';
 
-        const docBtn = v.opening_balance_doc ? `
-          <a href="${API_BASE}/inventory?action=view-doc&type=dealer&id=${v.id}" target="_blank" class="btn btn-xs btn-outline" style="padding:2px 6px;font-size:11px;" title="View Opening Balance Proof Document">📄 View Doc</a>
+        const docBtn = (v.has_opening_doc || v.opening_balance_doc) ? `
+          <button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/employees?action=view-doc&type=dealer&id=${v.id}', 'Dealer_Opening_Doc_${v.id}')" style="padding:2px 6px;font-size:11px;" title="View Opening Balance Proof Document">📄 View Doc</button>
         ` : '<span class="text-muted" style="font-size:11px;">No Doc</span>';
 
         const isSharedDealer = v.share_across_branches !== false;
@@ -1764,6 +1767,7 @@ async function loaddealersSubTab() {
     const shareChk = document.getElementById("vShareAcrossBranches");
     if (shareChk) shareChk.checked = true;
     vOpeningBalanceDocBase64 = "";
+    vOpeningBalanceDocDirty = false;
     const previewEl = document.getElementById("vDocPreviewArea");
     if (previewEl) previewEl.innerHTML = "";
 
@@ -1791,23 +1795,25 @@ async function loaddealersSubTab() {
     }
   });
 
-  on("vOpeningBalanceDocFile", "change", (e) => {
+  on("vOpeningBalanceDocFile", "change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      showToast("File size should not exceed 5MB", "error");
-      e.target.value = "";
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      vOpeningBalanceDocBase64 = evt.target.result;
+    try {
+      const prepared = await window.prepareSafeUploadDocument(file, {
+        mode: "doc_or_image",
+        maxDim: 1600,
+        quality: 0.84
+      });
+      vOpeningBalanceDocBase64 = prepared.dataUrl;
+      vOpeningBalanceDocDirty = true;
       const previewEl = document.getElementById("vDocPreviewArea");
       if (previewEl) {
-        previewEl.innerHTML = `<span class="badge badge-success">✓ ${esc(file.name)} (${(file.size/1024).toFixed(1)} KB)</span>`;
+        previewEl.innerHTML = `<span class="badge badge-success">✓ ${esc(file.name)} (${(prepared.bytes/1024).toFixed(1)} KB optimized)</span>`;
       }
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      e.target.value = "";
+      showToast(err.message || "Blocked unsafe file upload", "error");
+    }
   });
 
   on("dealerForm", "submit", async (e) => {
@@ -1857,7 +1863,7 @@ async function loaddealersSubTab() {
       opening_balance_type: document.getElementById("vOpeningBalanceType").value,
       opening_balance_date: document.getElementById("vOpeningBalanceDate").value,
       opening_balance_notes: document.getElementById("vOpeningBalanceNotes").value.trim(),
-      opening_balance_doc: vOpeningBalanceDocBase64
+      opening_balance_doc: vOpeningBalanceDocDirty ? vOpeningBalanceDocBase64 : (editId ? undefined : null)
     };
 
     try {

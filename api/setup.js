@@ -1558,6 +1558,30 @@ module.exports = async function handler(req, res) {
     await sql`ALTER TABLE payment_terms_config ADD CONSTRAINT ptc_mode_uniq UNIQUE (company_id, payment_mode)`;
 
     // ═══════════════════════════════════════════════════════════
+    // PERFORMANCE & SECURITY INDEXES (never index large document/blob TEXT columns)
+    // ═══════════════════════════════════════════════════════════
+    const safeIndexQueries = [
+      `CREATE INDEX IF NOT EXISTS idx_sales_comp_date ON sales(company_id, sale_date DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_sales_cust ON sales(customer_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_sale_items_prod ON sale_items(product_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_sale_payments_sale ON sale_payments(sale_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_sale_payments_comp_date ON sale_payments(company_id, payment_date DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_invoices_comp_date ON invoices(company_id, invoice_date DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_invoices_sale ON invoices(sale_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_purchases_comp_date ON purchases(company_id, purchase_date DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_purchases_sup ON purchases(supplier_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_purchase_items_pur ON purchase_items(purchase_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_expenses_comp_date ON expenses(company_id, expense_date DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_products_comp_active ON products(company_id, is_active)`,
+      `CREATE INDEX IF NOT EXISTS idx_bank_statements_comp ON bank_statements(company_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_entity_ledger_entity ON entity_ledger(entity_type, entity_id)`
+    ];
+    for (const iq of safeIndexQueries) {
+      try { await sql.unsafe(iq); } catch (_) {}
+    }
+
+    // ═══════════════════════════════════════════════════════════
     // SEED: DEFAULT MENU CATEGORIES & MENUS
     // ═══════════════════════════════════════════════════════════
     await ensureMenuCatalogSynced(sql, { force: true, resetSortOrder: true });

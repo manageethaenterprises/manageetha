@@ -4,22 +4,61 @@ Allow: /
 Disallow: /admin/
 Disallow: /api/
 Disallow: /shared/
+Disallow: /*.pdf$
+Disallow: /*.xlsx$
+Disallow: /*.xls$
+Disallow: /*.csv$
 
-# AI & LLM Crawlers
+# AI & LLM Crawlers (must inherit full admin/api/document exclusions)
 User-agent: GPTBot
 Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /shared/
+Disallow: /*.pdf$
+Disallow: /*.xlsx$
+Disallow: /*.xls$
+Disallow: /*.csv$
 
 User-agent: ChatGPT-User
 Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /shared/
+Disallow: /*.pdf$
+Disallow: /*.xlsx$
+Disallow: /*.xls$
+Disallow: /*.csv$
 
 User-agent: PerplexityBot
 Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /shared/
+Disallow: /*.pdf$
+Disallow: /*.xlsx$
+Disallow: /*.xls$
+Disallow: /*.csv$
 
 User-agent: ClaudeBot
 Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /shared/
+Disallow: /*.pdf$
+Disallow: /*.xlsx$
+Disallow: /*.xls$
+Disallow: /*.csv$
 
 User-agent: Google-Extended
 Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /shared/
+Disallow: /*.pdf$
+Disallow: /*.xlsx$
+Disallow: /*.xls$
+Disallow: /*.csv$
 
 # Sitemap & LLM Specification
 Sitemap: https://manageetha.in/sitemap.xml

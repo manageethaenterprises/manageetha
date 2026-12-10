@@ -866,9 +866,9 @@ async function loadCapitalSubTab() {
             <input type="text" id="cReason" class="form-input" placeholder="e.g. Fresh promoter infusion">
           </div>
           <div class="form-group" style="margin-top:10px;">
-            <label class="form-label" style="font-weight:700;color:var(--primary);">📁 Auditor Report File (PDF / Image / Doc) *</label>
-            <input type="file" id="cAuditorReport" class="form-input" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" required>
-            <div style="font-size:11px;color:var(--text3);margin-top:4px;">Mandatory: Upload official Auditor Report document approving capital change.</div>
+            <label class="form-label" style="font-weight:700;color:var(--primary);">📁 Auditor Report File (PDF / Image &lt; 10 MB) *</label>
+            <input type="file" id="cAuditorReport" class="form-input" accept="application/pdf,image/png,image/jpeg,image/webp" required>
+            <div style="font-size:11px;color:var(--text3);margin-top:4px;">Mandatory: Upload official Auditor Report document (image auto-optimized, max &lt; 10 MB).</div>
           </div>
           <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px;">
             <button type="button" class="btn btn-secondary" id="capModalCancel">Cancel</button>
@@ -908,10 +908,10 @@ async function loadCapitalSubTab() {
             <td style="font-weight:700;color:var(--success);">${formatCurrency(c.new_value)}</td>
             <td>${esc(c.reason || '—')}</td>
             <td>
-              ${c.auditor_report_attachment ? `
-                <a href="${esc(c.auditor_report_attachment)}" target="_blank" class="btn btn-xs btn-outline" style="font-size:11px;padding:2px 8px;display:inline-flex;align-items:center;gap:4px;" title="View Auditor Report">
+              ${(c.has_auditor_report || c.auditor_report_attachment) ? `
+                <button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/accountant?action=view-doc&type=capital&id=${c.id}', 'Auditor_Report_${c.id}')" style="font-size:11px;padding:2px 8px;display:inline-flex;align-items:center;gap:4px;" title="View Auditor Report">
                   📄 View Report
-                </a>
+                </button>
               ` : '<span style="color:var(--text3);font-size:12px;">—</span>'}
             </td>
             <td>${esc(c.changed_by_user || 'Admin')}</td>
@@ -945,12 +945,12 @@ async function loadCapitalSubTab() {
     }
 
     try {
-      const fileBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = error => reject(error);
-        reader.readAsDataURL(file);
+      const prepared = await window.prepareSafeUploadDocument(file, {
+        mode: "doc_or_image",
+        maxDim: 1600,
+        quality: 0.84
       });
+      const fileBase64 = prepared.dataUrl;
 
       const payload = {
         company_id: currentCompanies[0]?.id || 1,
@@ -2054,16 +2054,12 @@ async function loadSettingsSubTab() {
       if (currentStatementFile.id) return currentStatementFile.id;
       if (!currentStatementFile.file) return null;
 
-      if (!currentStatementFile.dataUrl) {
-        await new Promise((resolve) => {
-          const r = new FileReader();
-          r.onload = (ev) => {
-            currentStatementFile.dataUrl = ev.target.result;
-            resolve();
-          };
-          r.onerror = () => resolve();
-          r.readAsDataURL(currentStatementFile.file);
+      if (!currentStatementFile.dataUrl && currentStatementFile.file) {
+        const preparedStmt = await window.prepareSafeUploadDocument(currentStatementFile.file, {
+          mode: "spreadsheet_or_doc",
+          optimizeImage: false
         });
+        currentStatementFile.dataUrl = preparedStmt.dataUrl;
       }
 
       if (!currentStatementFile.dataUrl) return null;
@@ -2686,22 +2682,26 @@ async function loadSettingsSubTab() {
       }
 
       const file = fileInput.files[0];
+      let verifiedStmt;
+      try {
+        verifiedStmt = await window.prepareSafeUploadDocument(file, {
+          mode: "spreadsheet_or_doc",
+          optimizeImage: false
+        });
+      } catch (secErr) {
+        fileInput.value = "";
+        showToast(secErr.message || "Blocked unsafe statement file", "error");
+        return;
+      }
       const bankFormatChoice = modal.querySelector("#bankFormatSelect").value;
       const parseBtn = modal.querySelector("#parseReconcileBtn");
 
       currentStatementFile = {
         file: file,
         name: file.name,
-        dataUrl: null,
+        dataUrl: verifiedStmt.dataUrl,
         id: null
       };
-
-      // Read as DataURL in parallel so it is immediately available when validation is clicked
-      const bgReader = new FileReader();
-      bgReader.onload = (ev) => {
-        currentStatementFile.dataUrl = ev.target.result;
-      };
-      bgReader.readAsDataURL(file);
 
       parseBtn.disabled = true;
       parseBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Parsing & Matching...`;
@@ -3703,8 +3703,12 @@ async function loadSettingsSubTab() {
           tbody.querySelectorAll(".view-stmt-file-btn").forEach(btn => {
             btn.addEventListener("click", () => {
               const stmt = data.statements.find(x => String(x.id) === String(btn.dataset.id));
-              if (!stmt || !stmt.file_url) return;
-              openOrDownloadDataUrl(stmt.file_url, stmt.file_name || 'bank_statement.pdf');
+              if (!stmt) return;
+              if (stmt.file_url) {
+                openOrDownloadDataUrl(stmt.file_url, stmt.file_name || 'bank_statement.pdf');
+              } else {
+                window.openSecureErpDocument(`${API_BASE}/accountant?action=view-doc&type=bank_statement&id=${stmt.id}`, stmt.file_name || `bank_statement_${stmt.id}`);
+              }
             });
           });
 
@@ -3743,18 +3747,17 @@ async function loadSettingsSubTab() {
       }
 
       const file = fileInput.files[0];
-      if (file.size > 25 * 1024 * 1024) {
-        showToast("File size exceeds 25 MB limit. Please choose a smaller or compressed file.", "error");
-        return;
-      }
-
       const submitBtn = modal.querySelector("#archiveUploadSubmitBtn");
       submitBtn.disabled = true;
-      submitBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Uploading...`;
+      submitBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Securing & Uploading...`;
 
-      const reader = new FileReader();
-      reader.onload = async (evt) => {
-        const fileUrl = evt.target.result;
+      try {
+        const prepared = await window.prepareSafeUploadDocument(file, {
+          mode: "spreadsheet_or_doc",
+          maxDim: 1600,
+          quality: 0.84
+        });
+        const fileUrl = prepared.dataUrl;
         const payload = {
           bank_account_id: acc.id,
           statement_period_from: modal.querySelector("#archiveFromDate").value || null,
@@ -3764,28 +3767,26 @@ async function loadSettingsSubTab() {
           notes: modal.querySelector("#archiveNotesInput").value.trim() || null
         };
 
-        try {
-          const res = await fetch(`${API_BASE}/accountant?action=bank-statement-upload`, {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify(payload)
-          });
-          const d = await res.json();
-          if (d.success) {
-            showToast(d.message, "success");
-            modal.querySelector("#stmtArchiveUploadForm").reset();
-            loadStatementsArchive();
-          } else {
-            showToast(d.error || "Upload failed", "error");
-          }
-        } catch (err) {
-          showToast("Upload error: " + err.message, "error");
-        } finally {
-          submitBtn.disabled = false;
-          submitBtn.innerHTML = `📤 Upload Document`;
+        const res = await fetch(`${API_BASE}/accountant?action=bank-statement-upload`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(payload)
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(d.message, "success");
+          modal.querySelector("#stmtArchiveUploadForm").reset();
+          loadStatementsArchive();
+        } else {
+          showToast(d.error || "Upload failed", "error");
         }
-      };
-      reader.readAsDataURL(file);
+      } catch (err) {
+        fileInput.value = "";
+        showToast(err.message || "Blocked unsafe file upload", "error");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = `📤 Upload Document`;
+      }
     });
 
     // Populate archive statements on modal load

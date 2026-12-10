@@ -32,7 +32,14 @@ function loadEnv() {
 loadEnv();
 
 const app = express();
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '15mb' }));
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.path.startsWith('/api') || req.path.startsWith('/admin') || req.path.startsWith('/shared')) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet, noimageindex');
+  }
+  next();
+});
 
 // ═══════════════ CORS ═══════════════
 app.use((req, res, next) => {

@@ -1,5 +1,10 @@
 const { getSQL } = require("../shared/db");
 const { getNextFamilyEmployeeCode, getCompanyFamilyInfo } = require("../shared/companyFamily");
+const {
+  validateAndNormalizeUpload,
+  applyNoIndexSecurityHeaders,
+  parseStoredDataUrlForDownload
+} = require("../shared/uploadSecurity");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 
@@ -474,7 +479,14 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT v.*, c.name as company_name, c.parent_company_id as company_parent_id,
+          SELECT v.id, v.company_id, v.dealer_code, v.legal_name, v.trade_name, v.gstin, v.pan, v.address,
+                 v.state, v.state_code, v.contact_person, v.phone, v.email, v.bank_details_json,
+                 v.bank_name, v.bank_account_no, v.bank_ifsc, v.bank_branch, v.gst_registration_type,
+                 v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
+                 v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
+                 v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
+                 (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
+                 c.name as company_name, c.parent_company_id as company_parent_id,
                  COALESCE(v.share_across_branches, true) as share_across_branches,
             (
               SELECT COUNT(*)::int FROM sales s
@@ -518,7 +530,14 @@ module.exports = async function handler(req, res) {
         } catch (e) {}
 
         rows = await sql`
-          SELECT v.*, c.name as company_name, c.parent_company_id as company_parent_id,
+          SELECT v.id, v.company_id, v.dealer_code, v.legal_name, v.trade_name, v.gstin, v.pan, v.address,
+                 v.state, v.state_code, v.contact_person, v.phone, v.email, v.bank_details_json,
+                 v.bank_name, v.bank_account_no, v.bank_ifsc, v.bank_branch, v.gst_registration_type,
+                 v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
+                 v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
+                 v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
+                 (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
+                 c.name as company_name, c.parent_company_id as company_parent_id,
                  COALESCE(v.share_across_branches, true) as share_across_branches,
             (
               SELECT COUNT(*)::int FROM sales s
@@ -581,6 +600,13 @@ module.exports = async function handler(req, res) {
       const isShared = !(share_across_branches === false || share_across_branches === "false");
       const srcParentDealerId = (source_parent_dealer_id && !isNaN(parseInt(source_parent_dealer_id, 10))) ? parseInt(source_parent_dealer_id, 10) : null;
 
+      const dealerDocCheck = validateAndNormalizeUpload(opening_balance_doc, {
+        mode: "doc_or_image",
+        allowEmpty: true,
+        label: "Opening balance document"
+      });
+      if (!dealerDocCheck.ok) return res.status(400).json({ error: dealerDocCheck.error });
+
       const newVen = await sql`
         INSERT INTO dealers (
           company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code,
@@ -595,10 +621,10 @@ module.exports = async function handler(req, res) {
           ${contact_person ? contact_person.trim() : null}, ${phone ? phone.trim() : null}, ${email ? email.trim() : null}, ${credit_terms ? credit_terms.trim() : null},
           ${bank_name ? bank_name.trim() : null}, ${bank_account_no ? bank_account_no.trim() : null}, ${bank_ifsc ? bank_ifsc.trim() : null}, ${bank_branch ? bank_branch.trim() : null},
           ${credit_limit ? parseFloat(credit_limit) : 0}, ${credit_period_days ? parseInt(credit_period_days) : 0}, ${credit_interest_rate ? parseFloat(credit_interest_rate) : 0},
-          ${opening_balance ? parseFloat(opening_balance) : 0}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${opening_balance_doc || null},
+          ${opening_balance ? parseFloat(opening_balance) : 0}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${dealerDocCheck.value},
           ${isShared}, ${srcParentDealerId}
         )
-        RETURNING *
+        RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at
       `;
 
       return res.status(200).json({ success: true, dealer: newVen[0], message: "dealer created successfully" });
@@ -631,6 +657,19 @@ module.exports = async function handler(req, res) {
         }
       } catch (e) {}
 
+      let nextDealerDoc = undefined;
+      if (req.body?.clear_opening_balance_doc === true || opening_balance_doc === null) {
+        nextDealerDoc = null;
+      } else if (opening_balance_doc !== undefined && String(opening_balance_doc).trim() !== '') {
+        const dealerUpdDoc = validateAndNormalizeUpload(opening_balance_doc, {
+          mode: "doc_or_image",
+          allowEmpty: true,
+          label: "Opening balance document"
+        });
+        if (!dealerUpdDoc.ok) return res.status(400).json({ error: dealerUpdDoc.error });
+        nextDealerDoc = dealerUpdDoc.value;
+      }
+
       const updated = await sql`
         UPDATE dealers SET
           company_id = COALESCE(${compId}, company_id),
@@ -656,10 +695,10 @@ module.exports = async function handler(req, res) {
           opening_balance_type = ${opening_balance_type || 'payable'},
           opening_balance_date = ${opening_balance_date || null},
           opening_balance_notes = ${opening_balance_notes ? opening_balance_notes.trim() : null},
-          opening_balance_doc = ${opening_balance_doc || null},
+          opening_balance_doc = CASE WHEN ${nextDealerDoc !== undefined} THEN ${nextDealerDoc ?? null} ELSE opening_balance_doc END,
           share_across_branches = CASE WHEN ${hasShareFlag} THEN ${isShared} ELSE COALESCE(share_across_branches, true) END
         WHERE id = ${vId} AND (company_id = ANY(${familyCompIds}) OR company_id IS NULL OR ${isSuperAdmin})
-        RETURNING *
+        RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at
       `;
 
       return res.status(200).json({ success: true, dealer: updated[0], message: "dealer updated successfully" });
@@ -790,6 +829,38 @@ module.exports = async function handler(req, res) {
 
       await sql`DELETE FROM customers WHERE id = ${cId}`;
       return res.status(200).json({ success: true, message: "Customer deleted successfully" });
+    }
+
+    else if (action === "view-doc" || action === "document-get") {
+      const recId = parseInt(req.query.id || req.body?.id);
+      const isSuperAdmin = (user.role === 'superadmin' || user.role === 'Superadmin');
+      const userCompId = parseInt(user.company_id || 0);
+      if (!recId) return res.status(400).send("Record ID required");
+
+      const fam = userCompId ? await getCompanyFamilyInfo(sql, userCompId).catch(() => null) : null;
+      const familyCompIds = fam && Array.isArray(fam.familyCompIds) && fam.familyCompIds.length > 0 ? fam.familyCompIds : [userCompId];
+
+      const rows = await sql`
+        SELECT opening_balance_doc FROM dealers
+        WHERE id = ${recId}
+          AND (${isSuperAdmin} OR company_id = ${userCompId} OR company_id IS NULL OR (COALESCE(share_across_branches, true) = true AND company_id = ANY(${familyCompIds})))
+      `;
+      const docData = rows[0]?.opening_balance_doc;
+      if (!docData) return res.status(404).send("Dealer document not found");
+
+      if (String(req.query.format || '') === 'json') {
+        applyNoIndexSecurityHeaders(res, `dealer-doc-${recId}`, 'application/json', false);
+        return res.status(200).json({ success: true, dataUrl: docData });
+      }
+      const parsed = parseStoredDataUrlForDownload(docData, "doc_or_image");
+      if (!parsed) return res.status(400).send("Document failed signature integrity check");
+      let ext = "bin";
+      if (parsed.mime.includes("pdf")) ext = "pdf";
+      else if (parsed.mime.includes("png")) ext = "png";
+      else if (parsed.mime.includes("webp")) ext = "webp";
+      else if (parsed.mime.includes("jpeg")) ext = "jpg";
+      applyNoIndexSecurityHeaders(res, `dealer-doc-${recId}.${ext}`, parsed.mime, String(req.query.download || '') === '1');
+      return res.status(200).send(parsed.buffer);
     }
 
     else {

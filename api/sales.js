@@ -1,4 +1,3 @@
-
 async function resolveCompanyPaymentTerms(sql, compId, modeCandidate, explicitTerms, displayModeLabel) {
   if (explicitTerms !== undefined && explicitTerms !== null && String(explicitTerms).trim() !== '') {
     return String(explicitTerms).trim();
@@ -658,7 +657,6 @@ module.exports = async function handler(req, res) {
                  c.address as company_address, c.city as company_city, c.state as company_state,
                  c.pincode as company_pincode, c.state_code as company_state_code,
                  c.phone as company_phone, c.email as company_email, c.website as company_website,
-                 c.logo_data as company_logo,
                  c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
@@ -683,7 +681,6 @@ module.exports = async function handler(req, res) {
                  c.address as company_address, c.city as company_city, c.state as company_state,
                  c.pincode as company_pincode, c.state_code as company_state_code,
                  c.phone as company_phone, c.email as company_email, c.website as company_website,
-                 c.logo_data as company_logo,
                  c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
@@ -2261,27 +2258,29 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ INVOICES LIST ═══════════════
     else if (action === "invoices-list") {
-      try {
-        await ensureInvoiceSeriesSchema(sql);
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
-      } catch (_) {}
+      if (!global.__invoicesListBootSynced) {
+        global.__invoicesListBootSynced = true;
+        try {
+          await ensureInvoiceSeriesSchema(sql);
+          await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
+          await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
+          await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
+          await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
+          await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
+          await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
+        } catch (_) {}
 
-      // Sync sales.invoice_number with invoices table; resequence only if explicitly requested or duplicates exist
-      try {
-        await sql`
-          UPDATE sales s
-          SET invoice_number = i.invoice_number,
-              invoice_date = COALESCE(s.invoice_date, i.invoice_date)
-          FROM invoices i
-          WHERE i.sale_id = s.id
-            AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.invoice_number != i.invoice_number)
-        `;
-      } catch (_) {}
+        try {
+          await sql`
+            UPDATE sales s
+            SET invoice_number = i.invoice_number,
+                invoice_date = COALESCE(s.invoice_date, i.invoice_date)
+            FROM invoices i
+            WHERE i.sale_id = s.id
+              AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.invoice_number != i.invoice_number)
+          `;
+        } catch (_) {}
+      }
 
       if (req.query.resync === "true" || req.query.resequence === "true") {
         await resequenceInvoices(sql, isAll ? null : parseInt(compQuery));
@@ -2309,7 +2308,7 @@ module.exports = async function handler(req, res) {
                    COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                    COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                    COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                   c.name as company_name, c.logo_data as company_logo,
+                   c.name as company_name,
                    COALESCE(ret.return_count, 0)::int as return_count,
                    COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
                    COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
@@ -2336,7 +2335,7 @@ module.exports = async function handler(req, res) {
                    COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                    COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                    COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                   c.name as company_name, c.logo_data as company_logo,
+                   c.name as company_name,
                    COALESCE(ret.return_count, 0)::int as return_count,
                    COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
                    COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
@@ -2742,7 +2741,10 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ PAYMENT RECEIPTS LIST ═══════════════
     else if (action === "receipts-list") {
-      await resequenceReceipts(sql, null);
+      if (!global.__receiptsBootResequenced) {
+        global.__receiptsBootResequenced = true;
+        await resequenceReceipts(sql, null);
+      }
 
       let rows;
       if (isAll) {
@@ -2750,7 +2752,7 @@ module.exports = async function handler(req, res) {
           SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                  s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
                  s.terms_conditions,
-                 c.name as company_name, c.logo_data as company_logo, u.username as cashier_name, inv.invoice_number,
+                 c.name as company_name, u.username as cashier_name, inv.invoice_number,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded
           FROM sale_payments sp
@@ -2770,7 +2772,7 @@ module.exports = async function handler(req, res) {
           SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                  s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
                  s.terms_conditions,
-                 c.name as company_name, c.logo_data as company_logo, u.username as cashier_name, inv.invoice_number,
+                 c.name as company_name, u.username as cashier_name, inv.invoice_number,
                  COALESCE(ret.return_count, 0)::int as return_count,
                  COALESCE(ret.total_refunded, 0)::numeric as total_refunded
           FROM sale_payments sp

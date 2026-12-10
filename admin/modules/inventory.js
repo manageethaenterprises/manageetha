@@ -372,9 +372,9 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
               </div>
 
               <div class="form-group" style="grid-column: span 2;">
-                <label class="form-label" style="font-weight:600;font-size:12px;">Attach Opening Balance Document / Statement (PDF / Image)</label>
-                <input type="file" id="supOpeningBalanceDocFile" class="form-input" accept=".pdf,image/*,.doc,.docx">
-                <input type="hidden" id="supOpeningBalanceDocBase64" value="${esc(supplierObj?.opening_balance_doc || '')}">
+                <label class="form-label" style="font-weight:600;font-size:12px;">Attach Opening Balance Document / Statement (PDF / Image &lt; 10 MB)</label>
+                <input type="file" id="supOpeningBalanceDocFile" class="form-input" accept="application/pdf,image/png,image/jpeg,image/webp">
+                <input type="hidden" id="supOpeningBalanceDocBase64" value="" data-dirty="0">
                 <div id="supOpeningBalanceDocPreview"></div>
               </div>
             </div>
@@ -410,7 +410,7 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
   const docBase64Input = overlay.querySelector("#supOpeningBalanceDocBase64");
   const docPreviewContainer = overlay.querySelector("#supOpeningBalanceDocPreview");
 
-  if (supplierObj?.opening_balance_doc && docPreviewContainer) {
+  if ((supplierObj?.has_opening_doc || supplierObj?.opening_balance_doc) && docPreviewContainer) {
     docPreviewContainer.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
         <span class="badge badge-purple">📄 Opening Balance Attachment Available</span>
@@ -419,48 +419,56 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
       </div>
     `;
     docPreviewContainer.querySelector("#viewExistingDocBtn")?.addEventListener("click", () => {
-      const w = window.open();
-      w.document.write(`<iframe src="${supplierObj.opening_balance_doc}" style="width:100%;height:100%;border:none;"></iframe>`);
+      if (supplierObj.id) {
+        window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=supplier&id=${supplierObj.id}`, `Supplier_Doc_${supplierObj.id}`);
+      } else if (supplierObj.opening_balance_doc) {
+        const w = window.open();
+        w.document.write(`<iframe src="${supplierObj.opening_balance_doc}" style="width:100%;height:100%;border:none;"></iframe>`);
+      }
     });
     docPreviewContainer.querySelector("#clearExistingDocBtn")?.addEventListener("click", () => {
       docBase64Input.value = "";
+      docBase64Input.dataset.dirty = "1";
       if (docFileInput) docFileInput.value = "";
       docPreviewContainer.innerHTML = "";
     });
   }
 
   if (docFileInput) {
-    docFileInput.addEventListener("change", function(e) {
+    docFileInput.addEventListener("change", async function(e) {
       const file = e.target.files[0];
       if (!file) return;
-      if (file.size > 10 * 1024 * 1024) {
-        alert("File size exceeds 10MB limit. Please select a smaller document.");
-        docFileInput.value = "";
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = function(evt) {
-        docBase64Input.value = evt.target.result;
+      try {
+        const prepared = await window.prepareSafeUploadDocument(file, {
+          mode: "doc_or_image",
+          maxDim: 1600,
+          quality: 0.84
+        });
+        docBase64Input.value = prepared.dataUrl;
+        docBase64Input.dataset.dirty = "1";
         if (docPreviewContainer) {
           docPreviewContainer.innerHTML = `
             <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-              <span class="badge badge-success">📄 ${esc(file.name)} (${(file.size / 1024).toFixed(1)} KB) Attached</span>
+              <span class="badge badge-success">📄 ${esc(file.name)} (${(prepared.bytes / 1024).toFixed(1)} KB optimized)</span>
               <button type="button" class="btn btn-xs btn-outline" id="viewNewDocBtn">👁️ View</button>
               <button type="button" class="btn btn-xs btn-danger" id="clearNewDocBtn">🗑️ Clear</button>
             </div>
           `;
           docPreviewContainer.querySelector("#viewNewDocBtn")?.addEventListener("click", () => {
             const w = window.open();
-            w.document.write(`<iframe src="${evt.target.result}" style="width:100%;height:100%;border:none;"></iframe>`);
+            w.document.write(`<iframe src="${prepared.dataUrl}" style="width:100%;height:100%;border:none;"></iframe>`);
           });
           docPreviewContainer.querySelector("#clearNewDocBtn")?.addEventListener("click", () => {
             docBase64Input.value = "";
+            docBase64Input.dataset.dirty = "1";
             docFileInput.value = "";
             docPreviewContainer.innerHTML = "";
           });
         }
-      };
-      reader.readAsDataURL(file);
+      } catch (err) {
+        docFileInput.value = "";
+        showToast(err.message || "Blocked unsafe document upload", "error");
+      }
     });
   }
 
@@ -551,7 +559,7 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
       opening_balance_type: overlay.querySelector("#supOpeningBalanceType")?.value || 'payable',
       opening_balance_date: overlay.querySelector("#supOpeningBalanceDate")?.value || null,
       opening_balance_notes: overlay.querySelector("#supOpeningBalanceNotes")?.value.trim() || null,
-      opening_balance_doc: overlay.querySelector("#supOpeningBalanceDocBase64")?.value || null
+      opening_balance_doc: docBase64Input?.dataset.dirty === "1" ? (docBase64Input.value || null) : (isEdit ? undefined : (docBase64Input?.value || null))
     };
 
     const actionName = isEdit ? "supplier-update" : "supplier-create";
@@ -651,7 +659,7 @@ function openSupplierViewModal(supplierObj) {
         <div style="grid-column:span 2;"><strong>Notes / Reference:</strong> ${esc(supplierObj.opening_balance_notes || '—')}</div>
         <div style="grid-column:span 2;">
           <strong>Opening Balance Document:</strong>
-          ${supplierObj.opening_balance_doc ? `
+          ${(supplierObj.has_opening_doc || supplierObj.opening_balance_doc) ? `
             <button type="button" class="btn btn-xs btn-outline" id="viewSupOpeningDocBtn" style="margin-left:8px;">📄 View Attached Document</button>
           ` : '<span style="color:var(--text3);margin-left:8px;">No document attached</span>'}
         </div>
@@ -685,10 +693,14 @@ function openSupplierViewModal(supplierObj) {
   document.body.appendChild(overlay);
   overlay.querySelectorAll(".closeSupViewModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
 
-  if (supplierObj.opening_balance_doc) {
+  if (supplierObj.has_opening_doc || supplierObj.opening_balance_doc) {
     overlay.querySelector("#viewSupOpeningDocBtn")?.addEventListener("click", () => {
-      const w = window.open();
-      w.document.write(`<iframe src="${supplierObj.opening_balance_doc}" style="width:100%;height:100%;border:none;"></iframe>`);
+      if (supplierObj.id) {
+        window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=supplier&id=${supplierObj.id}`, `Supplier_Doc_${supplierObj.id}`);
+      } else if (supplierObj.opening_balance_doc) {
+        const w = window.open();
+        w.document.write(`<iframe src="${supplierObj.opening_balance_doc}" style="width:100%;height:100%;border:none;"></iframe>`);
+      }
     });
   }
 
@@ -1942,6 +1954,9 @@ async function loadProductsSubTab() {
 
 // ── Universal Spreadsheet (Excel .xlsx/.xls & CSV) Parser Helper ──
 async function parseSpreadsheetFile(file) {
+  if (typeof window.validateSafeUploadFile === "function") {
+    await window.validateSafeUploadFile(file, { mode: "spreadsheet_or_doc" });
+  }
   const fileNameLower = (file.name || "").toLowerCase();
   const isExcel = fileNameLower.endsWith(".xlsx") || fileNameLower.endsWith(".xls");
 
@@ -2616,7 +2631,7 @@ async function loadSuppliersSubTab() {
             <span class="badge ${item.opening_balance_type === 'advance' ? 'badge-success' : 'badge-warning'}">
               ${item.opening_balance_type === 'advance' ? 'Advance Paid' : 'Payable'}
             </span>
-            ${item.opening_balance_doc ? ' <span title="Document attached" style="cursor:pointer;">📄</span>' : ''}
+            ${(item.has_opening_doc || item.opening_balance_doc) ? ' <span title="Document attached" style="cursor:pointer;">📄</span>' : ''}
           </div>
         ` : '<span style="color:var(--text3);">₹0.00</span>';
 
@@ -2950,7 +2965,7 @@ async function loadBranchTransferSubTab() {
               ${t.status === 'received' ? `
                 <div style="font-size:12px;"><strong>Rec. Veh:</strong> ${esc(t.receiving_vehicle_no || t.receiving_vehicle_details || 'Same')}</div>
                 <div style="font-size:10px;color:var(--text3);">${t.received_at ? new Date(t.received_at).toLocaleString() : ''}</div>
-                ${t.receipt_image ? `<button class="btn btn-sm btn-outline viewReceiptBtn" data-id="${t.id}" style="font-size:10px;padding:2px 6px;margin-top:2px;">📎 View Receipt</button>` : ''}
+                ${(t.has_receipt_image || t.receipt_image) ? `<button class="btn btn-sm btn-outline viewReceiptBtn" data-id="${t.id}" style="font-size:10px;padding:2px 6px;margin-top:2px;">📎 View Receipt</button>` : ''}
               ` : '<span style="color:var(--text3);font-size:12px;">— Pending —</span>'}
             </td>
             <td>${statusBadge}</td>
@@ -3049,6 +3064,8 @@ async function loadBranchTransferSubTab() {
         if (item && item.receipt_image) {
           const w = window.open("");
           w.document.write(`<title>Receipt - ${item.transfer_code || item.transfer_number}</title><div style="text-align:center;padding:20px;"><img src="${item.receipt_image}" style="max-width:100%;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);" /></div>`);
+        } else {
+          window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=transfer&id=${btn.dataset.id}`, `Transfer_Receipt_${btn.dataset.id}`);
         }
       });
     });
@@ -3579,14 +3596,20 @@ function openReceiveTransferModal(transferObj, onSuccessCallback) {
   overlay.querySelectorAll(".closeRecModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
 
   const fileInp = overlay.querySelector("#rtReceiptFile");
-  fileInp.addEventListener("change", (e) => {
+  fileInp.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      overlay.querySelector("#rtReceiptBase64").value = evt.target.result;
-    };
-    reader.readAsDataURL(file);
+    try {
+      const prepared = await window.prepareSafeUploadDocument(file, {
+        mode: "doc_or_image",
+        maxDim: 1600,
+        quality: 0.84
+      });
+      overlay.querySelector("#rtReceiptBase64").value = prepared.dataUrl;
+    } catch (err) {
+      e.target.value = "";
+      showToast(err.message || "Blocked unsafe receipt file", "error");
+    }
   });
 
   overlay.querySelector("#receiveTransferForm").addEventListener("submit", async (e) => {
@@ -5008,15 +5031,21 @@ async function loadStockReceiptSubTab() {
 
   const billFileInp = document.getElementById("srBillFile");
   if (billFileInp) {
-    billFileInp.addEventListener("change", (e) => {
+    billFileInp.addEventListener("change", async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        uploadedBillDocBase64 = evt.target.result;
-        document.getElementById("srBillDocPreview").textContent = `Attached: ${file.name} (${Math.round(file.size/1024)} KB)`;
-      };
-      reader.readAsDataURL(file);
+      try {
+        const prepared = await window.prepareSafeUploadDocument(file, {
+          mode: "doc_or_image",
+          maxDim: 1600,
+          quality: 0.84
+        });
+        uploadedBillDocBase64 = prepared.dataUrl;
+        document.getElementById("srBillDocPreview").textContent = `Attached: ${file.name} (${Math.round(prepared.bytes/1024)} KB optimized)`;
+      } catch (err) {
+        e.target.value = "";
+        showToast(err.message || "Blocked unsafe supplier bill file", "error");
+      }
     });
   }
 
@@ -5224,10 +5253,8 @@ async function loadStockReceiptSubTab() {
         let docBtn = '—';
         try {
           const docs = typeof r.attachments_json === 'string' ? JSON.parse(r.attachments_json || "[]") : (r.attachments_json || []);
-          if (Array.isArray(docs) && docs.length > 0 && docs[0]) {
-            const token = encodeURIComponent(getToken() || localStorage.getItem("erp_token") || "");
-            const viewUrl = `${API_BASE}/inventory?action=view-doc&id=${r.id}&token=${token}`;
-            docBtn = `<a href="${viewUrl}" target="_blank" class="btn btn-xs btn-outline" style="text-decoration:none;">📎 View Bill</a>`;
+          if (r.has_bill_doc || (Array.isArray(docs) && docs.length > 0 && docs[0])) {
+            docBtn = `<button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/inventory?action=view-doc&type=purchase&id=${r.id}', 'Purchase_Bill_${r.id}')" style="text-decoration:none;">📎 View Bill</button>`;
           }
         } catch (e) {}
 
@@ -6802,7 +6829,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
               <label class="form-label" style="font-size:12px;font-weight:600;margin-bottom:4px;">Attach Supplier Invoice PDF/Image</label>
               <input type="file" id="mpFileInp" class="form-input" style="padding:4px 8px;font-size:12px;" accept="image/*,.pdf">
               <input type="hidden" id="mpFileBase64" value="">
-              ${isEdit && editPurchase.attachments_json ? `<div style="font-size:11px;color:var(--text2);margin-top:2px;">📎 Existing document attached. Choose file only to replace it.</div>` : ''}
+              ${isEdit && (editPurchase.has_bill_doc || editPurchase.attachments_json) ? `<div style="font-size:11px;color:var(--text2);margin-top:2px;">📎 Existing document attached. Choose file only to replace it.</div>` : ''}
             </div>
           </div>
 
@@ -7064,14 +7091,20 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
   });
 
   const fileInp = overlay.querySelector("#mpFileInp");
-  fileInp.addEventListener("change", (e) => {
+  fileInp.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      overlay.querySelector("#mpFileBase64").value = evt.target.result;
-    };
-    reader.readAsDataURL(file);
+    try {
+      const prepared = await window.prepareSafeUploadDocument(file, {
+        mode: "doc_or_image",
+        maxDim: 1600,
+        quality: 0.84
+      });
+      overlay.querySelector("#mpFileBase64").value = prepared.dataUrl;
+    } catch (err) {
+      e.target.value = "";
+      showToast(err.message || "Blocked unsafe invoice attachment", "error");
+    }
   });
 
   const tbody = overlay.querySelector("#mpItemsTableBody");
@@ -7968,15 +8001,21 @@ function openPurchaseImportModal(onSuccessCallback) {
     previewArea.style.display = "block";
 
     container.querySelectorAll(".piGroupDocInp").forEach(inp => {
-      inp.addEventListener("change", (evt) => {
+      inp.addEventListener("change", async (evt) => {
         const gIdx = evt.target.dataset.gidx;
         const file = evt.target.files[0];
         if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (eRes) => {
-          parsedGroups[gIdx].invoice_doc = eRes.target.result;
-        };
-        reader.readAsDataURL(file);
+        try {
+          const prepared = await window.prepareSafeUploadDocument(file, {
+            mode: "doc_or_image",
+            maxDim: 1600,
+            quality: 0.84
+          });
+          parsedGroups[gIdx].invoice_doc = prepared.dataUrl;
+        } catch (err) {
+          evt.target.value = "";
+          showToast(err.message || "Blocked unsafe invoice file", "error");
+        }
       });
     });
 
@@ -8589,10 +8628,8 @@ async function loadInventoryReportsSubTab() {
         let docBtn = '—';
         try {
           const docs = typeof r.attachments_json === 'string' ? JSON.parse(r.attachments_json || "[]") : (r.attachments_json || []);
-          if (Array.isArray(docs) && docs.length > 0 && docs[0]) {
-            const token = encodeURIComponent(getToken() || localStorage.getItem("erp_token") || "");
-            const viewUrl = `${API_BASE}/inventory?action=view-doc&id=${r.id}&token=${token}`;
-            docBtn = `<a href="${viewUrl}" target="_blank" class="btn btn-xs btn-outline">📎 View Bill</a>`;
+          if (r.has_bill_doc || (Array.isArray(docs) && docs.length > 0 && docs[0])) {
+            docBtn = `<button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/inventory?action=view-doc&type=purchase&id=${r.id}', 'Purchase_Bill_${r.id}')">📎 View Bill</button>`;
           }
         } catch (e) {}
 
@@ -11409,6 +11446,7 @@ async function openEntityLedgerModal(entityType = 'supplier', entityId, fromDate
           <td style="padding:7px 12px;text-align:center;" class="no-print">
             ${e.is_manual ? `
               <div style="display:inline-flex;gap:4px;">
+                ${e.has_attachments ? `<button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/inventory?action=view-doc&type=entity_ledger&id=${e.id}', 'Ledger_Voucher_${e.id}')" title="View Attachment" style="padding:1px 5px;">📎</button>` : ''}
                 <button type="button" class="btn btn-xs btn-outline elEditRowBtn" data-id="${e.id}" title="Edit Entry" style="padding:1px 5px;">✏️</button>
                 <button type="button" class="btn btn-xs btn-danger elDeleteRowBtn" data-id="${e.id}" title="Delete Entry" style="padding:1px 5px;">🗑️</button>
               </div>
@@ -11732,14 +11770,20 @@ async function openEntityLedgerEntryModal(entityType = 'supplier', entityId = nu
 
   // File to base64
   const fileInp = overlay.querySelector("#leFileInp");
-  fileInp.addEventListener("change", () => {
+  fileInp.addEventListener("change", async () => {
     const file = fileInp.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      document.getElementById("leFileBase64").value = e.target.result;
-    };
-    reader.readAsDataURL(file);
+    try {
+      const prepared = await window.prepareSafeUploadDocument(file, {
+        mode: "doc_or_image",
+        maxDim: 1600,
+        quality: 0.84
+      });
+      document.getElementById("leFileBase64").value = prepared.dataUrl;
+    } catch (err) {
+      fileInp.value = "";
+      showToast(err.message || "Blocked unsafe attachment", "error");
+    }
   });
 
   // Submit Handler

@@ -1,8 +1,17 @@
 const { getSQL } = require("../shared/db");
 const { getNextFamilyExpenseNumber } = require("../shared/companyFamily");
+const {
+  validateAndNormalizeUpload,
+  applyNoIndexSecurityHeaders,
+  parseStoredDataUrlForDownload
+} = require("../shared/uploadSecurity");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
+let capitalColEnsured = false;
+let expensesBootEnsured = false;
+let bankStmtsTableEnsured = false;
+let assetsLiabilitiesTableEnsured = false;
 
 function verifyToken(req) {
   let token = null;
@@ -36,7 +45,10 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT ce.*, c.name as company_name, u.username as changed_by_user
+          SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
+                 ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
+                 (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
+                 c.name as company_name, u.username as changed_by_user
           FROM capital_entries ce
           LEFT JOIN companies c ON ce.company_id = c.id
           LEFT JOIN users u ON ce.changed_by = u.id
@@ -44,7 +56,10 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         rows = await sql`
-          SELECT ce.*, c.name as company_name, u.username as changed_by_user
+          SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
+                 ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
+                 (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
+                 c.name as company_name, u.username as changed_by_user
           FROM capital_entries ce
           LEFT JOIN companies c ON ce.company_id = c.id
           LEFT JOIN users u ON ce.changed_by = u.id
@@ -60,10 +75,19 @@ module.exports = async function handler(req, res) {
       const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : null) : user.company_id;
 
       if (!compId || !new_value) return res.status(400).json({ error: "Company ID and new_value required" });
-      if (!auditor_report || !auditor_report.trim()) return res.status(400).json({ error: "Auditor Report file upload is mandatory!" });
+      if (!auditor_report || !String(auditor_report).trim()) return res.status(400).json({ error: "Auditor Report file upload is mandatory!" });
 
-      // Ensure auditor_report_attachment column exists
-      try { await sql`ALTER TABLE capital_entries ADD COLUMN IF NOT EXISTS auditor_report_attachment TEXT`; } catch (e) {}
+      const docCheck = validateAndNormalizeUpload(auditor_report, {
+        mode: "doc_or_image",
+        allowEmpty: false,
+        label: "Auditor Report"
+      });
+      if (!docCheck.ok) return res.status(400).json({ error: docCheck.error });
+
+      if (!capitalColEnsured) {
+        try { await sql`ALTER TABLE capital_entries ADD COLUMN IF NOT EXISTS auditor_report_attachment TEXT`; } catch (e) {}
+        capitalColEnsured = true;
+      }
 
       // Check if capital editing is enabled for this company
       const compInfo = await sql`SELECT capital_editable FROM companies WHERE id = ${compId}`;
@@ -79,8 +103,8 @@ module.exports = async function handler(req, res) {
 
       const entry = await sql`
         INSERT INTO capital_entries (company_id, old_value, new_value, effective_date, reason, auditor_report_attachment, changed_by)
-        VALUES (${compId}, ${oldValue}, ${parseFloat(new_value)}, CURRENT_DATE, ${reason || 'Capital adjustment'}, ${auditor_report}, ${user.id})
-        RETURNING *
+        VALUES (${compId}, ${oldValue}, ${parseFloat(new_value)}, CURRENT_DATE, ${reason || 'Capital adjustment'}, ${docCheck.value}, ${user.id})
+        RETURNING id, company_id, financial_year_id, old_value, new_value, effective_date, reason, changed_by, created_at
       `;
 
       return res.status(200).json({ success: true, capital: entry[0], message: "Working capital updated successfully" });
@@ -88,62 +112,63 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ EXPENSES MANAGEMENT ═══════════════
     else if (action === "expenses-list") {
-      try {
-        await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS invoice_date DATE;`;
-        await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gstin VARCHAR(50);`;
-        // Backfill invoice_date for past inventory purchases
-        await sql`
-          UPDATE expenses e
-          SET invoice_date = p.purchase_date
-          FROM purchases p
-          WHERE e.invoice_date IS NULL
-            AND e.receipt_number = ('EXP-PUR-' || p.id::text)
-            AND p.purchase_date IS NOT NULL;
-        `;
-        // Backfill invoice_date for past lead incentives
-        await sql`
-          UPDATE expenses e
-          SET invoice_date = COALESCE(s.invoice_date, s.sale_date)
-          FROM sales s
-          WHERE e.invoice_date IS NULL
-            AND e.receipt_number = ('EXP-INC-' || s.id::text)
-            AND (s.invoice_date IS NOT NULL OR s.sale_date IS NOT NULL);
-        `;
-      } catch (colErr) {}
-      // Auto-sync any released lead incentives into expenses table
-      try {
-        await sql`
-          INSERT INTO expenses (
-            company_id, expense_date, invoice_date, category, dealer_receiver, amount, payment_mode,
-            description, receipt_number, approval_status, created_by
-          )
-          SELECT 
-            s.company_id, 
-            COALESCE(s.incentive_release_date, s.created_at, CURRENT_DATE), 
-            COALESCE(s.invoice_date, s.sale_date),
-            'Lead Incentives', 
-            COALESCE(NULLIF(TRIM(s.lead_generated_by), ''), 'Lead Generator'), 
-            s.lead_incentive_amount, 
-            'bank', 
-            'Lead Sales Incentive Release for ' || COALESCE(NULLIF(TRIM(s.lead_generated_by), ''), 'Lead Generator') || ' (DC/Inv #' || COALESCE(s.challan_number, s.id::text) || ')', 
-            'EXP-INC-' || s.id, 
-            'approved', 
-            s.incentive_released_by
-          FROM sales s
-          WHERE s.incentive_released = true 
-            AND s.lead_incentive_amount > 0
-            AND NOT EXISTS (
-              SELECT 1 FROM expenses e WHERE e.receipt_number = 'EXP-INC-' || s.id
+      if (!expensesBootEnsured) {
+        try {
+          await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS invoice_date DATE;`;
+          await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gstin VARCHAR(50);`;
+          await sql`
+            UPDATE expenses e
+            SET invoice_date = p.purchase_date
+            FROM purchases p
+            WHERE e.invoice_date IS NULL
+              AND e.receipt_number = ('EXP-PUR-' || p.id::text)
+              AND p.purchase_date IS NOT NULL;
+          `;
+          await sql`
+            UPDATE expenses e
+            SET invoice_date = COALESCE(s.invoice_date, s.sale_date)
+            FROM sales s
+            WHERE e.invoice_date IS NULL
+              AND e.receipt_number = ('EXP-INC-' || s.id::text)
+              AND (s.invoice_date IS NOT NULL OR s.sale_date IS NOT NULL);
+          `;
+          await sql`
+            INSERT INTO expenses (
+              company_id, expense_date, invoice_date, category, dealer_receiver, amount, payment_mode,
+              description, receipt_number, approval_status, created_by
             )
-        `;
-      } catch (syncErr) {
-        console.error("Expense auto-sync error:", syncErr.message);
+            SELECT 
+              s.company_id, 
+              COALESCE(s.incentive_release_date, s.created_at, CURRENT_DATE), 
+              COALESCE(s.invoice_date, s.sale_date),
+              'Lead Incentives', 
+              COALESCE(NULLIF(TRIM(s.lead_generated_by), ''), 'Lead Generator'), 
+              s.lead_incentive_amount, 
+              'bank', 
+              'Lead Sales Incentive Release for ' || COALESCE(NULLIF(TRIM(s.lead_generated_by), ''), 'Lead Generator') || ' (DC/Inv #' || COALESCE(s.challan_number, s.id::text) || ')', 
+              'EXP-INC-' || s.id, 
+              'approved', 
+              s.incentive_released_by
+            FROM sales s
+            WHERE s.incentive_released = true 
+              AND s.lead_incentive_amount > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM expenses e WHERE e.receipt_number = 'EXP-INC-' || s.id
+              )
+          `;
+          expensesBootEnsured = true;
+        } catch (colErr) {}
       }
 
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT e.*, 
+          SELECT e.id, e.company_id, e.expense_date, e.category, e.dealer_receiver,
+                 e.dealer_receiver_number, e.dealer_receiver_email, e.dealer_receiver_company,
+                 e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
+                 e.bank_account, e.bank_account_id, e.description, e.approval_status,
+                 e.approved_by, e.receipt_number, e.created_by, e.created_at,
+                 (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
                  COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
                  c.name as company_name, u.username as created_by_user
           FROM expenses e
@@ -155,7 +180,12 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         rows = await sql`
-          SELECT e.*, 
+          SELECT e.id, e.company_id, e.expense_date, e.category, e.dealer_receiver,
+                 e.dealer_receiver_number, e.dealer_receiver_email, e.dealer_receiver_company,
+                 e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
+                 e.bank_account, e.bank_account_id, e.description, e.approval_status,
+                 e.approved_by, e.receipt_number, e.created_by, e.created_at,
+                 (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
                  COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
                  c.name as company_name, u.username as created_by_user
           FROM expenses e
@@ -171,10 +201,12 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === "expense-create") {
-      try {
-        await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS invoice_date DATE;`;
-        await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gstin VARCHAR(50);`;
-      } catch (colErr) {}
+      if (!expensesBootEnsured) {
+        try {
+          await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS invoice_date DATE;`;
+          await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gstin VARCHAR(50);`;
+        } catch (colErr) {}
+      }
       const {
         company_id, expense_date, invoice_date, category, dealer_receiver, gstin, amount, payment_mode, description
       } = req.body;
@@ -439,25 +471,31 @@ module.exports = async function handler(req, res) {
       const bankAccId = parseInt(req.query.bank_account_id || req.body?.bank_account_id);
       if (!bankAccId) return res.status(400).json({ error: "Bank Account ID required" });
 
-      try {
-        await sql`
-          CREATE TABLE IF NOT EXISTS bank_statements (
-            id SERIAL PRIMARY KEY,
-            bank_account_id INT REFERENCES bank_accounts(id) ON DELETE CASCADE,
-            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-            statement_period_from DATE,
-            statement_period_to DATE,
-            file_name VARCHAR(255),
-            file_url TEXT,
-            notes TEXT,
-            uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
-            uploaded_at TIMESTAMP DEFAULT NOW()
-          )
-        `;
-      } catch (e) {}
+      if (!bankStmtsTableEnsured) {
+        try {
+          await sql`
+            CREATE TABLE IF NOT EXISTS bank_statements (
+              id SERIAL PRIMARY KEY,
+              bank_account_id INT REFERENCES bank_accounts(id) ON DELETE CASCADE,
+              company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+              statement_period_from DATE,
+              statement_period_to DATE,
+              file_name VARCHAR(255),
+              file_url TEXT,
+              notes TEXT,
+              uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
+              uploaded_at TIMESTAMP DEFAULT NOW()
+            )
+          `;
+          bankStmtsTableEnsured = true;
+        } catch (e) {}
+      }
 
       const statements = await sql`
-        SELECT s.*, COALESCE(u.username, 'User') as uploaded_by_name
+        SELECT s.id, s.bank_account_id, s.company_id, s.statement_period_from, s.statement_period_to,
+               s.file_name, s.notes, s.uploaded_by, s.uploaded_at,
+               (s.file_url IS NOT NULL AND octet_length(s.file_url) > 10) as has_file,
+               COALESCE(u.username, 'User') as uploaded_by_name
         FROM bank_statements s
         LEFT JOIN users u ON s.uploaded_by = u.id
         WHERE s.bank_account_id = ${bankAccId}
@@ -471,6 +509,13 @@ module.exports = async function handler(req, res) {
       const { bank_account_id, statement_period_from, statement_period_to, file_name, file_url, notes } = req.body;
       const bankAccId = parseInt(bank_account_id);
       if (!bankAccId || !file_url) return res.status(400).json({ error: "Bank Account ID and Statement file are required" });
+
+      const stmtCheck = validateAndNormalizeUpload(file_url, {
+        mode: "spreadsheet_or_doc",
+        allowEmpty: false,
+        label: "Bank statement file"
+      });
+      if (!stmtCheck.ok) return res.status(400).json({ error: stmtCheck.error });
 
       const acc = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId}`;
       if (acc.length === 0) return res.status(404).json({ error: "Bank account not found" });
@@ -493,7 +538,8 @@ module.exports = async function handler(req, res) {
 
       // Check if duplicate file with same name and bank account was already uploaded recently
       const existing = await sql`
-        SELECT * FROM bank_statements 
+        SELECT id, bank_account_id, company_id, statement_period_from, statement_period_to, file_name, notes, uploaded_by, uploaded_at
+        FROM bank_statements 
         WHERE bank_account_id = ${bankAccId} AND file_name = ${file_name || 'Bank_Statement'}
         ORDER BY uploaded_at DESC LIMIT 1
       `;
@@ -506,9 +552,9 @@ module.exports = async function handler(req, res) {
           bank_account_id, company_id, statement_period_from, statement_period_to, file_name, file_url, notes, uploaded_by
         ) VALUES (
           ${bankAccId}, ${acc[0].company_id}, ${fromDate}, ${toDate},
-          ${file_name || 'Bank_Statement'}, ${file_url}, ${notes || null}, ${user.id}
+          ${file_name || 'Bank_Statement'}, ${stmtCheck.value}, ${notes || null}, ${user.id}
         )
-        RETURNING *
+        RETURNING id, bank_account_id, company_id, statement_period_from, statement_period_to, file_name, notes, uploaded_by, uploaded_at
       `;
 
       return res.status(200).json({ success: true, statement: inserted[0], message: "Bank statement uploaded and archived successfully!" });
@@ -1120,38 +1166,45 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ ASSETS & LIABILITIES MANAGEMENT ═══════════════
     else if (action === "assets-liabilities-list" || action === "get-assets-liabilities") {
-      try {
-        await sql`
-          CREATE TABLE IF NOT EXISTS assets_liabilities (
-            id SERIAL PRIMARY KEY,
-            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-            type VARCHAR(20) NOT NULL CHECK (type IN ('asset', 'liability')),
-            category VARCHAR(100) NOT NULL,
-            title VARCHAR(255) NOT NULL,
-            amount NUMERIC(15,2) NOT NULL DEFAULT 0.00,
-            purchase_cost NUMERIC(15,2),
-            depreciation_rate NUMERIC(5,2) DEFAULT 0.00,
-            depreciation_method VARCHAR(30) DEFAULT 'straight_line',
-            accumulated_depreciation NUMERIC(15,2) DEFAULT 0.00,
-            as_of_date DATE NOT NULL DEFAULT CURRENT_DATE,
-            reference_number VARCHAR(100),
-            description TEXT,
-            attachment TEXT,
-            created_by INT REFERENCES users(id) ON DELETE SET NULL,
-            created_at TIMESTAMP DEFAULT NOW(),
-            updated_at TIMESTAMP DEFAULT NOW()
-          )
-        `;
-        await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS purchase_cost NUMERIC(15,2)`;
-        await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS depreciation_rate NUMERIC(5,2) DEFAULT 0.00`;
-        await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS depreciation_method VARCHAR(30) DEFAULT 'straight_line'`;
-        await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS accumulated_depreciation NUMERIC(15,2) DEFAULT 0.00`;
-      } catch (e) {}
+      if (!assetsLiabilitiesTableEnsured) {
+        try {
+          await sql`
+            CREATE TABLE IF NOT EXISTS assets_liabilities (
+              id SERIAL PRIMARY KEY,
+              company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+              type VARCHAR(20) NOT NULL CHECK (type IN ('asset', 'liability')),
+              category VARCHAR(100) NOT NULL,
+              title VARCHAR(255) NOT NULL,
+              amount NUMERIC(15,2) NOT NULL DEFAULT 0.00,
+              purchase_cost NUMERIC(15,2),
+              depreciation_rate NUMERIC(5,2) DEFAULT 0.00,
+              depreciation_method VARCHAR(30) DEFAULT 'straight_line',
+              accumulated_depreciation NUMERIC(15,2) DEFAULT 0.00,
+              as_of_date DATE NOT NULL DEFAULT CURRENT_DATE,
+              reference_number VARCHAR(100),
+              description TEXT,
+              attachment TEXT,
+              created_by INT REFERENCES users(id) ON DELETE SET NULL,
+              created_at TIMESTAMP DEFAULT NOW(),
+              updated_at TIMESTAMP DEFAULT NOW()
+            )
+          `;
+          await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS purchase_cost NUMERIC(15,2)`;
+          await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS depreciation_rate NUMERIC(5,2) DEFAULT 0.00`;
+          await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS depreciation_method VARCHAR(30) DEFAULT 'straight_line'`;
+          await sql`ALTER TABLE assets_liabilities ADD COLUMN IF NOT EXISTS accumulated_depreciation NUMERIC(15,2) DEFAULT 0.00`;
+          assetsLiabilitiesTableEnsured = true;
+        } catch (e) {}
+      }
 
       let items;
       if (isAll) {
         items = await sql`
-          SELECT al.*, c.name as company_name, u.username as created_by_user
+          SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
+                 al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
+                 al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
+                 (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
+                 c.name as company_name, u.username as created_by_user
           FROM assets_liabilities al
           LEFT JOIN companies c ON al.company_id = c.id
           LEFT JOIN users u ON al.created_by = u.id
@@ -1159,7 +1212,11 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         items = await sql`
-          SELECT al.*, c.name as company_name, u.username as created_by_user
+          SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
+                 al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
+                 al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
+                 (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
+                 c.name as company_name, u.username as created_by_user
           FROM assets_liabilities al
           LEFT JOIN companies c ON al.company_id = c.id
           LEFT JOIN users u ON al.created_by = u.id
@@ -1229,6 +1286,19 @@ module.exports = async function handler(req, res) {
       const parsedAccumDep = parseFloat(accumulated_depreciation || 0);
       const parsedDate = as_of_date ? as_of_date : new Date().toISOString().split('T')[0];
 
+      let validatedAssetAttachment = undefined;
+      if (attachment !== undefined && attachment !== null && String(attachment).trim() !== '') {
+        const attCheck = validateAndNormalizeUpload(attachment, {
+          mode: "doc_or_image",
+          allowEmpty: true,
+          label: "Asset/liability document"
+        });
+        if (!attCheck.ok) return res.status(400).json({ error: attCheck.error });
+        validatedAssetAttachment = attCheck.value;
+      } else if (attachment === null || req.body?.clear_attachment === true) {
+        validatedAssetAttachment = null;
+      }
+
       let result;
       if (id && parseInt(id) > 0) {
         result = await sql`
@@ -1245,10 +1315,10 @@ module.exports = async function handler(req, res) {
             as_of_date = ${parsedDate},
             reference_number = ${reference_number ? reference_number.trim() : null},
             description = ${description ? description.trim() : null},
-            attachment = ${attachment ? attachment.trim() : null},
+            attachment = CASE WHEN ${validatedAssetAttachment !== undefined} THEN ${validatedAssetAttachment ?? null} ELSE attachment END,
             updated_at = NOW()
           WHERE id = ${parseInt(id)}
-          RETURNING *
+          RETURNING id, company_id, type, category, title, amount, purchase_cost, depreciation_rate, depreciation_method, accumulated_depreciation, as_of_date, reference_number, description, created_by, created_at, updated_at
         `;
         return res.status(200).json({ success: true, item: result[0], message: "Asset / Liability updated successfully!" });
       } else {
@@ -1260,9 +1330,9 @@ module.exports = async function handler(req, res) {
           ) VALUES (
             ${compId}, ${sanitizeType}, ${category.trim()}, ${title.trim()}, ${parsedAmount}, ${parsedPurchaseCost},
             ${parsedDepRate}, ${parsedDepMethod}, ${parsedAccumDep},
-            ${parsedDate}, ${reference_number ? reference_number.trim() : null}, ${description ? description.trim() : null}, ${attachment ? attachment.trim() : null}, ${user.id}
+            ${parsedDate}, ${reference_number ? reference_number.trim() : null}, ${description ? description.trim() : null}, ${validatedAssetAttachment ?? null}, ${user.id}
           )
-          RETURNING *
+          RETURNING id, company_id, type, category, title, amount, purchase_cost, depreciation_rate, depreciation_method, accumulated_depreciation, as_of_date, reference_number, description, created_by, created_at, updated_at
         `;
         return res.status(200).json({ success: true, item: result[0], message: "Asset / Liability entry created successfully!" });
       }
@@ -1284,6 +1354,63 @@ module.exports = async function handler(req, res) {
       if (deleted.length === 0) return res.status(404).json({ error: "Asset / Liability record not found." });
 
       return res.status(200).json({ success: true, message: "Asset / Liability entry deleted successfully!" });
+    }
+
+    else if (action === "view-doc" || action === "document-get") {
+      const recId = parseInt(req.query.id || req.body?.id);
+      const docType = String(req.query.type || "capital").toLowerCase().trim();
+      const isSuperAdmin = (user.role || '').toLowerCase() === 'superadmin' || user.username === 'superadmin';
+      const userCompId = parseInt(user.company_id || 0);
+      if (!recId) return res.status(400).json({ error: "Document record ID required" });
+
+      let docData = null;
+      let fileName = `document-${docType}-${recId}`;
+      let mode = "doc_or_image";
+
+      if (docType === "capital") {
+        const rows = await sql`
+          SELECT auditor_report_attachment FROM capital_entries
+          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+        `;
+        docData = rows[0]?.auditor_report_attachment || null;
+        fileName = `auditor-report-${recId}`;
+      } else if (docType === "bank_statement") {
+        const rows = await sql`
+          SELECT file_url, file_name FROM bank_statements
+          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+        `;
+        docData = rows[0]?.file_url || null;
+        if (rows[0]?.file_name) fileName = rows[0].file_name;
+        mode = "spreadsheet_or_doc";
+      } else if (docType === "asset_liability") {
+        const rows = await sql`
+          SELECT attachment FROM assets_liabilities
+          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+        `;
+        docData = rows[0]?.attachment || null;
+        fileName = `asset-liability-${recId}`;
+      } else if (docType === "expense") {
+        const rows = await sql`
+          SELECT attachment FROM expenses
+          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+        `;
+        docData = rows[0]?.attachment || null;
+        fileName = `expense-doc-${recId}`;
+      }
+
+      if (!docData) return res.status(404).json({ error: "Document not found or access denied" });
+
+      if (String(req.query.format || '') === 'json') {
+        applyNoIndexSecurityHeaders(res, fileName, 'application/json', false);
+        return res.status(200).json({ success: true, dataUrl: docData, file_name: fileName });
+      }
+
+      const parsed = parseStoredDataUrlForDownload(docData, mode);
+      if (!parsed) return res.status(400).send("Document failed signature integrity verification");
+
+      const forceDownload = String(req.query.download || '') === '1';
+      applyNoIndexSecurityHeaders(res, fileName, parsed.mime, forceDownload);
+      return res.status(200).send(parsed.buffer);
     }
 
     else {

@@ -1208,7 +1208,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v5";
+const ERP_MODULE_VERSION = "20261210_v6";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1822,20 +1822,338 @@ window.renderPrintCompanyBlock = function (compOrIdOrName, contentHtml, opts = {
   `;
 };
 
+window.MAX_SAFE_UPLOAD_BYTES = 10 * 1024 * 1024 - 1; // Strictly below 10 MB
+
+(function initSharedUploadSecurityHelpers() {
+  const BLOCKED_EXT_RE = /\.(exe|dll|bat|cmd|ps1|vbs|vbe|js|jse|hta|scr|msi|com|pif|jar|apk|sh|php|svg|svgz|html|htm|xhtml|rar|7z|gz|bz2|xz|zip|iso|img)$/i;
+  const ALLOWED_MODE_MIMES = {
+    image: new Set(["image/jpeg", "image/png", "image/webp"]),
+    doc_or_image: new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]),
+    spreadsheet_or_doc: new Set([
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.ms-excel",
+      "text/csv"
+    ])
+  };
+
+  function readAscii(bytes, start, len) {
+    let out = "";
+    const end = Math.min(bytes.length, start + len);
+    for (let i = start; i < end; i++) out += String.fromCharCode(bytes[i]);
+    return out;
+  }
+
+  function u16LE(b, o) { return b[o] | (b[o + 1] << 8); }
+  function u32LE(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
+  function u32BE(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0; }
+
+  function checkXlsxZipBombClient(bytes) {
+    if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+      return null;
+    }
+    const minOff = Math.max(0, bytes.length - 65557);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= minOff; i--) {
+      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error("Corrupt XLSX/ZIP archive (missing End of Central Directory)");
+    const entries = u16LE(bytes, eocd + 10);
+    const cdSize = u32LE(bytes, eocd + 12);
+    const cdOffset = u32LE(bytes, eocd + 16);
+    if (entries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Error("ZIP64 oversized workbook is blocked for server security");
+    }
+    if (entries === 0 || entries > 300 || cdOffset + cdSize > eocd) {
+      throw new Error("Unsafe or corrupted XLSX entry count/bounds blocked");
+    }
+    let cursor = cdOffset;
+    let totalUncomp = 0;
+    let hasContentTypes = false;
+    let hasXl = false;
+    for (let idx = 0; idx < entries; idx++) {
+      if (cursor + 46 > bytes.length || u32LE(bytes, cursor) !== 0x02014b50) {
+        throw new Error("Corrupt ZIP directory header");
+      }
+      const cSize = u32LE(bytes, cursor + 20);
+      const uSize = u32LE(bytes, cursor + 24);
+      const nLen = u16LE(bytes, cursor + 28);
+      const eLen = u16LE(bytes, cursor + 30);
+      const cLen = u16LE(bytes, cursor + 32);
+      if (cSize === 0xffffffff || uSize === 0xffffffff || cursor + 46 + nLen + eLen + cLen > bytes.length) {
+        throw new Error("ZIP64 or truncated archive entry blocked");
+      }
+      const entryName = readAscii(bytes, cursor + 46, nLen);
+      const lowerName = entryName.toLowerCase();
+      if (entryName.includes("..") || entryName.startsWith("/") || entryName.startsWith("\\")) {
+        throw new Error("Path traversal detected in archive");
+      }
+      if (lowerName.includes("vbaproject.bin") || BLOCKED_EXT_RE.test(lowerName)) {
+        throw new Error(`Macro or executable payload inside workbook (${entryName}) is blocked`);
+      }
+      if (uSize > 15 * 1024 * 1024) {
+        throw new Error("Spreadsheet entry exceeds 15 MB uncompressed limit (zip bomb prevention)");
+      }
+      if (uSize > 100 * 1024 && (cSize === 0 || uSize / cSize > 80)) {
+        throw new Error("Suspicious compression ratio blocked (zip bomb prevention)");
+      }
+      totalUncomp += uSize;
+      if (totalUncomp > 25 * 1024 * 1024) {
+        throw new Error("Spreadsheet total uncompressed size exceeds 25 MB limit (zip bomb prevention)");
+      }
+      if (lowerName === "[content_types].xml") hasContentTypes = true;
+      if (lowerName.startsWith("xl/")) hasXl = true;
+      cursor += 46 + nLen + eLen + cLen;
+    }
+    if (!hasContentTypes || !hasXl) {
+      throw new Error("Generic ZIP archives are blocked; upload a genuine .xlsx Excel workbook");
+    }
+    return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  }
+
+  window.validateSafeUploadFile = async function (file, opts = {}) {
+    if (!(file instanceof Blob)) throw new Error("Please select a valid file");
+    const mode = opts.mode || "doc_or_image";
+    const allowedSet = ALLOWED_MODE_MIMES[mode] || ALLOWED_MODE_MIMES.doc_or_image;
+    const rawName = String(file.name || "document");
+
+    if (file.size <= 0) throw new Error("Selected file is empty (0 bytes)");
+    if (file.size > window.MAX_SAFE_UPLOAD_BYTES) {
+      const mb = (file.size / (1024 * 1024)).toFixed(2);
+      throw new Error(`File "${rawName}" (${mb} MB) exceeds the strict < 10 MB upload security limit`);
+    }
+    if (BLOCKED_EXT_RE.test(rawName)) {
+      throw new Error(`File type not allowed for security: "${rawName}"`);
+    }
+    const declType = String(file.type || "").toLowerCase();
+    if (declType.includes("svg")) {
+      throw new Error("SVG files are blocked for security. Upload PNG, JPG, WEBP, or PDF");
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuffer);
+
+    // Executable / dangerous magic byte blocks
+    if (bytes.length >= 2 && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d))) {
+      throw new Error("Executable binary (MZ/EXE/DLL) is blocked");
+    }
+    if (bytes.length >= 4) {
+      const head32 = u32BE(bytes, 0);
+      if (head32 === 0x7f454c46 || head32 === 0xfeedface || head32 === 0xfeedfacf || head32 === 0xcefaedfe || head32 === 0xcffaedfe || head32 === 0xcafebabe) {
+        throw new Error("Executable / bytecode binary is blocked");
+      }
+      if (head32 === 0x52617221 || head32 === 0x377abcaf || head32 === 0x4d534346 || (bytes[0] === 0x1f && bytes[1] === 0x8b) || (bytes[0] === 0x42 && bytes[1] === 0x5a && bytes[2] === 0x68)) {
+        throw new Error("Compressed archive formats (RAR/7Z/GZ/CAB) are blocked");
+      }
+    }
+
+    const headSample = readAscii(bytes, 0, 4096).trimStart().toLowerCase();
+    if (headSample.startsWith("<?php") || headSample.startsWith("<script") || headSample.startsWith("<svg") || headSample.startsWith("<html") || headSample.startsWith("<!doctype") || headSample.startsWith("#!") || (headSample.startsWith("<?xml") && /<svg[\s>]/i.test(headSample))) {
+      throw new Error("Script / HTML / SVG payload detected and blocked");
+    }
+
+    let detectedMime = null;
+    if (bytes.length >= 33 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+      if (readAscii(bytes, 12, 4) !== "IHDR") throw new Error("Corrupt PNG header");
+      const w = u32BE(bytes, 16);
+      const h = u32BE(bytes, 20);
+      if (!w || !h || w > 10000 || h > 10000 || w * h > 40000000) {
+        throw new Error(`PNG dimensions (${w}x${h}) exceed safe limits`);
+      }
+      detectedMime = "image/png";
+    } else if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      detectedMime = "image/jpeg";
+    } else if (bytes.length >= 16 && readAscii(bytes, 0, 4) === "RIFF" && readAscii(bytes, 8, 4) === "WEBP") {
+      detectedMime = "image/webp";
+    } else if (readAscii(bytes, 0, 32).includes("%PDF-")) {
+      const tail = readAscii(bytes, Math.max(0, bytes.length - 4096), 4096);
+      if (!tail.includes("%%EOF")) throw new Error("Corrupt or incomplete PDF (missing %%EOF)");
+      const decoder = new TextDecoder("latin1");
+      const pdfStr = decoder.decode(bytes);
+      if (/\/JavaScript(?=[\s\/<\[\(>]|$)/.test(pdfStr) || /(?:\/S\s*\/JS(?=[\s\/<\[\(>]|$)|\/JS\s*(?:\(|<|\d+\s+\d+\s+R))/.test(pdfStr) || /\/Launch(?=[\s\/<\[\(>])/.test(pdfStr) || /\/EmbeddedFile(?:s)?(?=[\s\/<\[\(>]|$)/.test(pdfStr) || /\/RichMedia(?=[\s\/<\[\(>])/.test(pdfStr) || /\/SubmitForm(?=[\s\/<\[\(>])/.test(pdfStr) || /\/ImportData(?=[\s\/<\[\(>])/.test(pdfStr) || /\/XFA(?=[\s\/<\[\(>])/.test(pdfStr)) {
+        throw new Error("PDF contains active scripts, launch actions, or embedded files (blocked)");
+      }
+      if (/\[\s*(\/[A-Za-z0-9]+\s*){6,}\]/.test(pdfStr)) {
+        throw new Error("PDF contains suspicious nested compression filters (blocked)");
+      }
+      detectedMime = "application/pdf";
+    } else if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+      if (!allowedSet.has("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) {
+        throw new Error("Spreadsheets / ZIP containers are not allowed here");
+      }
+      detectedMime = checkXlsxZipBombClient(bytes);
+    } else if (bytes.length >= 512 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0 && bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1) {
+      if (!allowedSet.has("application/vnd.ms-excel")) {
+        throw new Error("Legacy .xls spreadsheets are not allowed on this field");
+      }
+      const utf16 = new TextDecoder("utf-16le", { fatal: false }).decode(bytes).toLowerCase();
+      if (utf16.includes("_vba_project") || utf16.includes("vbaproject")) {
+        throw new Error("Macro-enabled .xls workbook is blocked for security");
+      }
+      detectedMime = "application/vnd.ms-excel";
+    } else if (allowedSet.has("text/csv") && (/\.csv$/i.test(rawName) || declType.includes("csv") || declType === "text/plain")) {
+      if (bytes.indexOf(0x00) !== -1) throw new Error("Binary bytes detected inside CSV file");
+      const preview = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, 65536)).toLowerCase();
+      if (preview.includes("<script") || preview.includes("<svg") || preview.includes("<?php") || preview.includes("<iframe")) {
+        throw new Error("Active HTML/script payload inside CSV is blocked");
+      }
+      detectedMime = "text/csv";
+    }
+
+    if (!detectedMime || !allowedSet.has(detectedMime)) {
+      throw new Error(`Invalid or spoofed file signature in "${rawName}". Please upload a genuine file of the allowed type.`);
+    }
+
+    return { mime: detectedMime, bytes, arrayBuffer, size: file.size, name: rawName };
+  };
+
+  function arrayBufferToDataUrl(arrayBuffer, mime) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const chunkSize = 0x8000;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+  }
+
+  window.prepareSafeUploadDocument = async function (file, opts = {}) {
+    const verified = await window.validateSafeUploadFile(file, opts);
+    const { mime, arrayBuffer, name } = verified;
+
+    // Optimize raster images on canvas (shrinks multi-MB photos to ~120-350 KB WebP/JPEG)
+    if (mime.startsWith("image/") && opts.optimizeImage !== false) {
+      const maxDim = opts.maxDim || 1600;
+      const quality = opts.quality || 0.84;
+      const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: mime }));
+      try {
+        const result = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const iw = img.naturalWidth || img.width || maxDim;
+              const ih = img.naturalHeight || img.height || maxDim;
+              if (iw > 10000 || ih > 10000 || iw * ih > 40000000) {
+                return reject(new Error(`Image resolution (${iw}x${ih}) exceeds safe limits`));
+              }
+              const scale = Math.min(1, maxDim / Math.max(iw, ih));
+              const w = Math.max(1, Math.round(iw * scale));
+              const h = Math.max(1, Math.round(ih * scale));
+              const canvas = document.createElement("canvas");
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext("2d");
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
+              ctx.drawImage(img, 0, 0, w, h);
+
+              let outUrl = canvas.toDataURL("image/webp", quality);
+              let outMime = "image/webp";
+              if (!outUrl.startsWith("data:image/webp")) {
+                outUrl = canvas.toDataURL(mime === "image/png" ? "image/png" : "image/jpeg", quality);
+                outMime = mime === "image/png" ? "image/png" : "image/jpeg";
+              }
+              // Keep smaller of optimized vs original when original is already tiny
+              const origUrl = arrayBufferToDataUrl(arrayBuffer, mime);
+              if (origUrl.length < outUrl.length && iw <= maxDim && ih <= maxDim) {
+                outUrl = origUrl;
+                outMime = mime;
+              }
+              resolve({
+                dataUrl: outUrl,
+                mime: outMime,
+                bytes: Math.round((outUrl.length * 3) / 4),
+                originalBytes: verified.size,
+                fileName: name
+              });
+            } catch (err) {
+              reject(err);
+            }
+          };
+          img.onerror = () => reject(new Error("Corrupt or unreadable image binary"));
+          img.src = blobUrl;
+        });
+        return result;
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    }
+
+    const dataUrl = arrayBufferToDataUrl(arrayBuffer, mime);
+    return {
+      dataUrl,
+      mime,
+      bytes: verified.size,
+      originalBytes: verified.size,
+      fileName: name,
+      arrayBuffer: opts.includeArrayBuffer ? arrayBuffer : undefined
+    };
+  };
+
+  window.openSecureErpDocument = async function (apiUrl, title = "Document Preview") {
+    try {
+      const res = await fetch(apiUrl, { headers: authHeaders() });
+      if (!res.ok) {
+        let errText = "";
+        try { errText = await res.text(); } catch (_) {}
+        throw new Error(errText || `Failed to load document (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const win = window.open("", "_blank");
+      if (win && (blob.type.startsWith("image/") || blob.type === "application/pdf")) {
+        win.location.href = objUrl;
+        setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (_) {} }, 60000);
+      } else {
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = String(title || "document").replace(/[^\w.\-]+/g, "_");
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (_) {} }, 15000);
+        if (win) win.close();
+      }
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Unable to open document", "error");
+    }
+  };
+})();
+
 window.processCompanyLogoFile = function (fileOrDataUrl, targetSize = 720, fitMode = "contain") {
-  return new Promise((resolve, reject) => {
-    const dim = parseInt(targetSize, 10) || 720;
-    const handleSrc = (srcUrl) => {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const dim = parseInt(targetSize, 10) || 720;
+      let srcUrl = null;
+      if (fileOrDataUrl instanceof Blob) {
+        await window.validateSafeUploadFile(fileOrDataUrl, { mode: "image" });
+        srcUrl = URL.createObjectURL(fileOrDataUrl);
+      } else if (typeof fileOrDataUrl === "string") {
+        srcUrl = fileOrDataUrl;
+      } else {
+        return reject(new Error("No file provided"));
+      }
+
       const img = new Image();
       img.onload = () => {
         try {
+          const iw = img.naturalWidth || img.width || dim;
+          const ih = img.naturalHeight || img.height || dim;
+          if (iw > 10000 || ih > 10000 || iw * ih > 40000000) {
+            if (fileOrDataUrl instanceof Blob) URL.revokeObjectURL(srcUrl);
+            return reject(new Error(`Logo image resolution (${iw}x${ih}) exceeds safe limits`));
+          }
           const canvas = document.createElement("canvas");
           canvas.width = dim;
           canvas.height = dim;
           const ctx = canvas.getContext("2d");
           ctx.clearRect(0, 0, dim, dim);
-          const iw = img.naturalWidth || img.width || dim;
-          const ih = img.naturalHeight || img.height || dim;
           const scale = fitMode === "cover"
             ? Math.max(dim / iw, dim / ih)
             : Math.min(dim / iw, dim / ih);
@@ -1853,24 +2171,20 @@ window.processCompanyLogoFile = function (fileOrDataUrl, targetSize = 720, fitMo
               dataUrl = webp;
             }
           }
+          if (fileOrDataUrl instanceof Blob) URL.revokeObjectURL(srcUrl);
           resolve({ dataUrl, width: dim, height: dim, bytes: Math.round((dataUrl.length * 3) / 4) });
         } catch (err) {
+          if (fileOrDataUrl instanceof Blob) URL.revokeObjectURL(srcUrl);
           reject(err);
         }
       };
-      img.onerror = () => reject(new Error("Invalid or unreadable image file"));
+      img.onerror = () => {
+        if (fileOrDataUrl instanceof Blob) URL.revokeObjectURL(srcUrl);
+        reject(new Error("Invalid or unreadable image file"));
+      };
       img.src = srcUrl;
-    };
-
-    if (typeof fileOrDataUrl === "string") {
-      handleSrc(fileOrDataUrl);
-    } else if (fileOrDataUrl instanceof Blob) {
-      const reader = new FileReader();
-      reader.onload = (e) => handleSrc(e.target.result);
-      reader.onerror = () => reject(new Error("Failed to read file"));
-      reader.readAsDataURL(fileOrDataUrl);
-    } else {
-      reject(new Error("No file provided"));
+    } catch (err) {
+      reject(err);
     }
   });
 };

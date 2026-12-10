@@ -1,8 +1,16 @@
 const { getSQL } = require("../shared/db");
 const { getNextFamilyPoNumber, getCompanyFamilyInfo } = require("../shared/companyFamily");
+const {
+  validateAndNormalizeUpload,
+  validateUploadAttachmentList,
+  applyNoIndexSecurityHeaders,
+  parseStoredDataUrlForDownload
+} = require("../shared/uploadSecurity");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
+let inventoryBootSchemaDone = false;
+const bootResequencedCompanies = new Set();
 
 function verifyToken(req) {
   let token = null;
@@ -1082,8 +1090,9 @@ module.exports = async function handler(req, res) {
   const action = req.query.action || body.action || "products";
 
   try {
-    try {
-      // Ensure entity_ledger table and columns exist for suppliers & dealers
+    if (!inventoryBootSchemaDone) {
+      try {
+        // Ensure entity_ledger table and columns exist for suppliers & dealers
       try {
         await sql`
           CREATE TABLE IF NOT EXISTS entity_ledger (
@@ -1246,7 +1255,9 @@ module.exports = async function handler(req, res) {
         )
       `;
       await ensureProductSuppliersTable(sql);
+      inventoryBootSchemaDone = true;
     } catch (e) { }
+    }
 
     const isSuperAdmin = (user && user.role === "superadmin");
     const compQuery = isSuperAdmin ? (req.query.company_id || "all") : user.company_id;
@@ -1274,7 +1285,14 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAllSup) {
         rows = await sql`
-          SELECT s.*,
+          SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
+                 s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
+                 s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
+                 s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
+                 s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
+                 s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
+                 s.created_at, s.source_parent_supplier_id,
+                 (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
                  c.name as company_name,
                  c.parent_company_id as company_parent_id,
                  COALESCE(s.share_across_branches, true) as share_across_branches,
@@ -1286,7 +1304,14 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         rows = await sql`
-          SELECT s.*,
+          SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
+                 s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
+                 s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
+                 s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
+                 s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
+                 s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
+                 s.created_at, s.source_parent_supplier_id,
+                 (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
                  c.name as company_name,
                  c.parent_company_id as company_parent_id,
                  COALESCE(s.share_across_branches, true) as share_across_branches,
@@ -1332,6 +1357,13 @@ module.exports = async function handler(req, res) {
       const srcParentSupId = safeInt(source_parent_supplier_id);
       const contactsStr = typeof contacts_json === 'object' ? JSON.stringify(contacts_json) : (contacts_json || null);
 
+      const supDocCheck = validateAndNormalizeUpload(opening_balance_doc, {
+        mode: "doc_or_image",
+        allowEmpty: true,
+        label: "Supplier opening balance document"
+      });
+      if (!supDocCheck.ok) return res.status(400).json({ error: supDocCheck.error });
+
       const newSup = await sql`
         INSERT INTO suppliers (
           company_id, legal_name, trade_name, gstin, phone, address, contact_person, designation, email, supply_state, credit_terms, contacts_json, is_active,
@@ -1346,10 +1378,10 @@ module.exports = async function handler(req, res) {
           ${credit_terms || 'Immediate'}, ${contactsStr}, true,
           ${bank_name ? bank_name.trim() : null}, ${bank_account_no ? bank_account_no.trim() : null}, ${bank_ifsc ? bank_ifsc.trim() : null}, ${bank_branch ? bank_branch.trim() : null},
           ${safeNum(credit_limit)}, ${safeInt(credit_period_days, 0)}, ${safeNum(credit_interest_rate)},
-          ${safeNum(opening_balance)}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${opening_balance_doc || null},
+          ${safeNum(opening_balance)}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${supDocCheck.value},
           ${isShared}, ${inhouseFlag}, ${srcParentSupId}
         )
-        RETURNING *
+        RETURNING id, company_id, supplier_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, designation, phone, email, supply_state, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, is_inhouse, source_parent_supplier_id, is_active, created_at
       `;
       return res.status(200).json({ success: true, supplier: newSup[0], message: "Supplier registered successfully!" });
     }
@@ -1371,6 +1403,18 @@ module.exports = async function handler(req, res) {
       const hasInhouseFlag = is_inhouse !== undefined && is_inhouse !== null;
       const inhouseFlag = hasInhouseFlag ? Boolean(is_inhouse === true || is_inhouse === "true") : false;
       const contactsStr = typeof contacts_json === 'object' ? JSON.stringify(contacts_json) : (contacts_json || null);
+      let nextSupDoc = undefined;
+      if (req.body?.clear_opening_balance_doc === true || opening_balance_doc === null) {
+        nextSupDoc = null;
+      } else if (opening_balance_doc !== undefined && String(opening_balance_doc).trim() !== '') {
+        const supUpdDoc = validateAndNormalizeUpload(opening_balance_doc, {
+          mode: "doc_or_image",
+          allowEmpty: true,
+          label: "Supplier opening balance document"
+        });
+        if (!supUpdDoc.ok) return res.status(400).json({ error: supUpdDoc.error });
+        nextSupDoc = supUpdDoc.value;
+      }
 
       const updated = await sql`
         UPDATE suppliers
@@ -1397,11 +1441,11 @@ module.exports = async function handler(req, res) {
             opening_balance_type = ${opening_balance_type || 'payable'},
             opening_balance_date = ${opening_balance_date || null},
             opening_balance_notes = ${opening_balance_notes ? opening_balance_notes.trim() : null},
-            opening_balance_doc = ${opening_balance_doc || null},
+            opening_balance_doc = CASE WHEN ${nextSupDoc !== undefined} THEN ${nextSupDoc ?? null} ELSE opening_balance_doc END,
             share_across_branches = CASE WHEN ${hasShareFlag} THEN ${isShared} ELSE COALESCE(share_across_branches, true) END,
             is_inhouse = CASE WHEN ${hasInhouseFlag} THEN ${inhouseFlag} ELSE COALESCE(is_inhouse, false) END
         WHERE id = ${supId}
-        RETURNING *
+        RETURNING id, company_id, supplier_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, designation, phone, email, supply_state, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, is_inhouse, source_parent_supplier_id, is_active, created_at
       `;
       return res.status(200).json({ success: true, supplier: updated[0], message: "Supplier updated successfully!" });
     }
@@ -1430,7 +1474,12 @@ module.exports = async function handler(req, res) {
       let entity = null;
       if (entityType === "supplier") {
         const rows = await sql`
-          SELECT s.*, c.name as company_name, c.address as company_address, c.gstin as company_gstin, c.phone as company_phone, c.email as company_email
+          SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
+                 s.address, s.state, s.state_code, s.contact_person, s.phone, s.email, s.credit_terms,
+                 s.credit_limit, s.credit_period_days, s.credit_interest_rate,
+                 s.opening_balance, s.opening_balance_type, s.opening_balance_date, s.opening_balance_notes, s.account_code,
+                 (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
+                 c.name as company_name, c.address as company_address, c.gstin as company_gstin, c.phone as company_phone, c.email as company_email
           FROM suppliers s
           LEFT JOIN companies c ON s.company_id = c.id
           WHERE s.id = ${entityId}
@@ -1439,7 +1488,12 @@ module.exports = async function handler(req, res) {
         entity = rows[0];
       } else {
         const rows = await sql`
-          SELECT d.*, c.name as company_name, c.address as company_address, c.gstin as company_gstin, c.phone as company_phone, c.email as company_email
+          SELECT d.id, d.company_id, d.dealer_code, d.legal_name, d.trade_name, d.gstin, d.pan,
+                 d.address, d.state, d.state_code, d.contact_person, d.phone, d.email, d.credit_terms,
+                 d.credit_limit, d.credit_period_days, d.credit_interest_rate,
+                 d.opening_balance, d.opening_balance_type, d.opening_balance_date, d.opening_balance_notes, d.account_code,
+                 (d.opening_balance_doc IS NOT NULL AND octet_length(d.opening_balance_doc) > 10) as has_opening_doc,
+                 c.name as company_name, c.address as company_address, c.gstin as company_gstin, c.phone as company_phone, c.email as company_email
           FROM dealers d
           LEFT JOIN companies c ON d.company_id = c.id
           WHERE d.id = ${entityId}
@@ -1452,9 +1506,13 @@ module.exports = async function handler(req, res) {
       const compRows = await sql`SELECT * FROM companies WHERE id = ${compIdToUse}`;
       const company = compRows[0] || {};
 
-      // 1. Fetch manual entries from entity_ledger
+      // 1. Fetch manual entries from entity_ledger (omit heavy attachments_json blob in list payload)
       const manualEntries = await sql`
-        SELECT el.*, u.username as created_by_name
+        SELECT el.id, el.company_id, el.entity_type, el.entity_id, el.post_date, el.document_no,
+               el.entry_type, el.narration, el.debit, el.credit, el.payment_mode, el.bank_name,
+               el.reference_id, el.created_by, el.created_at,
+               (el.attachments_json IS NOT NULL AND octet_length(el.attachments_json) > 10) as has_attachments,
+               u.username as created_by_name
         FROM entity_ledger el
         LEFT JOIN users u ON el.created_by = u.id
         WHERE el.entity_type = ${entityType} AND el.entity_id = ${entityId}
@@ -1471,7 +1529,7 @@ module.exports = async function handler(req, res) {
         credit: parseFloat(e.credit || 0),
         payment_mode: e.payment_mode || '',
         bank_name: e.bank_name || '',
-        attachments_json: e.attachments_json || null,
+        has_attachments: Boolean(e.has_attachments),
         is_manual: true,
         created_at: e.created_at
       }))];
@@ -1697,6 +1755,14 @@ module.exports = async function handler(req, res) {
       const debAmt = parseFloat(debit || 0);
       const credAmt = parseFloat(credit || 0);
 
+      const ledgerAttCheck = validateUploadAttachmentList(attachments_json, {
+        mode: "doc_or_image",
+        maxFiles: 5,
+        label: "Ledger attachment"
+      });
+      if (!ledgerAttCheck.ok) return res.status(400).json({ error: ledgerAttCheck.error });
+      const safeLedgerAttJson = ledgerAttCheck.list.length > 0 ? ledgerAttCheck.json : null;
+
       const inserted = await sql`
         INSERT INTO entity_ledger (
           company_id, entity_type, entity_id, post_date, document_no,
@@ -1705,10 +1771,10 @@ module.exports = async function handler(req, res) {
         ) VALUES (
           ${compId}, ${eType}, ${eId}, ${pDate}, ${docNo},
           ${entry_type || 'manual_entry'}, ${eNarration}, ${debAmt}, ${credAmt},
-          ${payment_mode || null}, ${bank_name || null}, ${attachments_json || null},
+          ${payment_mode || null}, ${bank_name || null}, ${safeLedgerAttJson},
           ${user.id || user.userId || null}
         )
-        RETURNING *
+        RETURNING id, company_id, entity_type, entity_id, post_date, document_no, entry_type, narration, debit, credit, payment_mode, bank_name, created_by, created_at
       `;
 
       return res.status(200).json({ success: true, entry: inserted[0], message: "Ledger entry recorded successfully!" });
@@ -1722,6 +1788,19 @@ module.exports = async function handler(req, res) {
       const recId = safeInt(id);
       if (!recId) return res.status(400).json({ error: "Ledger entry id required" });
 
+      let safeUpdAtt = undefined;
+      if (body.clear_attachments === true || attachments_json === null) {
+        safeUpdAtt = null;
+      } else if (attachments_json !== undefined && attachments_json !== '') {
+        const attCheck = validateUploadAttachmentList(attachments_json, {
+          mode: "doc_or_image",
+          maxFiles: 5,
+          label: "Ledger attachment"
+        });
+        if (!attCheck.ok) return res.status(400).json({ error: attCheck.error });
+        safeUpdAtt = attCheck.list.length > 0 ? attCheck.json : null;
+      }
+
       const updated = await sql`
         UPDATE entity_ledger SET
           post_date = COALESCE(${post_date || null}, post_date),
@@ -1732,9 +1811,9 @@ module.exports = async function handler(req, res) {
           credit = ${parseFloat(credit || 0)},
           payment_mode = COALESCE(${payment_mode || null}, payment_mode),
           bank_name = COALESCE(${bank_name || null}, bank_name),
-          attachments_json = COALESCE(${attachments_json || null}, attachments_json)
+          attachments_json = CASE WHEN ${safeUpdAtt !== undefined} THEN ${safeUpdAtt ?? null} ELSE attachments_json END
         WHERE id = ${recId}
-        RETURNING *
+        RETURNING id, company_id, entity_type, entity_id, post_date, document_no, entry_type, narration, debit, credit, payment_mode, bank_name, created_by, created_at
       `;
 
       return res.status(200).json({ success: true, entry: updated[0], message: "Ledger entry updated successfully!" });
@@ -1976,13 +2055,19 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      // Automatically re-sequence SKU numbers starting from SKU-001 with continuous sequence per company
+      // Automatically re-sequence SKU numbers once per server boot per company (mutations maintain sequence live)
       if (targetCompId) {
-        await resequenceCompanySkus(sql, targetCompId);
+        if (!bootResequencedCompanies.has(targetCompId)) {
+          await resequenceCompanySkus(sql, targetCompId);
+          bootResequencedCompanies.add(targetCompId);
+        }
       } else {
         const distinctComps = await sql`SELECT DISTINCT company_id FROM products WHERE is_active = true AND company_id IS NOT NULL`;
         for (const dc of distinctComps) {
-          await resequenceCompanySkus(sql, dc.company_id);
+          if (!bootResequencedCompanies.has(dc.company_id)) {
+            await resequenceCompanySkus(sql, dc.company_id);
+            bootResequencedCompanies.add(dc.company_id);
+          }
         }
       }
 
@@ -2574,11 +2659,16 @@ module.exports = async function handler(req, res) {
       if (targetCompanyIds.length > 0) {
         if (statusFilter !== "all") {
           rows = await sql`
-            SELECT t.*, 
+            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
+                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
+                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
+                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
+                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
+                   t.status, t.created_at,
                    t.transfer_number as transfer_code,
                    t.vehicle_details as vehicle_no,
                    t.driver_info as driver_name,
-                   t.receipt_attachment_url as receipt_image,
+                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
                    t.dispatch_date_time as dispatched_at,
                    t.received_date_time as received_at,
                    fc.name as from_company_name, 
@@ -2604,11 +2694,16 @@ module.exports = async function handler(req, res) {
           `;
         } else {
           rows = await sql`
-            SELECT t.*, 
+            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
+                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
+                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
+                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
+                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
+                   t.status, t.created_at,
                    t.transfer_number as transfer_code,
                    t.vehicle_details as vehicle_no,
                    t.driver_info as driver_name,
-                   t.receipt_attachment_url as receipt_image,
+                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
                    t.dispatch_date_time as dispatched_at,
                    t.received_date_time as received_at,
                    fc.name as from_company_name, 
@@ -2635,11 +2730,16 @@ module.exports = async function handler(req, res) {
       } else {
         if (statusFilter !== "all") {
           rows = await sql`
-            SELECT t.*, 
+            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
+                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
+                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
+                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
+                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
+                   t.status, t.created_at,
                    t.transfer_number as transfer_code,
                    t.vehicle_details as vehicle_no,
                    t.driver_info as driver_name,
-                   t.receipt_attachment_url as receipt_image,
+                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
                    t.dispatch_date_time as dispatched_at,
                    t.received_date_time as received_at,
                    fc.name as from_company_name, 
@@ -2664,11 +2764,16 @@ module.exports = async function handler(req, res) {
           `;
         } else {
           rows = await sql`
-            SELECT t.*, 
+            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
+                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
+                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
+                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
+                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
+                   t.status, t.created_at,
                    t.transfer_number as transfer_code,
                    t.vehicle_details as vehicle_no,
                    t.driver_info as driver_name,
-                   t.receipt_attachment_url as receipt_image,
+                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
                    t.dispatch_date_time as dispatched_at,
                    t.received_date_time as received_at,
                    fc.name as from_company_name, 
@@ -2806,7 +2911,14 @@ module.exports = async function handler(req, res) {
       }
 
       const receivingVeh = req.body?.receiving_vehicle_no || req.body?.receiving_vehicle_details || body.receiving_vehicle_no || body.receiving_vehicle_details || null;
-      const receiptImg = req.body?.receipt_image || req.body?.receipt_attachment_url || body.receipt_image || body.receipt_attachment_url || null;
+      const rawReceiptImg = req.body?.receipt_image || req.body?.receipt_attachment_url || body.receipt_image || body.receipt_attachment_url || null;
+      const receiptCheck = validateAndNormalizeUpload(rawReceiptImg, {
+        mode: "doc_or_image",
+        allowEmpty: true,
+        label: "Transfer receipt"
+      });
+      if (!receiptCheck.ok) return res.status(400).json({ error: receiptCheck.error });
+      const receiptImg = receiptCheck.value;
       const recNotes = req.body?.receiving_notes || body.receiving_notes || null;
       const receiveTime = req.body?.received_date_time ? new Date(req.body.received_date_time) : new Date();
 
@@ -3171,6 +3283,14 @@ module.exports = async function handler(req, res) {
 
       if (!pId || !qty) return res.status(400).json({ error: "product_id and quantity required" });
 
+      const singleBillCheck = validateAndNormalizeUpload(bill_doc, {
+        mode: "doc_or_image",
+        allowEmpty: true,
+        label: "Supplier invoice attachment"
+      });
+      if (!singleBillCheck.ok) return res.status(400).json({ error: singleBillCheck.error });
+      const safeSingleBillDoc = singleBillCheck.value;
+
       const prodRows = await sql`SELECT hsn_sac, gst_rate FROM products WHERE id = ${pId}`;
       if (prodRows.length > 0 && prodRows[0].hsn_sac) {
         const hsnCheck = await trackAndValidateHsn(sql, prodRows[0].hsn_sac, prodRows[0].gst_rate);
@@ -3257,7 +3377,7 @@ module.exports = async function handler(req, res) {
           VALUES (
             ${updated[0].company_id}, ${bill_no || null}, NOW(), ${supId || updated[0].supplier_id}, ${bAmt}, ${bAmt}, ${autoBilled}, ${taxTypeVal},
             ${paidAmt}, ${pendingAmt}, ${pStatus}, ${intRate}, ${intFreq}, ${due_date || null},
-            ${bill_doc ? JSON.stringify([bill_doc]) : null}, ${user.id}
+            ${safeSingleBillDoc ? JSON.stringify([safeSingleBillDoc]) : null}, ${user.id}
           )
           RETURNING *
         `;
@@ -3314,8 +3434,21 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: "Company ID and array of receipts required" });
       }
 
+      const validatedBulkDocs = [];
+      for (let i = 0; i < receipts.length; i++) {
+        const dc = validateAndNormalizeUpload(receipts[i]?.bill_doc, {
+          mode: "doc_or_image",
+          allowEmpty: true,
+          label: `Receipt #${i + 1} document`
+        });
+        if (!dc.ok) return res.status(400).json({ error: dc.error });
+        validatedBulkDocs.push(dc.value);
+      }
+
       let count = 0;
-      for (const r of receipts) {
+      for (let ri = 0; ri < receipts.length; ri++) {
+        const r = receipts[ri];
+        const safeReceiptDoc = validatedBulkDocs[ri];
         let prodId = safeInt(r.product_id);
         if (!prodId && r.sku) {
           const pBySku = await sql`SELECT id FROM products WHERE company_id = ${compId} AND LOWER(sku) = LOWER(${r.sku})`;
@@ -3350,7 +3483,7 @@ module.exports = async function handler(req, res) {
         if (updated.length > 0) {
           const purchaseRec = await sql`
             INSERT INTO purchases (company_id, purchase_invoice_no, purchase_date, supplier_id, total_amount, grand_total, attachments_json, created_by)
-            VALUES (${compId}, ${r.bill_no || null}, NOW(), ${supId || updated[0].supplier_id}, ${bAmt}, ${bAmt}, ${r.bill_doc ? JSON.stringify([r.bill_doc]) : null}, ${user.id})
+            VALUES (${compId}, ${r.bill_no || null}, NOW(), ${supId || updated[0].supplier_id}, ${bAmt}, ${bAmt}, ${safeReceiptDoc ? JSON.stringify([safeReceiptDoc]) : null}, ${user.id})
             RETURNING *
           `;
 
@@ -3403,6 +3536,14 @@ module.exports = async function handler(req, res) {
       if (!compId || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ error: "Company ID and at least 1 item required" });
       }
+
+      const multiBillCheck = validateAndNormalizeUpload(bill_doc, {
+        mode: "doc_or_image",
+        allowEmpty: true,
+        label: "Supplier invoice attachment"
+      });
+      if (!multiBillCheck.ok) return res.status(400).json({ error: multiBillCheck.error });
+      const safeMultiBillDoc = multiBillCheck.value;
 
       for (const item of items) {
         const prodId = safeInt(item.product_id);
@@ -3458,7 +3599,7 @@ module.exports = async function handler(req, res) {
         VALUES (
           ${compId}, ${bill_no || null}, ${purchase_date ? new Date(purchase_date) : new Date()}, ${supId || null},
           ${finalGrandTotal}, ${finalGrandTotal}, ${roundOffVal}, ${paidAmt}, ${pendingAmt}, ${pStatus}, ${intRate}, ${intFreq}, ${due_date || null},
-          ${bill_doc ? JSON.stringify([bill_doc]) : null}, ${user.id}, ${isIntra ? 'intra' : 'inter'}, ${calculatedSubtotal},
+          ${safeMultiBillDoc ? JSON.stringify([safeMultiBillDoc]) : null}, ${user.id}, ${isIntra ? 'intra' : 'inter'}, ${calculatedSubtotal},
           ${overallDiscountType}, ${overallDiscountValue}, ${overallDiscountAmount}, ${overallDiscountTaxAdj}, ${overallDiscountScope}
         )
         RETURNING *
@@ -3550,11 +3691,24 @@ module.exports = async function handler(req, res) {
         }
       }
 
+      const validatedGroupDocs = [];
+      for (let gi = 0; gi < supplier_groups.length; gi++) {
+        const gDocCheck = validateAndNormalizeUpload(supplier_groups[gi]?.invoice_doc, {
+          mode: "doc_or_image",
+          allowEmpty: true,
+          label: `Supplier group #${gi + 1} invoice document`
+        });
+        if (!gDocCheck.ok) return res.status(400).json({ error: gDocCheck.error });
+        validatedGroupDocs.push(gDocCheck.value);
+      }
+
       let totalPurchasesCreated = 0;
       let totalProductsCreated = 0;
       let totalItemsProcessed = 0;
 
-      for (const group of supplier_groups) {
+      for (let gi = 0; gi < supplier_groups.length; gi++) {
+        const group = supplier_groups[gi];
+        const safeGroupInvoiceDoc = validatedGroupDocs[gi];
         const { supplier_name, bill_no, invoice_date, invoice_doc, notes, items, company_name, company } = group;
         if (!Array.isArray(items) || items.length === 0) continue;
 
@@ -3645,7 +3799,7 @@ module.exports = async function handler(req, res) {
             VALUES (
               ${groupCompId}, ${bill_no || null}, ${pDate}, ${supId || null}, ${groupGrandTotal}, ${groupGrandTotal},
               ${paidAmt}, ${pendingAmt}, ${pStatus}, ${intRate}, ${intFreq}, ${dueDate},
-              ${invoice_doc ? JSON.stringify([invoice_doc]) : null}, ${user.id}
+              ${safeGroupInvoiceDoc ? JSON.stringify([safeGroupInvoiceDoc]) : null}, ${user.id}
             )
             RETURNING id
           `;
@@ -3690,7 +3844,12 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT p.*, 
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name,
                  v.trade_name as supplier_trade_name,
                  v.state as supplier_state,
@@ -3706,7 +3865,12 @@ module.exports = async function handler(req, res) {
       } else {
         const cId = safeInt(compQuery) || safeInt(user.company_id) || 1;
         rows = await sql`
-          SELECT p.*, 
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name,
                  v.trade_name as supplier_trade_name,
                  v.state as supplier_state,
@@ -3809,7 +3973,13 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAllComps) {
         rows = await sql`
-          SELECT p.*, v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                 v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
@@ -3817,7 +3987,13 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         rows = await sql`
-          SELECT p.*, v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                 v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
@@ -3938,7 +4114,13 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT p.*, v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                 v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
                  c.name as company_name
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
@@ -3948,7 +4130,13 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         rows = await sql`
-          SELECT p.*, v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                 v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
                  c.name as company_name
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
@@ -4164,6 +4352,14 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: "At least 1 item is required" });
       }
 
+      const updBillCheck = validateAndNormalizeUpload(bill_doc, {
+        mode: "doc_or_image",
+        allowEmpty: true,
+        label: "Supplier invoice attachment"
+      });
+      if (!updBillCheck.ok) return res.status(400).json({ error: updBillCheck.error });
+      const validatedUpdateBillDoc = updBillCheck.value;
+
       const existingPur = await sql`SELECT * FROM purchases WHERE id = ${purId}`;
       if (existingPur.length === 0) return res.status(404).json({ error: "Purchase entry not found" });
 
@@ -4224,8 +4420,10 @@ module.exports = async function handler(req, res) {
       const intFreq = (interest_frequency || 'monthly').toString().trim().toLowerCase();
 
       let finalBillDoc = existingPur[0].attachments_json;
-      if (bill_doc) {
-        finalBillDoc = JSON.stringify([bill_doc]);
+      if (req.body?.clear_bill_doc === true || bill_doc === null) {
+        finalBillDoc = null;
+      } else if (validatedUpdateBillDoc) {
+        finalBillDoc = JSON.stringify([validatedUpdateBillDoc]);
       }
 
       const updatedPur = await sql`
@@ -4296,20 +4494,24 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    else if (action === "view-doc") {
+    else if (action === "view-doc" || action === "document-get") {
       const recId = safeInt(req.query.id);
       if (!recId) return res.status(400).send("Record ID required");
 
-      const docType = req.query.type || "purchase";
+      const docType = String(req.query.type || "purchase").toLowerCase().trim();
       const userCompId = safeInt(user.company_id);
       const isSuperAdmin = (user.role === 'superadmin' || user.role === 'Superadmin');
+      const familyCompIds = userCompId ? await resolveFamilyCompIds(sql, userCompId) : [];
 
       let docData = null;
+      let docList = null;
+      let fileName = `${docType}-doc-${recId}`;
 
       if (docType === "supplier") {
         const rows = await sql`
           SELECT opening_balance_doc FROM suppliers 
-          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+          WHERE id = ${recId}
+            AND (${isSuperAdmin} OR company_id = ${userCompId} OR company_id IS NULL OR (COALESCE(share_across_branches, true) = true AND company_id = ANY(${familyCompIds})))
         `;
         if (!rows || rows.length === 0 || !rows[0].opening_balance_doc) {
           return res.status(404).send("Supplier document not found");
@@ -4318,16 +4520,45 @@ module.exports = async function handler(req, res) {
       } else if (docType === "dealer") {
         const rows = await sql`
           SELECT opening_balance_doc FROM dealers 
-          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+          WHERE id = ${recId}
+            AND (${isSuperAdmin} OR company_id = ${userCompId} OR company_id IS NULL OR (COALESCE(share_across_branches, true) = true AND company_id = ANY(${familyCompIds})))
         `;
         if (!rows || rows.length === 0 || !rows[0].opening_balance_doc) {
-          return res.status(404).send("dealer document not found");
+          return res.status(404).send("Dealer document not found");
         }
         docData = rows[0].opening_balance_doc;
+      } else if (docType === "transfer") {
+        const rows = await sql`
+          SELECT receipt_attachment_url, transfer_number FROM inter_branch_transfers
+          WHERE id = ${recId}
+            AND (${isSuperAdmin} OR from_company_id = ANY(${familyCompIds}) OR to_company_id = ANY(${familyCompIds}))
+        `;
+        if (!rows || rows.length === 0 || !rows[0].receipt_attachment_url) {
+          return res.status(404).send("Transfer receipt document not found");
+        }
+        docData = rows[0].receipt_attachment_url;
+        if (rows[0].transfer_number) fileName = `receipt-${rows[0].transfer_number}`;
+      } else if (docType === "entity_ledger") {
+        const rows = await sql`
+          SELECT attachments_json FROM entity_ledger
+          WHERE id = ${recId}
+            AND (${isSuperAdmin} OR company_id = ${userCompId} OR company_id = ANY(${familyCompIds}))
+        `;
+        if (!rows || rows.length === 0 || !rows[0].attachments_json) {
+          return res.status(404).send("Ledger attachments not found");
+        }
+        let docs = [];
+        try {
+          docs = typeof rows[0].attachments_json === "string" ? JSON.parse(rows[0].attachments_json) : rows[0].attachments_json;
+        } catch (e) { docs = []; }
+        docList = Array.isArray(docs) ? docs : [];
+        const docIdx = safeInt(req.query.index, 0) || 0;
+        const picked = docList[docIdx];
+        docData = typeof picked === 'object' && picked ? (picked.data || picked.dataUrl || picked.url) : picked;
       } else {
         const rows = await sql`
           SELECT attachments_json FROM purchases 
-          WHERE id = ${recId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+          WHERE id = ${recId} AND (${isSuperAdmin} OR company_id = ${userCompId} OR company_id = ANY(${familyCompIds}))
         `;
         if (!rows || rows.length === 0 || !rows[0].attachments_json) {
           return res.status(404).send("Purchase document not found");
@@ -4341,28 +4572,29 @@ module.exports = async function handler(req, res) {
         if (!Array.isArray(docs) || docs.length === 0 || !docs[0]) {
           return res.status(404).send("Document content empty");
         }
-        docData = docs[0];
+        docList = docs;
+        docData = typeof docs[0] === 'object' && docs[0] ? (docs[0].data || docs[0].dataUrl) : docs[0];
       }
 
-      const matches = typeof docData === "string" ? docData.match(/^data:(.+?);base64,(.+)$/) : null;
-      if (matches) {
-        const mimeType = matches[1];
-        const base64Data = matches[2];
-        const buffer = Buffer.from(base64Data, "base64");
-
-        let extension = "bin";
-        if (mimeType.includes("pdf")) extension = "pdf";
-        else if (mimeType.includes("png")) extension = "png";
-        else if (mimeType.includes("jpeg") || mimeType.includes("jpg")) extension = "jpg";
-
-        res.setHeader("Content-Type", mimeType);
-        res.setHeader("Content-Disposition", `inline; filename="doc-${recId}.${extension}"`);
-        return res.status(200).send(buffer);
-      } else if (typeof docData === "string" && (docData.startsWith("http://") || docData.startsWith("https://"))) {
-        return res.redirect(docData);
-      } else {
-        return res.status(400).send("Invalid document format");
+      if (String(req.query.format || '') === 'json') {
+        applyNoIndexSecurityHeaders(res, fileName, 'application/json', false);
+        return res.status(200).json({ success: true, dataUrl: docData || null, attachments: docList || (docData ? [docData] : []) });
       }
+
+      const parsed = parseStoredDataUrlForDownload(docData, "doc_or_image");
+      if (!parsed) {
+        return res.status(400).send("Document failed signature verification or invalid format");
+      }
+
+      let extension = "bin";
+      if (parsed.mime.includes("pdf")) extension = "pdf";
+      else if (parsed.mime.includes("png")) extension = "png";
+      else if (parsed.mime.includes("webp")) extension = "webp";
+      else if (parsed.mime.includes("jpeg")) extension = "jpg";
+
+      const forceDownload = String(req.query.download || '') === '1';
+      applyNoIndexSecurityHeaders(res, `${fileName}.${extension}`, parsed.mime, forceDownload);
+      return res.status(200).send(parsed.buffer);
     }
 
     else if (action === "inventory-reports") {
@@ -4509,7 +4741,13 @@ module.exports = async function handler(req, res) {
       else if (type === "purchase-register") {
         const rows = isAll
           ? await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
+              SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                     p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                     p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                     p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                     p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                     (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                     v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
                      (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) as items_count
               FROM purchases p
               LEFT JOIN suppliers v ON p.supplier_id = v.id
@@ -4518,7 +4756,13 @@ module.exports = async function handler(req, res) {
               ORDER BY p.created_at DESC
             `
           : await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
+              SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                     p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                     p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                     p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                     p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                     (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                     v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
                      (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) as items_count
               FROM purchases p
               LEFT JOIN suppliers v ON p.supplier_id = v.id

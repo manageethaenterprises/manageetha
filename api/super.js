@@ -15,8 +15,27 @@ const {
   getIndianFinancialYear
 } = require('../shared/companyFamily');
 const { ensureMenuCatalogSynced } = require('../shared/menuCatalog');
+const { validateAndNormalizeUpload } = require('../shared/uploadSecurity');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
+let invoiceColsEnsured = false;
+async function ensureCompanyInvoiceColumns(sql) {
+  if (invoiceColsEnsured) return;
+  try {
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_year_format VARCHAR(30) DEFAULT 'FY_SHORT';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_month_format VARCHAR(20) DEFAULT 'NONE';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_date_format VARCHAR(20) DEFAULT 'NONE';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_separator VARCHAR(10) DEFAULT '/';`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_padding_digits INT DEFAULT 4;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_start_number INT DEFAULT 1;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
+    await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
+    invoiceColsEnsured = true;
+  } catch (_) {}
+}
 
 function verifyToken(req) {
   let token = null;
@@ -308,6 +327,9 @@ module.exports = async function handler(req, res) {
         }
       }
 
+      const logoCheck = validateAndNormalizeUpload(logo_data, { mode: 'image', allowEmpty: true, label: 'Company logo' });
+      if (!logoCheck.ok) return res.status(400).json({ error: logoCheck.error });
+
       const newComp = await sql`
         INSERT INTO companies (
           name, trade_name, parent_company_id, gstin, pan, hsn_code, website, address, city, state, state_code,
@@ -316,7 +338,7 @@ module.exports = async function handler(req, res) {
         ) VALUES (
           ${name}, ${trade_name || null}, ${finalParentId},
           ${finalGstin}, ${finalPan}, ${hsn_code || null}, ${website || 'https://manageetha.in'}, ${address || null}, ${city || null}, ${state || null}, ${state_code || null},
-          ${pincode || null}, ${phone || null}, ${email || null}, ${logo_data || null},
+          ${pincode || null}, ${phone || null}, ${email || null}, ${logoCheck.value},
           ${bank_name || null}, ${bank_account || null}, ${bank_ifsc || null}, ${bank_branch || null},
           ${capital_editable !== undefined ? capital_editable : true}, ${inventory_add_control || '["storeadmin","superadmin"]'}
         )
@@ -355,7 +377,12 @@ module.exports = async function handler(req, res) {
         const curRows = await sql`SELECT logo_data FROM companies WHERE id = ${parseInt(id)}`;
         existingCompLogo = curRows[0]?.logo_data ?? null;
       } catch (_) {}
-      const finalLogoData = logo_data !== undefined ? (logo_data || null) : existingCompLogo;
+      let finalLogoData = existingCompLogo;
+      if (logo_data !== undefined) {
+        const logoCheck = validateAndNormalizeUpload(logo_data, { mode: 'image', allowEmpty: true, label: 'Company logo' });
+        if (!logoCheck.ok) return res.status(400).json({ error: logoCheck.error });
+        finalLogoData = logoCheck.value;
+      }
 
       const updated = await sql`
         UPDATE companies SET
@@ -480,19 +507,9 @@ module.exports = async function handler(req, res) {
         const reqBillingType = normalizeBillingType(req.query.billing_type || req.body?.billing_type || 'all');
         const reqSeriesKey = makeSeriesKey(reqPartyType, reqBillingType);
 
-        // Auto-migrate schema if needed
+        // Auto-migrate schema if needed (once per server cold start)
         try {
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_year_format VARCHAR(30) DEFAULT 'FY_SHORT';`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_month_format VARCHAR(20) DEFAULT 'NONE';`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_date_format VARCHAR(20) DEFAULT 'NONE';`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_separator VARCHAR(10) DEFAULT '/';`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_padding_digits INT DEFAULT 4;`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_start_number INT DEFAULT 1;`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
-          await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
+          await ensureCompanyInvoiceColumns(sql);
           await ensureInvoiceSeriesSchema(sql);
         } catch (migErr) {
           console.warn("Invoice schema migration notice:", migErr.message);
@@ -789,20 +806,8 @@ module.exports = async function handler(req, res) {
         }
       } catch (_) {}
 
-      // Ensure columns exist on companies
-      try {
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_format_enabled BOOLEAN DEFAULT true;`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(50);`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_year_format VARCHAR(30) DEFAULT 'FY_SHORT';`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_month_format VARCHAR(20) DEFAULT 'NONE';`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_date_format VARCHAR(20) DEFAULT 'NONE';`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_separator VARCHAR(10) DEFAULT '/';`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_padding_digits INT DEFAULT 4;`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_start_number INT DEFAULT 1;`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_from_date DATE;`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_suffix VARCHAR(50);`;
-        await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
-      } catch (_) {}
+      // Ensure columns exist on companies (once per cold start)
+      await ensureCompanyInvoiceColumns(sql);
 
       // If this is the Company Default rule (all::all), sync companies table columns
       if (isDefaultRule) {

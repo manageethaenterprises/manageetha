@@ -474,7 +474,7 @@ async function loadCompaniesSubTab() {
                 No Logo
               </div>
               <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;">
-                <input type="file" id="compLogoFileInput" class="form-input" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="font-size:12px;padding:6px;">
+                <input type="file" id="compLogoFileInput" class="form-input" accept="image/png,image/jpeg,image/webp" style="font-size:12px;padding:6px;">
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                   <div>
                     <label style="font-size:11px;color:var(--text3);font-weight:600;display:block;margin-bottom:2px;">Fixed Square Resolution</label>
@@ -545,16 +545,22 @@ async function loadCompaniesSubTab() {
     }
   }
 
-  on("compLogoFileInput", "change", (e) => {
+  on("compLogoFileInput", "change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      compRawLogoSrc = reader.result;
-      processAndPreviewCompanyLogo();
-    };
-    reader.onerror = () => showToast("Failed to read selected image", "error");
-    reader.readAsDataURL(file);
+    try {
+      await window.validateSafeUploadFile(file, { mode: "image" });
+      const reader = new FileReader();
+      reader.onload = () => {
+        compRawLogoSrc = reader.result;
+        processAndPreviewCompanyLogo();
+      };
+      reader.onerror = () => showToast("Failed to read selected image", "error");
+      reader.readAsDataURL(file);
+    } catch (err) {
+      e.target.value = "";
+      showToast(err.message || "Blocked unsafe logo file", "error");
+    }
   });
   on("compLogoSizeSelect", "change", processAndPreviewCompanyLogo);
   on("compLogoFitSelect", "change", processAndPreviewCompanyLogo);
@@ -1147,7 +1153,7 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
             showToast("Menu order updated", "success");
             loadMatrix();
             if (typeof renderSidebar === "function") {
-              fetch(`${API_BASE}/auth/me`, { headers: authHeaders() }).then(r => r.json()).then(data => {
+              fetch(`${API_BASE}/auth/me?menus_only=1`, { headers: authHeaders() }).then(r => r.json()).then(data => {
                 if (data.success && data.menus) {
                   window.currentMenus = currentMenus = data.menus;
                   renderSidebar();
@@ -1223,7 +1229,7 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
         showToast(data.message, "success");
         // If current logged in user modified their own permissions or role defaults, refresh me
         if (typeof renderSidebar === "function") {
-          fetch(`${API_BASE}/auth/me`, { headers: authHeaders() }).then(r => r.json()).then(meData => {
+          fetch(`${API_BASE}/auth/me?menus_only=1`, { headers: authHeaders() }).then(r => r.json()).then(meData => {
             if (meData.success && meData.menus) {
               window.currentMenus = currentMenus = meData.menus;
               renderSidebar();
@@ -1264,7 +1270,7 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
       if (data.success) {
         showToast("User permissions reset to role defaults", "success");
         if (typeof renderSidebar === "function") {
-          fetch(`${API_BASE}/auth/me`, { headers: authHeaders() }).then(r => r.json()).then(meData => {
+          fetch(`${API_BASE}/auth/me?menus_only=1`, { headers: authHeaders() }).then(r => r.json()).then(meData => {
             if (meData.success && meData.menus) {
               window.currentMenus = currentMenus = meData.menus;
               renderSidebar();

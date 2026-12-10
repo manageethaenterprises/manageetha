@@ -1208,7 +1208,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v4";
+const ERP_MODULE_VERSION = "20261210_v5";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1582,7 +1582,47 @@ initSidebarToggle();
 
 on("logoutBtn", "click", logout);
 
-// ═══════════════ GLOBAL BANK ACCOUNTS DROPDOWN HELPER ═══════════════
+// ═══════════════ GLOBAL BANK ACCOUNTS CACHE & DROPDOWN HELPER ═══════════════
+window._companyBankAccountsCache = window._companyBankAccountsCache || {};
+
+function cacheCompanyBankAccountsList(accounts, requestedCompanyId = null) {
+  if (!Array.isArray(accounts)) return;
+  const byComp = {};
+  accounts.forEach(b => {
+    if (!b || b.is_active === false) return;
+    const cid = b.company_id ? String(b.company_id) : (requestedCompanyId ? String(requestedCompanyId) : null);
+    if (!cid) return;
+    if (!byComp[cid]) byComp[cid] = [];
+    byComp[cid].push(b);
+  });
+  Object.entries(byComp).forEach(([cid, list]) => {
+    const primary = list.find(b => b.is_primary) || list[0] || null;
+    window._companyBankAccountsCache[cid] = { all: list, primary };
+  });
+  if (requestedCompanyId && requestedCompanyId !== "all" && !byComp[String(requestedCompanyId)]) {
+    window._companyBankAccountsCache[String(requestedCompanyId)] = { all: [], primary: null };
+  }
+}
+
+window.prefetchCompanyBankAccounts = async function (companyId = "all", forceRefresh = false) {
+  const compKey = companyId && companyId !== "all" ? String(companyId) : "all";
+  if (!forceRefresh && compKey !== "all" && window._companyBankAccountsCache[compKey]) {
+    return window._companyBankAccountsCache[compKey];
+  }
+  try {
+    const url = `${API_BASE}/accountant?action=bank-accounts-list${compKey !== "all" ? `&company_id=${compKey}` : ''}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    const data = await res.json();
+    const accounts = (data.success && data.bank_accounts) ? data.bank_accounts.filter(b => b.is_active !== false) : [];
+    cacheCompanyBankAccountsList(accounts, compKey !== "all" ? compKey : null);
+    return compKey !== "all"
+      ? (window._companyBankAccountsCache[compKey] || { all: [], primary: null })
+      : { all: accounts, primary: accounts.find(b => b.is_primary) || accounts[0] || null };
+  } catch (err) {
+    return { all: [], primary: null };
+  }
+};
+
 window.populateBankAccountDropdown = async function (selectElementOrId, companyId, selectedAccountId = null) {
   const selectEl = typeof selectElementOrId === "string" ? document.getElementById(selectElementOrId) : selectElementOrId;
   if (!selectEl) return [];
@@ -1595,6 +1635,7 @@ window.populateBankAccountDropdown = async function (selectElementOrId, companyI
     const res = await fetch(url, { headers: authHeaders() });
     const data = await res.json();
     const accounts = (data.success && data.bank_accounts) ? data.bank_accounts.filter(b => b.is_active !== false) : [];
+    cacheCompanyBankAccountsList(accounts, compId || null);
 
     if (accounts.length === 0) {
       selectEl.innerHTML = `<option value="">-- No Bank Accounts Found (Set in Settings) --</option>`;
@@ -1608,7 +1649,7 @@ window.populateBankAccountDropdown = async function (selectElementOrId, companyI
       const lastDigits = b.account_number.length > 4 ? `...${b.account_number.slice(-4)}` : b.account_number;
       const balStr = parseFloat(b.current_balance || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       
-      html += `<option value="${b.id}" data-bank-name="${esc(b.bank_name)}" data-acc-no="${esc(b.account_number)}" ${isSel ? 'selected' : ''}>
+      html += `<option value="${b.id}" data-bank-name="${esc(b.bank_name)}" data-acc-no="${esc(b.account_number)}" data-acc-holder="${esc(b.account_name || '')}" data-ifsc="${esc(b.ifsc_code || '')}" data-branch="${esc(b.branch_name || '')}" data-upi="${esc(b.upi_vpa || '')}" ${isSel ? 'selected' : ''}>
         ${esc(b.bank_name)} - A/C ${esc(lastDigits)} (${esc(b.account_type || 'Acc')})${isPriBadge} — Bal: ₹${balStr}
       </option>`;
     });
@@ -1620,6 +1661,65 @@ window.populateBankAccountDropdown = async function (selectElementOrId, companyI
     selectEl.innerHTML = `<option value="">-- Error loading bank accounts --</option>`;
     return [];
   }
+};
+
+window.resolveCompanyPrintMeta = function (compOrId, fallbackRecord = {}) {
+  const rec = (typeof fallbackRecord === "object" && fallbackRecord) ? fallbackRecord : {};
+  const matchedComp = window.getCompanyRecord(compOrId || rec) || {};
+  const compId = matchedComp.id || rec.company_id || (compOrId && typeof compOrId !== "object" ? compOrId : 1);
+
+  const compName = matchedComp.name || rec.company_name || 'MANASWINI ENTERPRISES';
+  const rawAddr = matchedComp.address || rec.company_address || matchedComp.full_address || '';
+  const city = matchedComp.city || rec.company_city || '';
+  const state = matchedComp.state || rec.company_state || '';
+  const stateCode = matchedComp.state_code || rec.company_state_code || '';
+  const pincode = matchedComp.pincode || rec.company_pincode || '';
+
+  const fullAddrParts = [];
+  if (rawAddr) fullAddrParts.push(rawAddr);
+  if (city && !rawAddr.toLowerCase().includes(city.toLowerCase())) fullAddrParts.push(city);
+  if (state && !rawAddr.toLowerCase().includes(state.toLowerCase())) fullAddrParts.push(state);
+  if (pincode && !rawAddr.includes(pincode)) fullAddrParts.push(pincode);
+  const fullAddrStr = fullAddrParts.join(', ') || '—';
+
+  const compGstin = matchedComp.gstin || rec.company_gstin || '—';
+  const compState = state ? `${state}${stateCode ? `, Code: ${stateCode}` : ''}` : '—';
+  const compPhone = matchedComp.phone || matchedComp.contact_no || rec.company_phone || rec.company_cell || '—';
+  const compEmail = matchedComp.email || matchedComp.contact_email || rec.company_email || '—';
+  const compHsn = matchedComp.hsn_code || rec.company_hsn || '';
+  const rawWebsite = matchedComp.website || rec.company_website || rec.website || 'https://manageetha.in';
+  const websiteUrl = String(rawWebsite || 'https://manageetha.in').trim() || 'https://manageetha.in';
+
+  const cachedPrimary = compId ? window._companyBankAccountsCache?.[String(compId)]?.primary : null;
+  const explicitBank = rec.bank_details && typeof rec.bank_details === "object" ? rec.bank_details : null;
+
+  const bankName = explicitBank?.bank_name || cachedPrimary?.bank_name || matchedComp.bank_name || rec.bank_name || 'STATE BANK OF INDIA';
+  const bankAcName = explicitBank?.account_name || cachedPrimary?.account_name || matchedComp.account_name || matchedComp.account_holder_name || compName;
+  const bankAcNo = explicitBank?.account_number || cachedPrimary?.account_number || matchedComp.bank_account || matchedComp.account_number || matchedComp.ac_no || rec.bank_account || '42262088984';
+  const bankIfsc = explicitBank?.ifsc_code || cachedPrimary?.ifsc_code || matchedComp.bank_ifsc || matchedComp.ifsc_code || matchedComp.ifsc || rec.bank_ifsc || 'SBIN000907';
+  const bankBranch = explicitBank?.branch_name || cachedPrimary?.branch_name || matchedComp.bank_branch || matchedComp.branch_name || matchedComp.branch || rec.bank_branch || 'RAMACHANDRAPURAM';
+  const bankUpi = explicitBank?.upi_vpa || cachedPrimary?.upi_vpa || matchedComp.upi_vpa || '';
+
+  return {
+    compId,
+    matchedComp,
+    compName,
+    fullAddrStr,
+    compGstin,
+    state,
+    stateCode,
+    compState,
+    compPhone,
+    compEmail,
+    compHsn,
+    websiteUrl,
+    bankName,
+    bankAcName,
+    bankAcNo,
+    bankIfsc,
+    bankBranch,
+    bankUpi
+  };
 };
 
 // ═══════════════ GLOBAL COMPANIES DROPDOWN HELPER ═══════════════

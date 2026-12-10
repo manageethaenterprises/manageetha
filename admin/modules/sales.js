@@ -592,8 +592,11 @@ function openAddUnrecognizedBarcodeModal(scannedCode, onSuccess) {
 window.openAddUnrecognizedBarcodeModal = openAddUnrecognizedBarcodeModal;
 
 // ── Helper: Print QUOTATION / PROFORMA INVOICE (No DB write, No payment taken) ──
-function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null) {
-  const printWin = window.open('', '_blank', 'width=900,height=1000');
+function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null, existingWin = null) {
+  let printWin = existingWin;
+  if (!printWin || printWin.closed) {
+    printWin = window.open('', '_blank', 'width=950,height=1050');
+  }
   if (!printWin) return showToast("Please allow popups to generate quotation", "warning");
 
   let rawHyp = partyDetails.hypothecation || partyDetails.hypothication || '';
@@ -606,30 +609,53 @@ function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null
   }
   const cleanHypText = rawHyp ? rawHyp.replace(/^hypoth[a-z]+:\s*/i, '').trim().toUpperCase() : '';
 
-  const compIdToFind = (selectedCompanyId && selectedCompanyId !== "all") ? parseInt(selectedCompanyId) : 1;
+  const fallbackCompId = partyDetails.company_id || (selectedCompanyId && selectedCompanyId !== "all" ? parseInt(selectedCompanyId, 10) : null);
+  const compMeta = window.resolveCompanyPrintMeta ? window.resolveCompanyPrintMeta(fallbackCompId, partyDetails) : null;
   const compList = (window.currentCompanies && window.currentCompanies.length > 0) ? window.currentCompanies : (typeof currentCompanies !== 'undefined' ? currentCompanies : []);
-  const matchedComp = compList.find(c => c.id == compIdToFind) || compList[0] || {};
+  const matchedComp = compMeta?.matchedComp || compList.find(c => c.id == (fallbackCompId || 1)) || compList[0] || {};
 
-  const compName = matchedComp.name || 'MANASWINI ENTERPRISES';
-  const compAddr = matchedComp.address || matchedComp.full_address || 'Main Road, Ramachandrapuram';
-  const compPhone = matchedComp.phone || matchedComp.contact_no || '9848123456';
-  const compGstin = matchedComp.gstin || '37AAAAA0000A1Z5';
+  const compName = compMeta?.compName || matchedComp.name || 'MANASWINI ENTERPRISES';
+  const fullAddrStr = compMeta?.fullAddrStr || matchedComp.address || matchedComp.full_address || 'Main Road, Ramachandrapuram';
+  const compPhone = compMeta?.compPhone || matchedComp.phone || matchedComp.contact_no || '9848123456';
+  const compEmail = compMeta?.compEmail || matchedComp.email || matchedComp.contact_email || '—';
+  const compGstin = compMeta?.compGstin || matchedComp.gstin || '37AAAAA0000A1Z5';
+  const compState = compMeta?.compState || (matchedComp.state ? `${matchedComp.state}${matchedComp.state_code ? `, Code: ${matchedComp.state_code}` : ''}` : 'Andhra Pradesh, Code: 37');
+  const compHsn = compMeta?.compHsn || matchedComp.hsn_code || '84328020';
+  const websiteUrl = compMeta?.websiteUrl || matchedComp.website || 'https://manageetha.in';
+
+  const bankName = compMeta?.bankName || matchedComp.bank_name || 'STATE BANK OF INDIA';
+  const bankAcName = compMeta?.bankAcName || matchedComp.account_name || matchedComp.account_holder_name || compName;
+  const bankAcNo = compMeta?.bankAcNo || matchedComp.bank_account || matchedComp.account_number || matchedComp.ac_no || '42262088984';
+  const bankIfsc = compMeta?.bankIfsc || matchedComp.bank_ifsc || matchedComp.ifsc_code || matchedComp.ifsc || 'SBIN000907';
+  const bankBranch = compMeta?.bankBranch || matchedComp.bank_branch || matchedComp.branch_name || matchedComp.branch || 'RAMACHANDRAPURAM';
+  const bankUpi = compMeta?.bankUpi || '';
+
+  const supplyStateRaw = (partyDetails.supply_state || matchedComp.state || 'Andhra Pradesh').trim();
+  const homeStateLower = String(compMeta?.state || matchedComp.state || 'Andhra Pradesh').trim().toLowerCase();
+  const supplyStateLower = supplyStateRaw.toLowerCase();
+  const isInterState = partyDetails.is_inter_state !== undefined
+    ? Boolean(partyDetails.is_inter_state)
+    : Boolean(supplyStateLower && homeStateLower && supplyStateLower !== 'same state' && !supplyStateLower.includes('intra') && homeStateLower !== 'same state' && !supplyStateLower.includes(homeStateLower));
 
   const quoteNo = `QTN-${Date.now().toString().slice(-6)}`;
   const quoteDate = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 
   const activeCart = (customTotals && customTotals.adjustedCart) ? customTotals.adjustedCart : cart;
+  const hasDiscount = activeCart.some(it => parseFloat(it.discount !== undefined ? it.discount : (it.discount_percent || 0)) > 0);
 
   let totalTaxable = 0;
   let totalGst = 0;
+  const hsnMap = {};
 
   const itemRowsHtml = activeCart.map((it, idx) => {
-    const rate = parseFloat(it.rate || 0);
-    const qty = parseInt(it.quantity || 1, 10);
+    const qty = parseInt(it.quantity || 1, 10) || 1;
     const gstRate = parseFloat(it.gst_rate || 18);
+    const rate = parseFloat(it.rate || 0);
     const lineTaxable = it.taxable_value !== undefined ? parseFloat(it.taxable_value) : (rate * qty);
     const lineGst = it.gst_amount !== undefined ? parseFloat(it.gst_amount) : ((lineTaxable * gstRate) / 100);
     const lineTotal = it.total !== undefined ? parseFloat(it.total) : (lineTaxable + lineGst);
+    const rateExcl = qty > 0 ? (lineTaxable / qty) : rate;
+    const rateIncl = qty > 0 ? (lineTotal / qty) : (rate * (1 + gstRate / 100));
 
     totalTaxable += lineTaxable;
     totalGst += lineGst;
@@ -637,36 +663,104 @@ function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null
     const prod = (typeof productsList !== 'undefined' && Array.isArray(productsList)) ? productsList.find(p => p.id == it.product_id) : null;
     const modelStr = it.model || it.model_name || (prod && prod.model) || '';
     const discPct = parseFloat(it.discount !== undefined ? it.discount : (it.discount_percent || 0));
+    const hsnCode = it.hsn_code || it.hsn_sac || (prod && (prod.hsn_sac || prod.hsn_code)) || compHsn || '84328020';
+
+    if (!hsnMap[hsnCode]) {
+      hsnMap[hsnCode] = { code: hsnCode, gstRate, taxable: 0, cgstAmt: 0, sgstAmt: 0, igstAmt: 0, totalTax: 0 };
+    }
+    hsnMap[hsnCode].taxable += lineTaxable;
+    if (isInterState) {
+      hsnMap[hsnCode].igstAmt += lineGst;
+    } else {
+      hsnMap[hsnCode].cgstAmt += lineGst / 2;
+      hsnMap[hsnCode].sgstAmt += lineGst / 2;
+    }
+    hsnMap[hsnCode].totalTax += lineGst;
 
     let pricingBadge = "";
     if (discPct > 0) {
-      pricingBadge += ` <span style="font-size:10px;background:#dcfce7;color:#166534;padding:1px 5px;border-radius:3px;font-weight:700;">${discPct}% OFF</span>`;
+      pricingBadge += ` <span style="font-size:9.5px;background:#dcfce7;color:#166534;padding:1px 5px;border-radius:3px;font-weight:700;">${discPct}% OFF</span>`;
     }
+
+    const rawSn = it.serial_number ? String(it.serial_number).trim() : '';
+    const hasSn = rawSn && rawSn !== '—' && rawSn.toUpperCase() !== 'NA' && rawSn.toUpperCase() !== 'N/A';
 
     return `
       <tr>
-        <td style="text-align:center;padding:6px;border:1px solid #cbd5e1;">${idx + 1}</td>
-        <td style="padding:6px;border:1px solid #cbd5e1;">
-          <div style="font-weight:bold;font-size:12px;">
+        <td style="text-align:center;">${idx + 1}</td>
+        <td>
+          <div style="font-weight:bold;font-size:11.5px;">
             ${esc(it.name)}${modelStr ? ` <span style="font-weight:700;color:#1e40af;">[Model: ${esc(modelStr)}]</span>` : ''}${pricingBadge}
           </div>
-          ${it.serial_number ? `<div style="font-size:10px;color:#15803d;margin-top:2px;">Chassis/Serial: ${esc(it.serial_number)}</div>` : ''}
+          ${hasSn ? `<div style="font-size:9.5px;color:#0369a1;margin-top:1px;font-weight:bold;">⚙️ Chassis / Serial No: <span style="font-family:monospace;background:#f1f5f9;padding:0 3px;border-radius:2px;">${esc(rawSn)}</span></div>` : ''}
         </td>
-        <td style="text-align:center;padding:6px;border:1px solid #cbd5e1;">${esc(it.hsn_code || '—')}</td>
-        <td style="text-align:center;padding:6px;border:1px solid #cbd5e1;font-weight:bold;">${qty}</td>
-        <td style="text-align:right;padding:6px;border:1px solid #cbd5e1;">₹${rate.toFixed(2)}</td>
-        <td style="text-align:center;padding:6px;border:1px solid #cbd5e1;">${gstRate}%</td>
-        <td style="text-align:right;padding:6px;border:1px solid #cbd5e1;font-weight:bold;">₹${lineTotal.toFixed(2)}</td>
+        <td style="text-align:center;">${esc(hsnCode)}</td>
+        <td style="text-align:center;font-weight:bold;">${qty} NOS</td>
+        <td style="text-align:center;font-weight:bold;">${gstRate}%</td>
+        <td style="text-align:right;">₹${rateExcl.toFixed(2)}</td>
+        <td style="text-align:right;">₹${rateIncl.toFixed(2)}</td>
+        ${hasDiscount ? `<td style="text-align:center;">${discPct > 0 ? (discPct + '%') : '—'}</td>` : ''}
+        <td style="text-align:right;">₹${lineTaxable.toFixed(2)}</td>
+        <td style="text-align:right;font-weight:bold;">₹${lineTotal.toFixed(2)}</td>
       </tr>
     `;
   }).join("");
 
-  const grandTotal = customTotals ? customTotals.grandTotal : (totalTaxable + totalGst);
   if (customTotals) {
-    totalTaxable = customTotals.taxableTotal;
-    totalGst = customTotals.gstTotal;
+    if (customTotals.taxableTotal !== undefined) totalTaxable = parseFloat(customTotals.taxableTotal) || 0;
+    if (customTotals.gstTotal !== undefined) totalGst = parseFloat(customTotals.gstTotal) || 0;
   }
+  const grandTotal = customTotals && customTotals.grandTotal !== undefined
+    ? (parseFloat(customTotals.grandTotal) || 0)
+    : (totalTaxable + totalGst);
+
+  const discountAmt = parseFloat(partyDetails.discount_amount || customTotals?.discountAmount || 0);
+  const discType = partyDetails.discount_type || customTotals?.discountType || 'flat';
+  const discVal = parseFloat(partyDetails.discount_value || customTotals?.discountValue || 0);
+  const roundOffDelta = parseFloat(customTotals?.roundOffDelta || 0);
+
+  const totalQty = activeCart.reduce((a, b) => a + (parseInt(b.quantity, 10) || 1), 0);
   const grandWords = numberToWordsINR(grandTotal);
+  const taxWords = numberToWordsINR(totalGst);
+
+  const hsnRowsHtml = Object.values(hsnMap).map(h => {
+    if (isInterState) {
+      return `
+        <tr>
+          <td>${esc(h.code)}</td>
+          <td style="text-align:right;">₹${h.taxable.toFixed(2)}</td>
+          <td style="text-align:center;">${h.gstRate.toFixed(2)}%</td>
+          <td style="text-align:right;">₹${h.igstAmt.toFixed(2)}</td>
+          <td style="text-align:right;font-weight:bold;">₹${h.totalTax.toFixed(2)}</td>
+        </tr>
+      `;
+    }
+    return `
+      <tr>
+        <td>${esc(h.code)}</td>
+        <td style="text-align:right;">₹${h.taxable.toFixed(2)}</td>
+        <td style="text-align:center;">${(h.gstRate / 2).toFixed(2)}%</td>
+        <td style="text-align:right;">₹${h.cgstAmt.toFixed(2)}</td>
+        <td style="text-align:center;">${(h.gstRate / 2).toFixed(2)}%</td>
+        <td style="text-align:right;">₹${h.sgstAmt.toFixed(2)}</td>
+        <td style="text-align:right;font-weight:bold;">₹${h.totalTax.toFixed(2)}</td>
+      </tr>
+    `;
+  }).join("");
+
+  const payModeRaw = String(partyDetails.payment_mode || 'cash').toLowerCase();
+  const payModeDisplay = payModeRaw === 'finance' ? 'Finance (Bajaj / TVS)'
+    : payModeRaw === 'bank' ? 'Bank Transfer'
+    : payModeRaw === 'upi' ? 'UPI'
+    : payModeRaw === 'credit' ? 'Credit'
+    : payModeRaw === 'split' ? 'Split / Multi-Mode'
+    : 'Cash';
+
+  const termsText = (partyDetails.terms_conditions || '').trim() ||
+    `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${payModeRaw.toUpperCase()}.\n3. Quotation valid for 30 days from date of issue.\n4. Warranty as per manufacturer norms.`;
+
+  const qrSvg = window.generateQRCodeSVG ? window.generateQRCodeSVG(websiteUrl, 64) : '';
+  const totalCols = hasDiscount ? 10 : 9;
 
   const html = `
     <!DOCTYPE html>
@@ -674,106 +768,224 @@ function printQuotationVoucher(cart = [], partyDetails = {}, customTotals = null
     <head>
       <title>QUOTATION / PROFORMA INVOICE #${quoteNo}</title>
       <style>
-        @page { size: A4 portrait; margin: 10mm; }
-        body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 15px; color: #111; background: #fff; font-size: 12px; }
-        .quote-container { border: 2px solid #2563eb; border-radius: 8px; padding: 16px; max-width: 800px; margin: 0 auto; background: #fff; }
-        .quote-header { text-align: center; border-bottom: 2px solid #2563eb; padding-bottom: 8px; margin-bottom: 12px; position: relative; }
-        .quote-title { font-size: 18px; font-weight: 800; color: #2563eb; text-transform: uppercase; letter-spacing: 1px; }
-        .comp-title { font-size: 20px; font-weight: 900; color: #1e3a8a; margin: 2px 0; text-transform: uppercase; }
-        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; border: 1px solid #cbd5e1; padding: 10px; border-radius: 6px; }
-        table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
-        th { background: #eff6ff; color: #1e40af; font-weight: bold; border: 1px solid #cbd5e1; padding: 6px; text-transform: uppercase; font-size: 11px; }
-        @media print { .no-print { display: none !important; } }
+        @page { size: A4 portrait; margin: 7mm; }
+        * { box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Arial, sans-serif; margin: 0; padding: 10px; color: #111; background: #fff; font-size: 11px; line-height: 1.3; }
+        .quote-box { border: 1.5px solid #1e40af; max-width: 820px; margin: 0 auto; background: #fff; }
+        .quote-top-bar { display: flex; justify-content: space-between; align-items: center; background: #eff6ff; border-bottom: 1.5px solid #1e40af; padding: 4px 10px; }
+        .quote-title { font-size: 15px; font-weight: 800; color: #1e40af; text-transform: uppercase; letter-spacing: 0.8px; }
+        .quote-header { border-bottom: 1.5px solid #1e40af; padding: 8px 12px; text-align: center; }
+        .comp-title { font-size: 18px; font-weight: 900; color: #1e3a8a; margin: 0 0 2px 0; text-transform: uppercase; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1.5px solid #1e40af; }
+        .grid-box { padding: 7px 10px; font-size: 10.5px; line-height: 1.4; }
+        .grid-box:first-child { border-right: 1px solid #cbd5e1; }
+        table.items-table { width: 100%; border-collapse: collapse; }
+        table.items-table th { background: #eff6ff; color: #1e40af; font-weight: 700; border-bottom: 1px solid #1e40af; border-right: 1px solid #cbd5e1; padding: 5px 5px; font-size: 10px; text-transform: uppercase; }
+        table.items-table th:last-child, table.items-table td:last-child { border-right: none; }
+        table.items-table td { border-bottom: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; padding: 5px 6px; vertical-align: top; font-size: 10.5px; }
+        table.hsn-table { width: 100%; border-collapse: collapse; border-top: 1px solid #1e40af; border-bottom: 1px solid #1e40af; font-size: 10px; }
+        table.hsn-table th { background: #f8fafc; color: #1e3a8a; border: 1px solid #cbd5e1; padding: 3px 5px; font-weight: 700; }
+        table.hsn-table td { border: 1px solid #cbd5e1; padding: 3px 5px; }
+        .bottom-grid { display: grid; grid-template-columns: 1.2fr 1fr; border-bottom: 1.5px solid #1e40af; }
+        .bottom-box { padding: 7px 9px; }
+        .bottom-box:first-child { border-right: 1px solid #1e40af; }
+        @media print {
+          .no-print { display: none !important; }
+          body { padding: 0; }
+        }
       </style>
     </head>
     <body>
-      <div class="no-print" style="margin-bottom:12px;text-align:right;">
-        <button onclick="window.print()" style="background:#2563eb;color:#fff;border:none;padding:10px 20px;border-radius:6px;font-weight:bold;cursor:pointer;">🖨️ Print Quotation / Estimate</button>
+      <div class="no-print" style="margin-bottom:10px;text-align:right;">
+        <button onclick="window.print()" style="background:#1e40af;color:#fff;border:none;padding:9px 18px;border-radius:6px;font-weight:bold;cursor:pointer;">🖨️ Print Quotation / Estimate</button>
       </div>
 
-      <div class="quote-container">
+      <div class="quote-box">
+        <div class="quote-top-bar">
+          <span style="font-weight:700;font-size:10.5px;color:#1e40af;">OFFICIAL PRICE ESTIMATE</span>
+          <div class="quote-title">QUOTATION / PROFORMA INVOICE</div>
+          <span style="font-weight:700;font-size:10.5px;">Dated: ${quoteDate}</span>
+        </div>
+
         <div class="quote-header">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <span style="font-weight:bold;font-size:11px;color:#2563eb;">OFFICIAL PRICE ESTIMATE</span>
-            <div class="quote-title">QUOTATION / PROFORMA INVOICE</div>
-            <span style="font-weight:bold;font-size:11px;">Date: ${quoteDate}</span>
-          </div>
-          ${window.renderPrintCompanyBlock(matchedComp, `
+          ${window.renderPrintCompanyBlock({ ...matchedComp, ...partyDetails }, `
             <div class="comp-title">${esc(compName)}</div>
-            <div style="font-size:11px;color:#475569;">${esc(compAddr)} | Ph: ${esc(compPhone)} | GSTIN: ${esc(compGstin)}</div>
-          `, { centered: true, size: 52 })}
+            <div style="font-size:10.5px;color:#334155;">${esc(fullAddrStr)}</div>
+            <div style="font-size:10.5px;color:#1e293b;margin-top:2px;">
+              GSTIN/UIN: <b>${esc(compGstin)}</b> | State: <b>${esc(compState)}</b> | Ph: <b>${esc(compPhone)}</b>${compEmail && compEmail !== '—' ? ` | E-Mail: <b>${esc(compEmail)}</b>` : ''}
+            </div>
+          `, { centered: true, size: 54 })}
         </div>
 
         <div class="grid-2">
-          <div>
-            <div style="font-weight:bold;color:#1e40af;margin-bottom:4px;text-decoration:underline;">QUOTATION ISSUED TO:</div>
-            <div><strong>Name:</strong> ${esc(partyDetails.customer_name || 'Customer')}</div>
-            ${partyDetails.father_name ? `<div><strong>Father Name:</strong> ${esc(partyDetails.father_name)}</div>` : ''}
-            ${partyDetails.village ? `<div><strong>Address:</strong> ${esc(partyDetails.village)}, ${esc(partyDetails.mandal || '')}</div>` : ''}
-            <div><strong>Phone:</strong> ${esc(partyDetails.cell_phone || '—')}</div>
-            ${partyDetails.customer_gstin ? `<div><strong>GSTIN:</strong> ${esc(partyDetails.customer_gstin)}</div>` : ''}
+          <div class="grid-box">
+            <div style="font-weight:700;color:#1e40af;margin-bottom:3px;text-decoration:underline;">QUOTATION ISSUED TO (BUYER / CONSIGNEE):</div>
+            <div style="font-weight:bold;font-size:11.5px;">${esc(partyDetails.customer_name || 'Customer')}</div>
+            ${partyDetails.father_name ? `<div>Father Name: <b>${esc(partyDetails.father_name)}</b></div>` : ''}
+            ${(partyDetails.village || partyDetails.mandal) ? `<div>Address: ${esc(partyDetails.village || '')}${partyDetails.mandal ? `, ${esc(partyDetails.mandal)}` : ''}</div>` : ''}
+            <div>Phone: <b>${esc(partyDetails.cell_phone || '—')}</b></div>
+            ${partyDetails.customer_gstin ? `<div>GSTIN / UIN: <b style="color:#15803d;">${esc(partyDetails.customer_gstin)}</b></div>` : ''}
+            <div>Place / State of Supply: <b>${esc(supplyStateRaw)}</b></div>
           </div>
-          <div>
-            <div style="font-weight:bold;color:#1e40af;margin-bottom:4px;text-decoration:underline;">QUOTATION REFERENCE:</div>
-            <div><strong>Quotation #:</strong> <span style="color:#2563eb;font-weight:bold;">${quoteNo}</span></div>
-            <div><strong>Issued Date:</strong> ${quoteDate}</div>
-            <div><strong>Validity:</strong> 30 Days from date of issue</div>
-            <div><strong>Supply Type:</strong> ${esc(partyDetails.supply_type || 'Direct Sale')}</div>
-            ${partyDetails.payment_mode ? `<div><strong>Payment Mode:</strong> ${esc(partyDetails.payment_mode === 'finance' ? 'Finance (Bajaj / TVS)' : partyDetails.payment_mode === 'bank' ? 'Bank Transfer' : partyDetails.payment_mode === 'upi' ? 'UPI' : partyDetails.payment_mode === 'credit' ? 'Credit' : 'Cash')}</div>` : ''}
+          <div class="grid-box">
+            <div style="font-weight:700;color:#1e40af;margin-bottom:3px;text-decoration:underline;">QUOTATION REFERENCE:</div>
+            <div>Quotation #: <b style="color:#1e40af;font-size:12px;">${quoteNo}</b></div>
+            <div>Issued Date: <b>${quoteDate}</b></div>
+            <div>Validity: <b>30 Days from date of issue</b></div>
+            <div>Supply Type: <b>${esc(partyDetails.supply_type || 'Direct Sale')}</b></div>
+            <div>Payment Mode: <b>${esc(payModeDisplay)}</b></div>
+            ${partyDetails.lead_generated_by ? `<div>Lead Generated By: <b>${esc(partyDetails.lead_generated_by)}</b></div>` : ''}
           </div>
         </div>
 
         ${cleanHypText ? `
-          <div style="border:1.5px solid #000;padding:6px 10px;margin-bottom:12px;font-weight:bold;font-size:13px;text-transform:uppercase;letter-spacing:0.5px;color:#000;background:#fff;">
-            HYPOTHICATION: ${esc(cleanHypText)}
+          <div style="border-bottom:1.5px solid #1e40af;padding:5px 10px;font-weight:bold;font-size:11.5px;text-transform:uppercase;letter-spacing:0.4px;color:#000;background:#fffbeb;">
+            HYPOTHECATION: ${esc(cleanHypText)}
           </div>
         ` : ''}
 
-        <table>
+        <table class="items-table">
           <thead>
             <tr>
-              <th style="width:35px;">S.No.</th>
+              <th style="width:30px;">S.No.</th>
               <th>Product / Description</th>
-              <th style="width:75px;">HSN Code</th>
-              <th style="width:45px;">Qty</th>
-              <th style="width:90px;">Rate (₹)</th>
-              <th style="width:65px;">GST %</th>
-              <th style="width:110px;">Amount (₹)</th>
+              <th style="width:68px;">HSN/SAC</th>
+              <th style="width:52px;">Qty</th>
+              <th style="width:45px;">GST %</th>
+              <th style="width:74px;">Rate (Excl)</th>
+              <th style="width:74px;">Rate (Incl Tax)</th>
+              ${hasDiscount ? `<th style="width:45px;">Disc %</th>` : ''}
+              <th style="width:82px;">Taxable Val</th>
+              <th style="width:88px;">Amount (₹)</th>
             </tr>
           </thead>
           <tbody>
             ${itemRowsHtml}
+            ${discountAmt > 0 ? `
+              <tr style="background:#fffbeb;font-weight:700;color:#b45309;">
+                <td colspan="${totalCols - 1}" style="text-align:right;">🏷️ Overall Discount ${discType === 'percent' && discVal > 0 ? `(${discVal}%)` : ''}:</td>
+                <td style="text-align:right;">-₹${discountAmt.toFixed(2)}</td>
+              </tr>
+            ` : ''}
+            ${Math.abs(roundOffDelta) > 0.001 ? `
+              <tr style="background:#f8fafc;font-weight:600;color:#475569;">
+                <td colspan="${totalCols - 1}" style="text-align:right;">Round Off:</td>
+                <td style="text-align:right;">${roundOffDelta >= 0 ? '+' : '-'}₹${Math.abs(roundOffDelta).toFixed(2)}</td>
+              </tr>
+            ` : ''}
             <tr style="font-weight:bold;background:#eff6ff;">
-              <td colspan="3" style="text-align:right;padding:6px;border:1px solid #cbd5e1;">SUBTOTAL / TAXABLE:</td>
-              <td style="text-align:center;padding:6px;border:1px solid #cbd5e1;">${cart.reduce((a, b) => a + (parseInt(b.quantity) || 1), 0)}</td>
-              <td colspan="2" style="text-align:right;padding:6px;border:1px solid #cbd5e1;">GST Total: ₹${totalGst.toFixed(2)}</td>
-              <td style="text-align:right;padding:6px;border:1px solid #cbd5e1;color:#1e40af;font-size:13px;">₹${grandTotal.toFixed(2)}</td>
+              <td colspan="3" style="text-align:right;">TOTAL:</td>
+              <td style="text-align:center;">${totalQty} NOS</td>
+              <td colspan="${hasDiscount ? 4 : 3}" style="text-align:right;">GST Total: ₹${totalGst.toFixed(2)}</td>
+              <td style="text-align:right;">₹${totalTaxable.toFixed(2)}</td>
+              <td style="text-align:right;color:#1e40af;font-size:12px;">₹${grandTotal.toFixed(2)}</td>
             </tr>
           </tbody>
         </table>
 
-        <div style="background:#f8fafc;border:1px solid #cbd5e1;padding:8px 12px;border-radius:4px;font-size:11px;margin-bottom:12px;">
-          <strong>Amount in Words:</strong> ${grandWords}
+        <div style="padding:5px 10px;border-bottom:1px solid #cbd5e1;font-size:10.5px;background:#f8fafc;">
+          <b>Amount Chargeable (in Words):</b> ${esc(grandWords)}
         </div>
 
-        <div style="background:#eff6ff;border:1px solid #bfdbfe;padding:8px 12px;border-radius:4px;font-size:11px;color:#1e40af;margin-bottom:${partyDetails.terms_conditions ? '10px' : '20px'};">
+        <table class="hsn-table">
+          <thead>
+            ${isInterState ? `
+              <tr>
+                <th rowspan="2">HSN/SAC</th>
+                <th rowspan="2">Taxable Value</th>
+                <th colspan="2">IGST</th>
+                <th rowspan="2">Total Tax Amount</th>
+              </tr>
+              <tr>
+                <th>Rate</th><th>Amount</th>
+              </tr>
+            ` : `
+              <tr>
+                <th rowspan="2">HSN/SAC</th>
+                <th rowspan="2">Taxable Value</th>
+                <th colspan="2">CGST</th>
+                <th colspan="2">SGST / UTGST</th>
+                <th rowspan="2">Total Tax Amount</th>
+              </tr>
+              <tr>
+                <th>Rate</th><th>Amount</th>
+                <th>Rate</th><th>Amount</th>
+              </tr>
+            `}
+          </thead>
+          <tbody>
+            ${hsnRowsHtml}
+            ${isInterState ? `
+              <tr style="font-weight:bold;background:#f8fafc;">
+                <td>Total</td>
+                <td style="text-align:right;">₹${totalTaxable.toFixed(2)}</td>
+                <td></td><td style="text-align:right;">₹${totalGst.toFixed(2)}</td>
+                <td style="text-align:right;">₹${totalGst.toFixed(2)}</td>
+              </tr>
+            ` : `
+              <tr style="font-weight:bold;background:#f8fafc;">
+                <td>Total</td>
+                <td style="text-align:right;">₹${totalTaxable.toFixed(2)}</td>
+                <td></td><td style="text-align:right;">₹${(totalGst / 2).toFixed(2)}</td>
+                <td></td><td style="text-align:right;">₹${(totalGst / 2).toFixed(2)}</td>
+                <td style="text-align:right;">₹${totalGst.toFixed(2)}</td>
+              </tr>
+            `}
+          </tbody>
+        </table>
+
+        <div style="padding:5px 10px;border-bottom:1px solid #cbd5e1;font-size:10px;background:#ffffff;">
+          <b>Tax Amount (in Words):</b> ${esc(taxWords)}
+        </div>
+
+        <div style="background:#eff6ff;border-bottom:1.5px solid #1e40af;padding:6px 10px;font-size:10.5px;color:#1e40af;">
           📌 <strong>NOTE:</strong> This is an official price quotation / estimate for inquiry purposes. No advance payment or payment has been taken from the customer. This Quotation and Prices are valid for 30 days.
         </div>
-        ${partyDetails.terms_conditions ? `
-          <div style="background:#f8fafc;border:1px solid #cbd5e1;padding:8px 12px;border-radius:4px;font-size:11px;color:#1e293b;margin-bottom:20px;">
-            <div style="font-weight:bold;color:#1e40af;margin-bottom:3px;text-transform:uppercase;">Company Terms &amp; Conditions:</div>
-            <div style="white-space:pre-line;line-height:1.35;">${esc(partyDetails.terms_conditions)}</div>
-          </div>
-        ` : ''}
 
-        <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:30px;padding-top:8px;">
-          <div style="text-align:center;width:200px;border-top:1px solid #000;padding-top:4px;font-weight:bold;font-size:11px;">
-            Customer Signature
+        <!-- BANK DETAILS, OFFICIAL WEBSITE QR CODE & SIGNATURES (MATCHING INVOICE) -->
+        <div class="bottom-grid">
+          <div class="bottom-box">
+            <div style="font-weight:bold;margin-bottom:3px;color:#15803d;font-size:10.5px;">Company's Bank Details : ${esc(bankName)}</div>
+            <div style="font-size:10px;line-height:1.35;">
+              <div>A/c Holder's Name : <b>${esc(bankAcName)}</b></div>
+              <div>Bank Name : <b>${esc(bankName)}${bankAcNo ? ` (A/c ${esc(bankAcNo)})` : ''}</b></div>
+              <div>A/c No. : <b>${esc(bankAcNo)}</b> | IFS Code : <b>${esc(bankIfsc)}</b></div>
+              <div>Branch : <b>${esc(bankBranch)}</b>${bankUpi ? ` | UPI ID : <b>${esc(bankUpi)}</b>` : ''}</div>
+            </div>
+
+            <div style="margin-top:6px;font-weight:bold;text-decoration:underline;font-size:10px;">Terms &amp; Conditions:</div>
+            <div style="white-space:pre-line;font-size:9px;color:#334155;margin-top:2px;line-height:1.3;">${esc(termsText)}</div>
           </div>
-          <div style="text-align:center;width:220px;border-top:1px solid #000;padding-top:4px;font-weight:bold;font-size:11px;">
-            For ${esc(compName)}<br>
-            <span style="font-size:10px;font-weight:normal;">Authorized Signatory</span>
+
+          <div class="bottom-box" style="display:flex;flex-direction:column;justify-content:space-between;">
+            <div style="padding:5px 8px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+              <div>
+                ${qrSvg}
+              </div>
+              <div>
+                <div style="font-weight:bold;font-size:10px;color:#15803d;margin-bottom:2px;">🌐 Official Company Website</div>
+                <div style="font-size:9px;color:#475569;">Scan QR code with smartphone:</div>
+                <div style="font-size:9.5px;font-weight:bold;color:#0284c7;margin-top:2px;word-break:break-all;">${esc(websiteUrl)}</div>
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:auto;padding-top:6px;">
+              <div style="text-align:center;min-width:110px;">
+                <div style="height:26px;"></div>
+                <div style="border-top:1px solid #000;padding-top:3px;font-weight:bold;font-size:10px;">Customer Signature</div>
+              </div>
+
+              <div style="text-align:right;min-width:130px;">
+                <div style="font-size:10px;margin-bottom:1px;">for <b>${esc(compName)}</b></div>
+                <div style="height:24px;"></div>
+                <div style="border-top:1px solid #000;padding-top:3px;font-weight:bold;font-size:10px;">Authorised Signatory</div>
+              </div>
+            </div>
           </div>
+        </div>
+
+        <div style="text-align:center;font-size:9.5px;padding:4px;font-style:italic;color:#334155;background:#f8fafc;">
+          This is a Computer Generated Quotation / Proforma Invoice
         </div>
       </div>
     </body>
@@ -2169,97 +2381,411 @@ window.generateBarcodeSVG = function (text, height = 36, showText = true, textCo
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}" style="display:inline-block;vertical-align:middle;background:#ffffff;border:1px solid #cbd5e1;border-radius:4px;padding:2px;max-width:260px;max-height:46px;box-shadow:0 1px 2px rgba(0,0,0,0.05);">${bgHtml}${rectsHtml}${textHtml}</svg>`;
 };
 
-// ── Helper: Standalone Local QR Code Generator (100% Offline SVG Generator) ──
+// ── Helper: Standalone Local QR Code Generator (Genuine ISO/IEC 18004 Byte-Mode SVG, EC Level M) ──
 window.generateQRCodeSVG = function (text, size = 80) {
-  if (!text) text = 'https://manageetha.in';
+  const inputStr = String(text || 'https://manageetha.in').trim() || 'https://manageetha.in';
 
-  function createQRMatrix(str) {
-    const N = 25;
-    const matrix = Array.from({ length: N }, () => Array(N).fill(0));
-    const isReserved = Array.from({ length: N }, () => Array(N).fill(false));
-
-    function setModule(r, c, val) {
-      if (r >= 0 && r < N && c >= 0 && c < N) {
-        matrix[r][c] = val ? 1 : 0;
-        isReserved[r][c] = true;
+  // Encode UTF-8 bytes
+  function toUtf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') {
+      return Array.from(new TextEncoder().encode(str));
+    }
+    const bytes = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) {
+        bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      } else {
+        bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
       }
     }
+    return bytes;
+  }
 
-    function drawFinder(r, c) {
-      for (let dy = -3; dy <= 3; dy++) {
-        for (let dx = -3; dx <= 3; dx++) {
-          const dist = Math.max(Math.abs(dy), Math.abs(dx));
-          setModule(r + dy, c + dx, dist !== 2);
+  // GF(256) with primitive polynomial 0x11D
+  const GF_EXP = new Array(512).fill(0);
+  const GF_LOG = new Array(256).fill(0);
+  let gfX = 1;
+  for (let i = 0; i < 255; i++) {
+    GF_EXP[i] = gfX;
+    GF_LOG[gfX] = i;
+    gfX <<= 1;
+    if (gfX & 0x100) gfX ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) {
+    GF_EXP[i] = GF_EXP[i - 255];
+  }
+  function gfMul(a, b) {
+    if (a === 0 || b === 0) return 0;
+    return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+  }
+  function rsGeneratorPoly(ecLen) {
+    let gen = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(gen.length + 1).fill(0);
+      const alphaI = GF_EXP[i];
+      for (let j = 0; j < gen.length; j++) {
+        next[j] ^= gen[j];
+        next[j + 1] ^= gfMul(gen[j], alphaI);
+      }
+      gen = next;
+    }
+    return gen;
+  }
+  function rsRemainder(dataBytes, ecLen) {
+    const gen = rsGeneratorPoly(ecLen);
+    const rem = new Array(ecLen).fill(0);
+    for (let i = 0; i < dataBytes.length; i++) {
+      const factor = dataBytes[i] ^ rem[0];
+      rem.shift();
+      rem.push(0);
+      if (factor !== 0) {
+        for (let j = 0; j < ecLen; j++) {
+          rem[j] ^= gfMul(gen[j + 1], factor);
         }
       }
-      for (let i = -4; i <= 4; i++) {
-        setModule(r + 4, c + i, false);
-        setModule(r - 4, c + i, false);
-        setModule(r + i, c + 4, false);
-        setModule(r + i, c - 4, false);
-      }
     }
+    return rem;
+  }
 
-    drawFinder(3, 3);
-    drawFinder(3, N - 4);
-    drawFinder(N - 4, 3);
+  // ISO/IEC 18004 Versions 1..10 Table 9 specs for Error Correction Level M (00)
+  // [version, totalCW, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data, alignCenters, remBits]
+  const QR_M_SPECS = [
+    null,
+    [1, 26, 10, 1, 16, 0, 0, [], 0],
+    [2, 44, 16, 1, 28, 0, 0, [6, 18], 7],
+    [3, 70, 26, 1, 44, 0, 0, [6, 22], 7],
+    [4, 100, 18, 2, 32, 0, 0, [6, 26], 7],
+    [5, 134, 24, 2, 43, 0, 0, [6, 30], 7],
+    [6, 172, 16, 4, 27, 0, 0, [6, 34], 7],
+    [7, 196, 18, 4, 31, 0, 0, [6, 22, 38], 0],
+    [8, 242, 22, 2, 38, 2, 39, [6, 24, 42], 0],
+    [9, 292, 22, 3, 36, 2, 37, [6, 26, 46], 0],
+    [10, 346, 26, 4, 43, 1, 44, [6, 28, 50], 0]
+  ];
 
-    const alignR = N - 7, alignC = N - 7;
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
+  const payload = toUtf8Bytes(inputStr);
+  let chosen = null;
+  for (let v = 1; v <= 10; v++) {
+    const spec = QR_M_SPECS[v];
+    const totalDataCW = spec[3] * spec[4] + spec[5] * spec[6];
+    const countBits = v <= 9 ? 8 : 16;
+    const neededBits = 4 + countBits + payload.length * 8;
+    if (neededBits <= totalDataCW * 8) {
+      chosen = spec;
+      break;
+    }
+  }
+  const truncatedBytes = chosen ? payload : payload.slice(0, 213);
+  if (!chosen) chosen = QR_M_SPECS[10];
+
+  const version = chosen[0];
+  const ecPerBlock = chosen[2];
+  const g1Blocks = chosen[3];
+  const g1Data = chosen[4];
+  const g2Blocks = chosen[5];
+  const g2Data = chosen[6];
+  const alignPos = chosen[7];
+  const totalDataCW = g1Blocks * g1Data + g2Blocks * g2Data;
+  const countBits = version <= 9 ? 8 : 16;
+
+  // Build data bitstream: mode 0100 + count + payload bytes + terminator + byte align + pad 0xEC/0x11
+  const bitBuf = [];
+  function pushBits(val, len) {
+    for (let i = len - 1; i >= 0; i--) {
+      bitBuf.push((val >>> i) & 1);
+    }
+  }
+  pushBits(0b0100, 4);
+  pushBits(truncatedBytes.length, countBits);
+  for (let i = 0; i < truncatedBytes.length; i++) {
+    pushBits(truncatedBytes[i], 8);
+  }
+  const maxDataBits = totalDataCW * 8;
+  const termLen = Math.min(4, maxDataBits - bitBuf.length);
+  pushBits(0, termLen);
+  while (bitBuf.length % 8 !== 0) bitBuf.push(0);
+  const padBytes = [0xec, 0x11];
+  let padIdx = 0;
+  while (bitBuf.length < maxDataBits) {
+    pushBits(padBytes[padIdx % 2], 8);
+    padIdx++;
+  }
+
+  const dataCodewords = [];
+  for (let i = 0; i < bitBuf.length; i += 8) {
+    let byteVal = 0;
+    for (let b = 0; b < 8; b++) {
+      byteVal = (byteVal << 1) | bitBuf[i + b];
+    }
+    dataCodewords.push(byteVal);
+  }
+
+  // Split into blocks & compute Reed-Solomon EC blocks
+  const dataBlocks = [];
+  const ecBlocks = [];
+  let offset = 0;
+  for (let i = 0; i < g1Blocks; i++) {
+    const blk = dataCodewords.slice(offset, offset + g1Data);
+    offset += g1Data;
+    dataBlocks.push(blk);
+    ecBlocks.push(rsRemainder(blk, ecPerBlock));
+  }
+  for (let i = 0; i < g2Blocks; i++) {
+    const blk = dataCodewords.slice(offset, offset + g2Data);
+    offset += g2Data;
+    dataBlocks.push(blk);
+    ecBlocks.push(rsRemainder(blk, ecPerBlock));
+  }
+
+  // Interleave data codewords, then EC codewords
+  const interleaved = [];
+  const maxBlockData = Math.max(g1Data, g2Data);
+  for (let col = 0; col < maxBlockData; col++) {
+    for (let blk = 0; blk < dataBlocks.length; blk++) {
+      if (col < dataBlocks[blk].length) interleaved.push(dataBlocks[blk][col]);
+    }
+  }
+  for (let col = 0; col < ecPerBlock; col++) {
+    for (let blk = 0; blk < ecBlocks.length; blk++) {
+      interleaved.push(ecBlocks[blk][col]);
+    }
+  }
+
+  const allBits = [];
+  for (let i = 0; i < interleaved.length; i++) {
+    for (let b = 7; b >= 0; b--) {
+      allBits.push((interleaved[i] >>> b) & 1);
+    }
+  }
+  for (let i = 0; i < chosen[8]; i++) allBits.push(0);
+
+  // Build N x N module matrix
+  const N = version * 4 + 17;
+  const base = Array.from({ length: N }, () => Array(N).fill(0));
+  const isFunc = Array.from({ length: N }, () => Array(N).fill(false));
+
+  function setFunc(r, c, val) {
+    if (r >= 0 && r < N && c >= 0 && c < N) {
+      base[r][c] = val ? 1 : 0;
+      isFunc[r][c] = true;
+    }
+  }
+
+  function drawFinder(centerR, centerC) {
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        const rr = centerR + dy;
+        const cc = centerC + dx;
+        if (rr < 0 || rr >= N || cc < 0 || cc >= N) continue;
         const dist = Math.max(Math.abs(dy), Math.abs(dx));
-        setModule(alignR + dy, alignC + dx, dist !== 1);
+        const dark = dist !== 2 && dist !== 4;
+        setFunc(rr, cc, dark);
       }
     }
+  }
 
-    for (let i = 8; i < N - 8; i++) {
-      setModule(6, i, i % 2 === 0);
-      setModule(i, 6, i % 2 === 0);
+  drawFinder(3, 3);
+  drawFinder(3, N - 4);
+  drawFinder(N - 4, 3);
+
+  // Timing patterns
+  for (let i = 8; i < N - 8; i++) {
+    setFunc(6, i, i % 2 === 0);
+    setFunc(i, 6, i % 2 === 0);
+  }
+
+  // Alignment patterns
+  if (alignPos.length > 0) {
+    for (let i = 0; i < alignPos.length; i++) {
+      for (let j = 0; j < alignPos.length; j++) {
+        const r = alignPos[i], c = alignPos[j];
+        if ((i === 0 && j === 0) || (i === 0 && j === alignPos.length - 1) || (i === alignPos.length - 1 && j === 0)) continue;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            setFunc(r + dy, c + dx, Math.max(Math.abs(dy), Math.abs(dx)) !== 1);
+          }
+        }
+      }
     }
+  }
 
-    for (let i = 0; i < 9; i++) {
-      isReserved[8][i] = true;
-      isReserved[i][8] = true;
-      isReserved[8][N - 1 - i] = true;
-      isReserved[N - 1 - i][8] = true;
+  // Dark module & reserve format info strips
+  setFunc(N - 8, 8, 1);
+  for (let i = 0; i < 9; i++) {
+    if (i !== 6) {
+      isFunc[8][i] = true;
+      isFunc[i][8] = true;
     }
+  }
+  for (let i = 0; i < 8; i++) {
+    isFunc[8][N - 1 - i] = true;
+  }
+  for (let i = 0; i < 7; i++) {
+    isFunc[N - 1 - i][8] = true;
+  }
 
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-      hash = ((hash << 5) - hash) + str.charCodeAt(i);
-      hash |= 0;
+  // Version info (18-bit BCH(18,6) with G = 0x1F25) for versions >= 7
+  if (version >= 7) {
+    let remV = version << 12;
+    for (let i = 5; i >= 0; i--) {
+      if ((remV >>> (i + 12)) & 1) {
+        remV ^= (0x1f25 << i);
+      }
     }
+    const verBits = (version << 12) | remV;
+    for (let i = 0; i < 18; i++) {
+      const bit = (verBits >>> i) & 1;
+      const a = Math.floor(i / 3);
+      const b = N - 11 + (i % 3);
+      setFunc(a, b, bit);
+      setFunc(b, a, bit);
+    }
+  }
 
-    let bitIdx = 0;
-    for (let col = N - 1; col >= 0; col--) {
-      for (let row = 0; row < N; row++) {
-        if (!isReserved[row][col]) {
-          const charCode = str.charCodeAt(bitIdx % str.length) || 65;
-          const val = ((charCode ^ (row * 31 + col * 17 + hash)) % 3) !== 0;
-          matrix[row][col] = val ? 1 : 0;
+  // Place zig-zag data/EC bits
+  let bitIdx = 0;
+  let dirUp = true;
+  for (let right = N - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let step = 0; step < N; step++) {
+      const r = dirUp ? (N - 1 - step) : step;
+      for (let dx = 0; dx < 2; dx++) {
+        const c = right - dx;
+        if (!isFunc[r][c]) {
+          base[r][c] = bitIdx < allBits.length ? allBits[bitIdx] : 0;
           bitIdx++;
         }
       }
     }
-
-    return matrix;
+    dirUp = !dirUp;
   }
 
-  const matrix = createQRMatrix(text);
-  const n = matrix.length;
-  const padding = 2;
-  const viewSize = n + padding * 2;
+  function applyMaskAndFormat(maskId) {
+    const mat = base.map(row => row.slice());
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        if (!isFunc[r][c]) {
+          let inv = false;
+          switch (maskId) {
+            case 0: inv = ((r + c) % 2) === 0; break;
+            case 1: inv = (r % 2) === 0; break;
+            case 2: inv = (c % 3) === 0; break;
+            case 3: inv = ((r + c) % 3) === 0; break;
+            case 4: inv = ((Math.floor(r / 2) + Math.floor(c / 3)) % 2) === 0; break;
+            case 5: inv = ((r * c) % 2 + (r * c) % 3) === 0; break;
+            case 6: inv = ((((r * c) % 2) + ((r * c) % 3)) % 2) === 0; break;
+            case 7: inv = ((((r + c) % 2) + ((r * c) % 3)) % 2) === 0; break;
+          }
+          if (inv) mat[r][c] ^= 1;
+        }
+      }
+    }
 
-  let rects = '';
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (matrix[r][c]) {
-        rects += `<rect x="${c + padding}" y="${r + padding}" width="1" height="1" fill="#0f172a" />`;
+    // Format info: EC Level M (00) + 3-bit maskId -> BCH(15,5) G = 0x537, mask 0x5412
+    const data5 = maskId & 7; // (0 << 3) | maskId
+    let remF = data5 << 10;
+    for (let i = 4; i >= 0; i--) {
+      if ((remF >>> (i + 10)) & 1) {
+        remF ^= (0x537 << i);
+      }
+    }
+    const fmt = ((data5 << 10) | remF) ^ 0x5412;
+
+    // Copy 1: top-left around finder (MSB 14 at (8,0) .. LSB 0 at (0,8))
+    for (let i = 0; i <= 5; i++) mat[8][i] = (fmt >>> (14 - i)) & 1;
+    mat[8][7] = (fmt >>> 8) & 1;
+    mat[8][8] = (fmt >>> 7) & 1;
+    mat[7][8] = (fmt >>> 6) & 1;
+    for (let i = 0; i <= 5; i++) mat[5 - i][8] = (fmt >>> (5 - i)) & 1;
+
+    // Copy 2: bottom-left vertical (MSB 14 at (N-1,8) .. bit 8 at (N-7,8)) & top-right horizontal (bit 7 at (8,N-8) .. LSB 0 at (8,N-1))
+    for (let i = 0; i < 7; i++) mat[N - 1 - i][8] = (fmt >>> (14 - i)) & 1;
+    for (let i = 0; i < 8; i++) mat[8][N - 8 + i] = (fmt >>> (7 - i)) & 1;
+
+    return mat;
+  }
+
+  function penaltyScore(mat) {
+    let score = 0;
+    // Rule 1: 5+ consecutive same color in rows & cols
+    for (let r = 0; r < N; r++) {
+      let runC = 1, last = mat[r][0];
+      for (let c = 1; c < N; c++) {
+        if (mat[r][c] === last) { runC++; }
+        else { if (runC >= 5) score += 3 + (runC - 5); runC = 1; last = mat[r][c]; }
+      }
+      if (runC >= 5) score += 3 + (runC - 5);
+    }
+    for (let c = 0; c < N; c++) {
+      let runR = 1, last = mat[0][c];
+      for (let r = 1; r < N; r++) {
+        if (mat[r][c] === last) { runR++; }
+        else { if (runR >= 5) score += 3 + (runR - 5); runR = 1; last = mat[r][c]; }
+      }
+      if (runR >= 5) score += 3 + (runR - 5);
+    }
+    // Rule 2: 2x2 same-color blocks
+    for (let r = 0; r < N - 1; r++) {
+      for (let c = 0; c < N - 1; c++) {
+        const v = mat[r][c];
+        if (v === mat[r][c + 1] && v === mat[r + 1][c] && v === mat[r + 1][c + 1]) score += 3;
+      }
+    }
+    // Rule 3: 1:1:3:1:1 finder-like ratio with 4 light quiet modules
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c <= N - 11; c++) {
+        const p1 = mat[r][c] && !mat[r][c+1] && mat[r][c+2] && mat[r][c+3] && mat[r][c+4] && !mat[r][c+5] && mat[r][c+6] && !mat[r][c+7] && !mat[r][c+8] && !mat[r][c+9] && !mat[r][c+10];
+        const p2 = !mat[r][c] && !mat[r][c+1] && !mat[r][c+2] && !mat[r][c+3] && mat[r][c+4] && !mat[r][c+5] && mat[r][c+6] && mat[r][c+7] && mat[r][c+8] && !mat[r][c+9] && mat[r][c+10];
+        if (p1 || p2) score += 40;
+      }
+    }
+    for (let c = 0; c < N; c++) {
+      for (let r = 0; r <= N - 11; r++) {
+        const p1 = mat[r][c] && !mat[r+1][c] && mat[r+2][c] && mat[r+3][c] && mat[r+4][c] && !mat[r+5][c] && mat[r+6][c] && !mat[r+7][c] && !mat[r+8][c] && !mat[r+9][c] && !mat[r+10][c];
+        const p2 = !mat[r][c] && !mat[r+1][c] && !mat[r+2][c] && !mat[r+3][c] && mat[r+4][c] && !mat[r+5][c] && mat[r+6][c] && mat[r+7][c] && mat[r+8][c] && !mat[r+9][c] && mat[r+10][c];
+        if (p1 || p2) score += 40;
+      }
+    }
+    // Rule 4: dark module balance around 50%
+    let dark = 0;
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (mat[r][c]) dark++;
+    const pct = (dark * 100) / (N * N);
+    const prev5 = Math.floor(pct / 5) * 5;
+    const next5 = Math.ceil(pct / 5) * 5;
+    score += (Math.min(Math.abs(prev5 - 50), Math.abs(next5 - 50)) / 5) * 10;
+    return score;
+  }
+
+  let bestMatrix = null;
+  let bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    const cand = applyMaskAndFormat(m);
+    const s = penaltyScore(cand);
+    if (s < bestScore) {
+      bestScore = s;
+      bestMatrix = cand;
+    }
+  }
+
+  const margin = 3;
+  const viewSize = N + margin * 2;
+  let dPath = '';
+  for (let r = 0; r < N; r++) {
+    let c = 0;
+    while (c < N) {
+      if (bestMatrix[r][c]) {
+        const startC = c;
+        while (c < N && bestMatrix[r][c]) c++;
+        dPath += `M${startC + margin} ${r + margin}h${c - startC}v1h-${c - startC}z`;
+      } else {
+        c++;
       }
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${viewSize} ${viewSize}" style="display:inline-block;vertical-align:middle;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;padding:3px;box-shadow:0 1px 3px rgba(0,0,0,0.1);"><rect width="${viewSize}" height="${viewSize}" fill="#ffffff"/>${rects}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges" style="display:inline-block;vertical-align:middle;background:#ffffff;border:1px solid #cbd5e1;border-radius:4px;"><rect width="${viewSize}" height="${viewSize}" fill="#ffffff"/><path d="${dPath}" fill="#000000"/></svg>`;
 };
 
 // ── Helper: Print Tax Invoice (Dual Copies: Original & Customer Copy) ──
@@ -2272,36 +2798,26 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
     if (typeof showToast === 'function') showToast("⚠️ Pop-up window was blocked by your browser! Please allow pop-ups for this website.", "warning");
     return;
   }
+  const compMeta = window.resolveCompanyPrintMeta ? window.resolveCompanyPrintMeta(sale.company_id || null, sale) : null;
   const compIdToFind = sale.company_id || (selectedCompanyId && selectedCompanyId !== "all" ? parseInt(selectedCompanyId) : 1);
   const compList = (window.currentCompanies && window.currentCompanies.length > 0) ? window.currentCompanies : (typeof currentCompanies !== 'undefined' ? currentCompanies : []);
-  const matchedComp = compList.find(c => c.id == compIdToFind) || compList[0] || {};
+  const matchedComp = compMeta?.matchedComp || compList.find(c => c.id == compIdToFind) || compList[0] || {};
   const returnsList = (returns && returns.length > 0) ? returns : (sale.returns || []);
-  const websiteUrl = matchedComp.website || 'https://manageetha.in';
+  const websiteUrl = compMeta?.websiteUrl || matchedComp.website || sale.company_website || sale.website || 'https://manageetha.in';
 
-  const compName = matchedComp.name || sale.company_name || 'Business ERP';
-  const compRawAddr = matchedComp.address || sale.company_address || matchedComp.full_address || '';
-  const compCity = matchedComp.city || sale.company_city || '';
-  const compStateStr = matchedComp.state || sale.company_state || '';
-  const compPincode = matchedComp.pincode || sale.company_pincode || '';
+  const compName = compMeta?.compName || matchedComp.name || sale.company_name || 'Business ERP';
+  const fullAddrStr = compMeta?.fullAddrStr || matchedComp.address || sale.company_address || '—';
+  const compGstin = compMeta?.compGstin || matchedComp.gstin || sale.company_gstin || '—';
+  const compState = compMeta?.compState || (matchedComp.state ? `${matchedComp.state}${matchedComp.state_code ? `, Code: ${matchedComp.state_code}` : ''}` : (sale.company_state || '—'));
+  const compPhone = compMeta?.compPhone || matchedComp.phone || matchedComp.contact_no || sale.company_phone || sale.company_cell || '—';
+  const compEmail = compMeta?.compEmail || matchedComp.email || matchedComp.contact_email || sale.company_email || '—';
+  const compHsn = compMeta?.compHsn || matchedComp.hsn_code || sale.company_hsn || '';
 
-  let fullAddrParts = [];
-  if (compRawAddr) fullAddrParts.push(compRawAddr);
-  if (compCity && !compRawAddr.toLowerCase().includes(compCity.toLowerCase())) fullAddrParts.push(compCity);
-  if (compStateStr && !compRawAddr.toLowerCase().includes(compStateStr.toLowerCase())) fullAddrParts.push(compStateStr);
-  if (compPincode && !compRawAddr.includes(compPincode)) fullAddrParts.push(compPincode);
-  const fullAddrStr = fullAddrParts.join(', ') || '—';
-
-  const compGstin = matchedComp.gstin || sale.company_gstin || '—';
-  const compState = matchedComp.state ? `${matchedComp.state}${matchedComp.state_code ? `, Code: ${matchedComp.state_code}` : ''}` : (sale.company_state || '—');
-  const compPhone = matchedComp.phone || matchedComp.contact_no || sale.company_phone || sale.company_cell || '—';
-  const compEmail = matchedComp.email || matchedComp.contact_email || sale.company_email || '—';
-  const compHsn = matchedComp.hsn_code || sale.company_hsn || '';
-
-  const bankName = matchedComp.bank_name || sale.bank_name || 'STATE BANK OF INDIA';
-  const bankAcName = matchedComp.account_name || matchedComp.account_holder_name || compName;
-  const bankAcNo = matchedComp.account_number || matchedComp.ac_no || '42262088984';
-  const bankIfsc = matchedComp.ifsc_code || matchedComp.ifsc || 'SBIN000907';
-  const bankBranch = matchedComp.branch_name || matchedComp.branch || 'RAMACHANDRAPURAM';
+  const bankName = compMeta?.bankName || matchedComp.bank_name || sale.bank_name || 'STATE BANK OF INDIA';
+  const bankAcName = compMeta?.bankAcName || matchedComp.account_name || matchedComp.account_holder_name || compName;
+  const bankAcNo = compMeta?.bankAcNo || matchedComp.bank_account || matchedComp.account_number || matchedComp.ac_no || sale.bank_account || '42262088984';
+  const bankIfsc = compMeta?.bankIfsc || matchedComp.bank_ifsc || matchedComp.ifsc_code || matchedComp.ifsc || sale.bank_ifsc || 'SBIN000907';
+  const bankBranch = compMeta?.bankBranch || matchedComp.bank_branch || matchedComp.branch_name || matchedComp.branch || sale.bank_branch || 'RAMACHANDRAPURAM';
 
   const custName = sale.customer_name || sale.cust_name || 'Counter Customer';
   const village = sale.village || sale.company_city || 'MANDAPALLI';
@@ -2662,9 +3178,9 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
           <!-- RIGHT BOX: QR CODE & SIGNATURES -->
           <div class="bottom-box" style="padding:5px 7px;display:flex;flex-direction:column;justify-content:space-between;">
             <!-- WEBSITE QR CODE -->
-            <div style="padding:3px 6px;background:#ffffff;border:1px solid #cbd5e1;border-radius:4px;display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+            <div style="padding:4px 7px;background:#ffffff;border:1px solid #cbd5e1;border-radius:4px;display:flex;align-items:center;gap:8px;margin-bottom:6px;">
               <div>
-                ${window.generateQRCodeSVG(websiteUrl, isDense ? 36 : (isCompact ? 40 : 44))}
+                ${window.generateQRCodeSVG(websiteUrl, isDense ? 54 : (isCompact ? 58 : 64))}
               </div>
               <div>
                 <div style="font-weight:bold;font-size:9.5px;color:#15803d;margin-bottom:1px;">🌐 Official Company Website</div>
@@ -2810,10 +3326,11 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
     if (typeof showToast === 'function') showToast("⚠️ Pop-up window was blocked by your browser! Please allow pop-ups for this website.", "warning");
     return;
   }
+  const compMeta = window.resolveCompanyPrintMeta ? window.resolveCompanyPrintMeta(sale.company_id || null, sale) : null;
   const compIdToFind = sale.company_id || (selectedCompanyId && selectedCompanyId !== "all" ? parseInt(selectedCompanyId) : 1);
   const compList = (window.currentCompanies && window.currentCompanies.length > 0) ? window.currentCompanies : (typeof currentCompanies !== 'undefined' ? currentCompanies : []);
-  const matchedComp = compList.find(c => c.id == compIdToFind) || compList[0] || {};
-  const websiteUrl = matchedComp.website || sale.website || 'https://manageetha.in';
+  const matchedComp = compMeta?.matchedComp || compList.find(c => c.id == compIdToFind) || compList[0] || {};
+  const websiteUrl = compMeta?.websiteUrl || matchedComp.website || sale.company_website || sale.website || 'https://manageetha.in';
 
   const compName = sale.company_name || matchedComp.name || 'MANASWINI ENTERPRISES';
   const compAddr = sale.company_address || matchedComp.address || 'OPP. RTC BUS STAND , RAMACHANDRAPURAM -533 E.G.DIST AP';
@@ -4226,34 +4743,24 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
     if (typeof showToast === 'function') showToast("⚠️ Pop-up window was blocked by your browser! Please allow pop-ups for this website.", "warning");
     return;
   }
+  const compMeta = window.resolveCompanyPrintMeta ? window.resolveCompanyPrintMeta(sale.company_id || null, sale) : null;
   const compIdToFind = sale.company_id || (selectedCompanyId && selectedCompanyId !== "all" ? parseInt(selectedCompanyId) : 1);
   const compList = (window.currentCompanies && window.currentCompanies.length > 0) ? window.currentCompanies : (typeof currentCompanies !== 'undefined' ? currentCompanies : []);
-  const matchedComp = compList.find(c => c.id == compIdToFind) || compList[0] || {};
+  const matchedComp = compMeta?.matchedComp || compList.find(c => c.id == compIdToFind) || compList[0] || {};
   const returnsList = (returns && returns.length > 0) ? returns : (sale.returns || []);
-  const websiteUrl = matchedComp.website || 'https://manageetha.in';
+  const websiteUrl = compMeta?.websiteUrl || matchedComp.website || sale.company_website || sale.website || 'https://manageetha.in';
 
-  const compName = matchedComp.name || sale.company_name || 'Business ERP';
-  const compRawAddr = matchedComp.address || sale.company_address || matchedComp.full_address || '';
-  const compCity = matchedComp.city || sale.company_city || '';
-  const compStateStr = matchedComp.state || sale.company_state || '';
-  const compPincode = matchedComp.pincode || sale.company_pincode || '';
+  const compName = compMeta?.compName || matchedComp.name || sale.company_name || 'Business ERP';
+  const fullAddrStr = compMeta?.fullAddrStr || matchedComp.address || sale.company_address || '—';
+  const compGstin = compMeta?.compGstin || matchedComp.gstin || sale.company_gstin || '—';
+  const compPhone = compMeta?.compPhone || matchedComp.phone || matchedComp.contact_no || sale.company_phone || sale.company_cell || '—';
+  const compEmail = compMeta?.compEmail || matchedComp.email || matchedComp.contact_email || sale.company_email || '—';
+  const compHsn = compMeta?.compHsn || matchedComp.hsn_code || sale.company_hsn || '';
 
-  let fullAddrParts = [];
-  if (compRawAddr) fullAddrParts.push(compRawAddr);
-  if (compCity && !compRawAddr.toLowerCase().includes(compCity.toLowerCase())) fullAddrParts.push(compCity);
-  if (compStateStr && !compRawAddr.toLowerCase().includes(compStateStr.toLowerCase())) fullAddrParts.push(compStateStr);
-  if (compPincode && !compRawAddr.includes(compPincode)) fullAddrParts.push(compPincode);
-  const fullAddrStr = fullAddrParts.join(', ') || '—';
-
-  const compGstin = matchedComp.gstin || sale.company_gstin || '—';
-  const compPhone = matchedComp.phone || matchedComp.contact_no || sale.company_phone || sale.company_cell || '—';
-  const compEmail = matchedComp.email || matchedComp.contact_email || sale.company_email || '—';
-  const compHsn = matchedComp.hsn_code || sale.company_hsn || '';
-
-  const bankName = matchedComp.bank_name || sale.bank_name || 'STATE BANK OF INDIA';
-  const bankAcNo = matchedComp.account_number || matchedComp.ac_no || '42262088984';
-  const bankIfsc = matchedComp.ifsc_code || matchedComp.ifsc || 'SBIN000907';
-  const bankBranch = matchedComp.branch_name || matchedComp.branch || 'RAMACHANDRAPURAM';
+  const bankName = compMeta?.bankName || matchedComp.bank_name || sale.bank_name || 'STATE BANK OF INDIA';
+  const bankAcNo = compMeta?.bankAcNo || matchedComp.bank_account || matchedComp.account_number || matchedComp.ac_no || sale.bank_account || '42262088984';
+  const bankIfsc = compMeta?.bankIfsc || matchedComp.bank_ifsc || matchedComp.ifsc_code || matchedComp.ifsc || sale.bank_ifsc || 'SBIN000907';
+  const bankBranch = compMeta?.bankBranch || matchedComp.bank_branch || matchedComp.branch_name || matchedComp.branch || sale.bank_branch || 'RAMACHANDRAPURAM';
 
   const supplyType = sale.supply_type || 'Direct Sale';
   const payMode = (sale.payment_mode || 'cash').toLowerCase();
@@ -4468,9 +4975,9 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
               <div>Branch : <b>${esc(bankBranch)}</b>${compEmail && compEmail !== '—' ? ` | Mail ID : ${esc(compEmail)}` : ''}</div>
             </div>
 
-            <div style="padding:4px 8px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;display:flex;align-items:center;gap:8px;min-width:210px;">
+            <div style="padding:5px 8px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;display:flex;align-items:center;gap:8px;min-width:210px;">
               <div>
-                ${window.generateQRCodeSVG(websiteUrl, 50)}
+                ${window.generateQRCodeSVG(websiteUrl, 64)}
               </div>
               <div>
                 <div style="font-weight:bold;font-size:10px;color:#15803d;margin-bottom:1px;">🌐 Official Company Website</div>
@@ -6115,6 +6622,9 @@ async function loadSalesPOSSubTab() {
     refreshPosPaymentTerms(true);
   });
   refreshPosPaymentTerms(true);
+  if (typeof window.prefetchCompanyBankAccounts === "function") {
+    window.prefetchCompanyBankAccounts(getActivePosCompanyId());
+  }
 
   // Helper to fetch financers
   async function refreshFinancersList() {
@@ -8709,13 +9219,36 @@ async function loadSalesPOSSubTab() {
     });
   });
 
-  on("posQuotationBtn", "click", () => {
+  on("posQuotationBtn", "click", async () => {
     if (cart.length === 0) return showToast("Add items to cart to generate a quotation", "error");
     const custName = document.getElementById("posCustName")?.value.trim();
     if (!custName) return showToast("Enter customer name to generate quotation", "error");
 
+    // Open print window synchronously before async cache ensure to avoid popup blockers
+    const printWin = window.open('', '_blank', 'width=950,height=1050');
+    const qCompId = getActivePosCompanyId();
+    if (typeof window.prefetchCompanyBankAccounts === "function") {
+      try { await window.prefetchCompanyBankAccounts(qCompId); } catch (_) {}
+    }
+
     const payMode = document.getElementById("posPayMode")?.value || "cash";
     let hypVal = (document.getElementById("posHypothecation")?.value || "").trim();
+    let explicitBankDetails = null;
+
+    const bankSelForQuote = document.getElementById("posRecBankSelect") || document.getElementById("posUpiRecBankSelect");
+    if (bankSelForQuote && bankSelForQuote.value) {
+      const opt = bankSelForQuote.options[bankSelForQuote.selectedIndex];
+      if (opt && (opt.dataset.accNo || opt.dataset.bankName)) {
+        explicitBankDetails = {
+          bank_name: opt.dataset.bankName || '',
+          account_name: opt.dataset.accHolder || '',
+          account_number: opt.dataset.accNo || '',
+          ifsc_code: opt.dataset.ifsc || '',
+          branch_name: opt.dataset.branch || '',
+          upi_vpa: opt.dataset.upi || ''
+        };
+      }
+    }
 
     if (!hypVal) {
       if (payMode === "finance") {
@@ -8737,7 +9270,36 @@ async function loadSalesPOSSubTab() {
       }
     }
 
+    const supplyStateVal = document.getElementById("posSupplyState")?.value || posHomeState || "Andhra Pradesh";
+    const homeStateLower = String(posHomeState || userObj.company_state || "Andhra Pradesh").trim().toLowerCase();
+    const selStateLower = String(supplyStateVal).trim().toLowerCase();
+    const isInterState = Boolean(selStateLower && selStateLower !== homeStateLower && selStateLower !== "same state" && !selStateLower.includes("intra") && homeStateLower !== "same state");
+
+    const rawTerms = (document.getElementById("posTermsConditions")?.value || "").trim();
+    const resolvedTerms = rawTerms || ((typeof window.resolveModePaymentTermText === "function" && posCompanyTermsBundle)
+      ? window.resolveModePaymentTermText(posCompanyTermsBundle, payMode)
+      : "");
+
+    const discType = document.getElementById("posDiscountType")?.value || "flat";
+    const discInpVal = parseFloat(document.getElementById("posDiscountAmtInput")?.value || 0) || 0;
+    const discAppliedText = document.getElementById("posDiscountAppliedText")?.textContent || "";
+    const discountAmount = parseFloat(discAppliedText.replace(/[^0-9.]/g, "") || 0) || 0;
+
+    const roundDeltaText = document.getElementById("posRoundOffDeltaText")?.textContent || "0";
+    const roundSign = roundDeltaText.trim().startsWith("-") ? -1 : 1;
+    const roundOffDelta = roundSign * (parseFloat(roundDeltaText.replace(/[^0-9.]/g, "") || 0) || 0);
+
+    const taxableSum = cart.reduce((acc, it) => acc + parseFloat(it.taxable_value !== undefined ? it.taxable_value : ((parseFloat(it.rate || 0)) * (parseInt(it.quantity, 10) || 1))), 0);
+    const gstSum = cart.reduce((acc, it) => acc + parseFloat(it.gst_amount !== undefined ? it.gst_amount : (((parseFloat(it.rate || 0)) * (parseInt(it.quantity, 10) || 1)) * (parseFloat(it.gst_rate || 18) / 100))), 0);
+
+    const grandInp = document.getElementById("posGrandTotalInput");
+    const grandVal = parseFloat(grandInp?.value || 0);
+    const finalGrand = grandVal > 0 ? grandVal : Math.round((taxableSum + gstSum) * 100) / 100;
+    const finalTaxable = Math.round(taxableSum * 100) / 100;
+    const finalGst = Math.round((finalGrand - finalTaxable) * 100) / 100;
+
     const partyDetails = {
+      company_id: qCompId,
       customer_name: custName,
       father_name: document.getElementById("posFatherName")?.value.trim(),
       village: document.getElementById("posVillage")?.value.trim(),
@@ -8745,30 +9307,30 @@ async function loadSalesPOSSubTab() {
       cell_phone: document.getElementById("posCellPhone")?.value.trim(),
       customer_gstin: document.getElementById("posCustGstin")?.value.trim(),
       supply_type: document.getElementById("posSupplyType")?.value,
+      supply_state: supplyStateVal,
+      is_inter_state: isInterState,
       payment_mode: payMode,
       hypothecation: hypVal,
-      terms_conditions: (document.getElementById("posTermsConditions")?.value || "").trim()
+      lead_generated_by: document.getElementById("posLeadBy")?.value.trim(),
+      discount_amount: discountAmount,
+      discount_type: discType,
+      discount_value: discInpVal,
+      bank_details: explicitBankDetails,
+      terms_conditions: resolvedTerms
     };
 
-    const grandInp = document.getElementById("posGrandTotalInput");
-    const userOverridden = grandInp && grandInp.dataset.userOverridden === "true" && grandInp.value.trim() !== "" && parseFloat(grandInp.value) > 0;
+    const customTotals = {
+      grandTotal: finalGrand,
+      taxableTotal: finalTaxable,
+      gstTotal: finalGst,
+      discountAmount: discountAmount,
+      discountType: discType,
+      discountValue: discInpVal,
+      roundOffDelta: roundOffDelta,
+      adjustedCart: cart
+    };
 
-    let customTotals = null;
-    if (userOverridden) {
-      const finalGrand = parseFloat(grandInp.value);
-      const taxableText = document.getElementById("posTaxableText")?.textContent || "";
-      const taxableVal = parseFloat(taxableText.replace(/[^0-9.]/g, "") || 0);
-      const gstVal = Math.round((finalGrand - taxableVal) * 100) / 100;
-
-      customTotals = {
-        grandTotal: finalGrand,
-        taxableTotal: taxableVal,
-        gstTotal: gstVal,
-        adjustedCart: cart
-      };
-    }
-
-    printQuotationVoucher(cart, partyDetails, customTotals);
+    printQuotationVoucher(cart, partyDetails, customTotals, printWin);
   });
 
   on("posCheckoutForm", "submit", async (e) => {
@@ -9405,6 +9967,9 @@ function toLocalYmd(dateStr) {
 async function loadInvoicesSubTab() {
   const subContent = document.getElementById("salesSubContent");
   const compId = selectedCompanyId || "all";
+  if (typeof window.prefetchCompanyBankAccounts === "function") {
+    window.prefetchCompanyBankAccounts("all");
+  }
   const userObj = (typeof getUser === "function" ? getUser() : null) || (typeof currentUser !== "undefined" && currentUser ? currentUser : null) || JSON.parse(localStorage.getItem("erp_user") || "{}");
   const isSuper = userObj && (userObj.role === "superadmin" || userObj.username === "superadmin");
 
@@ -10230,11 +10795,12 @@ function printPaymentReceipt(r, returns = []) {
   const printWin = window.open('', '_blank');
   if (!printWin) return showToast("Please allow popups to print payment receipt", "warning");
 
+  const compMeta = window.resolveCompanyPrintMeta ? window.resolveCompanyPrintMeta(r.company_id || null, r) : null;
   const compIdToFind = r.company_id || (selectedCompanyId && selectedCompanyId !== "all" ? parseInt(selectedCompanyId) : 1);
   const compList = (window.currentCompanies && window.currentCompanies.length > 0) ? window.currentCompanies : (typeof currentCompanies !== 'undefined' ? currentCompanies : []);
-  const matchedComp = compList.find(c => c.id == compIdToFind) || compList[0] || {};
+  const matchedComp = compMeta?.matchedComp || compList.find(c => c.id == compIdToFind) || compList[0] || {};
   const returnsList = (returns && returns.length > 0) ? returns : (r.returns || []);
-  const websiteUrl = matchedComp.website || 'https://manageetha.in';
+  const websiteUrl = compMeta?.websiteUrl || matchedComp.website || r.company_website || r.website || 'https://manageetha.in';
 
   const amt = parseFloat(r.amount || 0);
   const rcptNo = r.receipt_number || `RCP-${String(r.id).padStart(3, '0')}`;

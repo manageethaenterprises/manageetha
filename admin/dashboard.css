@@ -968,6 +968,38 @@ tr:hover td {
   box-sizing: border-box;
 }
 
+.col-brand-model {
+  min-width: 165px;
+  max-width: 245px;
+  width: 225px;
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.38;
+}
+
+.col-brand-model-wrap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 235px;
+  line-height: 1.35;
+}
+
+.col-prod-name,
+.col-item-wrap {
+  min-width: 150px;
+  max-width: 260px;
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
 .data-table input[type="number"]::-webkit-inner-spin-button,
 .data-table input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
@@ -2015,6 +2047,20 @@ body.dark-mode ::-webkit-scrollbar-corner {
 .pos-cart-table td {
   padding: 9px 10px;
   vertical-align: middle;
+}
+
+.pos-cart-table th:first-child,
+.pos-cart-table td:first-child {
+  min-width: 210px;
+  max-width: 300px;
+  width: 280px;
+}
+
+.pos-cart-table td:first-child {
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .pos-cart-table tfoot td {

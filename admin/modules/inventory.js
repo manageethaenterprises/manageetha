@@ -865,8 +865,8 @@ async function loadProductsSubTab() {
         <thead>
           <tr>
             <th data-sort-key="sku">SKU</th>
-            <th data-sort-key="name">Product Name</th>
-            <th data-sort-key="brand">Brand / Model</th>
+            <th data-sort-key="name" class="col-prod-name">Product Name</th>
+            <th data-sort-key="brand" class="col-brand-model">Brand / Model</th>
             <th data-sort-key="serial_no">Serial No.</th>
             <th data-sort-key="supplier_name">Assigned Supplier</th>
             <th data-sort-key="hsn_sac">HSN/SAC</th>
@@ -1396,8 +1396,11 @@ async function loadProductsSubTab() {
       renderRow: (p) => `
         <tr>
           <td><span class="badge badge-purple">${esc(p.display_sku || p.sku || 'SKU-' + p.id)}</span></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
-          <td>${esc(p.brand || '—')} / ${esc(p.model || '—')}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
+          <td class="col-brand-model" title="${esc((p.brand || '—') + ' / ' + (p.model || '—'))}">
+            <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(p.brand || '—')}</div>
+            ${p.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(p.model)}</div>` : '<span style="font-size:11px;color:var(--text3);">—</span>'}
+          </td>
           <td><span class="badge badge-neutral" style="font-family:monospace;font-weight:600;">${esc(p.serial_no || '—')}</span></td>
           <td>
             ${(() => {
@@ -2191,8 +2194,8 @@ function openProductImportModal(onSuccessCallback) {
             <thead>
               <tr style="background:var(--bg-secondary);position:sticky;top:0;z-index:3;">
                 <th>SKU</th>
-                <th>Product Name</th>
-                <th>Brand / Model</th>
+                <th class="col-prod-name">Product Name</th>
+                <th class="col-brand-model">Brand / Model</th>
                 <th>Assigned Supplier</th>
                 <th>HSN/SAC</th>
                 <th>GST %</th>
@@ -2331,8 +2334,11 @@ function openProductImportModal(onSuccessCallback) {
       return `
         <tr>
           <td><span class="badge badge-purple">${esc(p.sku || 'SKU-' + (idx + 1))}</span></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
-          <td>${esc(p.brand || '—')} / ${esc(p.model || '—')}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
+          <td class="col-brand-model" title="${esc((p.brand || '—') + ' / ' + (p.model || '—'))}">
+            <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(p.brand || '—')}</div>
+            ${p.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(p.model)}</div>` : '<span style="font-size:11px;color:var(--text3);">—</span>'}
+          </td>
           <td>
             <span class="badge ${p.supplier_name ? 'badge-outline' : 'badge-warning'}" style="font-weight:600;">
               ${esc(p.supplier_name || '⚠️ Auto-Detect / Unassigned')}
@@ -3684,8 +3690,8 @@ async function loadReorderSubTab() {
       <table class="data-table">
         <thead>
           <tr>
-            <th>Product Name</th>
-            <th>Brand / Model</th>
+            <th class="col-prod-name">Product Name</th>
+            <th class="col-brand-model">Brand / Model</th>
             <th>Current Stock</th>
             <th>Min Level</th>
             <th>Assigned Supplier</th>
@@ -3777,8 +3783,11 @@ async function loadReorderSubTab() {
 
         return `
           <tr>
-            <td style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
-            <td>${esc(p.brand || '—')} / ${esc(p.model || '—')}</td>
+            <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
+            <td class="col-brand-model" title="${esc((p.brand || '—') + ' / ' + (p.model || '—'))}">
+              <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(p.brand || '—')}</div>
+              ${p.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(p.model)}</div>` : ''}
+            </td>
             <td><span class="badge badge-danger" style="font-size:13px;">${p.current_stock}</span></td>
             <td>${p.min_stock}</td>
             <td>
@@ -4573,7 +4582,10 @@ async function openPODetailsModal(poId) {
         <tr>
           <td style="text-align:center;">${idx + 1}</td>
           <td style="font-weight:700;color:var(--text1);">${esc(i.product_name || 'Product')}</td>
-          <td>${esc(i.brand || '—')} / ${esc(i.model || '—')}</td>
+          <td class="col-brand-model" title="${esc((i.brand || '—') + ' / ' + (i.model || '—'))}">
+            <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(i.brand || '—')}</div>
+            ${i.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(i.model)}</div>` : ''}
+          </td>
           <td style="font-weight:700;text-align:center;">${qty} NOS</td>
           <td style="text-align:right;">${formatCurrency(rateExcl)}</td>
           <td style="text-align:center;font-weight:600;">${gstRate}%</td>
@@ -4608,8 +4620,8 @@ async function openPODetailsModal(poId) {
             <thead>
               <tr>
                 <th style="width:30px;text-align:center;">#</th>
-                <th>Product Name</th>
-                <th>Brand / Model</th>
+                <th class="col-prod-name">Product Name</th>
+                <th class="col-brand-model">Brand / Model</th>
                 <th style="text-align:center;">Order Qty</th>
                 <th style="text-align:right;">Rate Excl Tax (₹)</th>
                 <th style="text-align:center;">GST %</th>
@@ -7921,8 +7933,11 @@ function openPurchaseImportModal(onSuccessCallback) {
         totalItems++;
         return `
           <tr>
-            <td style="font-weight:600;color:var(--text1);white-space:nowrap;">${esc(item.product_name)}</td>
-            <td style="white-space:nowrap;">${esc(item.brand || '—')} / ${esc(item.model || '—')}</td>
+            <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(item.product_name)}</td>
+            <td class="col-brand-model" title="${esc((item.brand || '—') + ' / ' + (item.model || '—'))}">
+              <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(item.brand || '—')}</div>
+              ${item.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(item.model)}</div>` : ''}
+            </td>
             <td>${esc(item.hsn_sac || '—')}</td>
             <td style="white-space:nowrap;"><span class="badge badge-purple">${item.quantity} ${esc(item.unit_of_measure)}</span></td>
             <td style="white-space:nowrap;">₹${item.purchase_rate.toFixed(2)}</td>
@@ -7951,8 +7966,8 @@ function openPurchaseImportModal(onSuccessCallback) {
             <table class="data-table" style="font-size:11.5px;width:100%;min-width:600px;margin:0;">
               <thead>
                 <tr style="background:var(--bg-secondary);">
-                  <th>Product Name</th>
-                  <th>Brand / Model</th>
+                  <th class="col-prod-name">Product Name</th>
+                  <th class="col-brand-model">Brand / Model</th>
                   <th>HSN</th>
                   <th>Qty</th>
                   <th>Pur Rate (Excl)</th>
@@ -8503,8 +8518,8 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>SKU</th>
-          <th>Product Name</th>
-          <th>Brand / Model</th>
+          <th class="col-prod-name">Product Name</th>
+          <th class="col-brand-model">Brand / Model</th>
           <th>Assigned Supplier</th>
           <th>In Stock</th>
           <th>Min Level</th>
@@ -8520,8 +8535,11 @@ async function loadInventoryReportsSubTab() {
         return `
           <tr>
             <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
-            <td style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
-            <td>${esc(r.brand || '—')} / ${esc(r.model || '—')}</td>
+            <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
+            <td class="col-brand-model" title="${esc((r.brand || '—') + ' / ' + (r.model || '—'))}">
+              <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(r.brand || '—')}</div>
+              ${r.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(r.model)}</div>` : ''}
+            </td>
             <td>${esc(r.supplier_name || 'Unassigned')}</td>
             <td style="font-weight:700;color:var(--text1);">${r.current_stock || 0} ${esc(r.unit || 'NOS')}</td>
             <td>${r.min_stock || 0}</td>

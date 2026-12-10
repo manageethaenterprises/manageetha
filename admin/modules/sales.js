@@ -6255,7 +6255,7 @@ async function loadSalesPOSSubTab() {
           <table class="data-table pos-cart-table">
             <thead>
               <tr style="background:var(--bg-secondary);">
-                <th style="min-width:210px;"># &amp; Item / Serial No</th>
+                <th class="col-item-wrap" style="min-width:210px;max-width:300px;width:280px;"># &amp; Item / Serial No</th>
                 <th style="width:115px;text-align:center;">Qty</th>
                 <th style="width:125px;text-align:right;" title="Click/type to edit individual Rate Excl. Tax">Price/Unit (Excl) ✏️</th>
                 <th style="width:130px;text-align:center;">Discount (% / ₹)</th>
@@ -7468,7 +7468,7 @@ async function loadSalesPOSSubTab() {
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 ${p.sku ? `<span style="font-family:monospace;font-size:11px;font-weight:800;background:#ede9fe;color:#6b21a8;padding:1px 6px;border-radius:4px;border:1px solid #c4b5fd;">${esc(p.sku)}</span>` : ''}
                 <span style="font-weight:700;font-size:13px;color:var(--text1);">${esc(p.name)}</span>
-                ${modelStr ? `<span style="font-size:11.5px;color:var(--primary);font-weight:700;">${esc(modelStr)}</span>` : ''}
+                ${modelStr ? `<span style="font-size:11.5px;color:var(--primary);font-weight:700;word-break:break-word;overflow-wrap:anywhere;">${esc(modelStr)}</span>` : ''}
               </div>
               <div style="font-size:11px;color:var(--text3);margin-top:2px;display:flex;gap:12px;flex-wrap:wrap;">
                 ${p.brand ? `<span>Brand: <strong>${esc(p.brand)}</strong></span>` : ''}
@@ -8031,11 +8031,14 @@ async function loadSalesPOSSubTab() {
 
       return `
         <tr>
-          <td>
+          <td class="col-item-wrap" style="max-width:300px;width:280px;">
             <div style="display:flex;align-items:flex-start;gap:7px;">
-              <span style="font-size:11px;font-weight:700;color:var(--text3);padding-top:2px;">${idx + 1}.</span>
-              <div>
-                <div style="font-weight:600;color:var(--text1);margin-bottom:2px;">${esc(item.name)}${item.model ? ` <span style="font-size:11.5px;color:var(--primary);font-weight:700;">[${esc(item.model)}]</span>` : ''}</div>
+              <span style="font-size:11px;font-weight:700;color:var(--text3);padding-top:2px;flex-shrink:0;">${idx + 1}.</span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:600;color:var(--text1);margin-bottom:2px;word-break:break-word;overflow-wrap:anywhere;line-height:1.35;" title="${esc(item.name)}${item.model ? ' [' + esc(item.model) + ']' : ''}">
+                  <span>${esc(item.name)}</span>
+                  ${item.model ? `<span class="col-brand-model-wrap" style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;max-width:265px;">[${esc(item.model)}]</span>` : ''}
+                </div>
                 <div style="font-size:10.5px;color:var(--text3);">HSN: ${esc(item.hsn_code || '—')}</div>
               </div>
             </div>
@@ -9752,11 +9755,11 @@ function renderItemsSummaryChipsHtml(itemsSummary, activeQuery = "") {
       ? "background:rgba(99,102,241,0.12);border:1px solid rgba(99,102,241,0.45);border-radius:6px;padding:3px 6px;margin-bottom:4px;"
       : "font-size:11.5px;margin-bottom:3px;";
     return `
-      <div style="${boxStyle}line-height:1.3;">
+      <div style="${boxStyle}line-height:1.3;max-width:260px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;">
         ${skuLabel ? `<span class="badge badge-purple" style="font-size:10px;padding:1px 5px;margin-right:4px;font-family:monospace;">${esc(skuLabel)}</span>` : ''}
         <strong style="color:var(--text1);font-size:11.5px;">${esc(prodLabel)}</strong>
         <span style="font-size:10.5px;color:var(--text3);font-weight:600;"> ×${qty}</span>
-        ${(it.brand || it.model) ? `<div style="font-size:10px;color:var(--text3);">${esc([it.brand, it.model].filter(Boolean).join(' • '))}</div>` : ''}
+        ${(it.brand || it.model) ? `<div class="col-brand-model-wrap" style="font-size:10px;color:var(--text3);margin-top:2px;max-width:250px;" title="${esc([it.brand, it.model].filter(Boolean).join(' • '))}">${esc([it.brand, it.model].filter(Boolean).join(' • '))}</div>` : ''}
         ${it.serial_number ? `<span class="badge badge-outline" style="font-size:9.5px;padding:0 5px;margin-top:2px;">⚙️ ${esc(it.serial_number)}</span>` : ''}
       </div>
     `;

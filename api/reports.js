@@ -1,4 +1,5 @@
 const { getSQL } = require("../shared/db");
+const { getCompanyFamilyInfo } = require("../shared/companyFamily");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -1202,10 +1203,24 @@ module.exports = async function handler(req, res) {
       let financerRows = [];
       try {
         if (isAll) {
-          dealerRows = await sql`SELECT v.*, c.name as company_name FROM dealers v LEFT JOIN companies c ON v.company_id = c.id ORDER BY v.name ASC`;
+          dealerRows = await sql`SELECT v.*, COALESCE(v.share_across_branches, true) as share_across_branches, c.name as company_name FROM dealers v LEFT JOIN companies c ON v.company_id = c.id ORDER BY COALESCE(v.legal_name, v.trade_name) ASC`;
           financerRows = await sql`SELECT f.*, c.name as company_name FROM financers f LEFT JOIN companies c ON f.company_id = c.id ORDER BY f.name ASC`;
         } else {
-          dealerRows = await sql`SELECT v.*, c.name as company_name FROM dealers v LEFT JOIN companies c ON v.company_id = c.id WHERE v.company_id = ${targetCompId} ORDER BY v.name ASC`;
+          let famIds = [targetCompId];
+          try {
+            const famInfo = await getCompanyFamilyInfo(sql, targetCompId);
+            if (famInfo && Array.isArray(famInfo.familyCompIds) && famInfo.familyCompIds.length > 0) {
+              famIds = famInfo.familyCompIds;
+            }
+          } catch (e) {}
+          dealerRows = await sql`
+            SELECT v.*, COALESCE(v.share_across_branches, true) as share_across_branches, c.name as company_name
+            FROM dealers v
+            LEFT JOIN companies c ON v.company_id = c.id
+            WHERE v.company_id = ${targetCompId}
+               OR (COALESCE(v.share_across_branches, true) = true AND (v.company_id = ANY(${famIds}) OR v.company_id IS NULL))
+            ORDER BY COALESCE(v.legal_name, v.trade_name) ASC
+          `;
           financerRows = await sql`SELECT f.*, c.name as company_name FROM financers f LEFT JOIN companies c ON f.company_id = c.id WHERE f.company_id = ${targetCompId} ORDER BY f.name ASC`;
         }
       } catch (e) {}

@@ -99,6 +99,9 @@ async function syncProductSuppliers(sql, compId, productId, suppliersList, prima
       `;
       await sql`UPDATE product_suppliers SET is_primary = false WHERE product_id = ${pId} AND supplier_id != ${singleSupId}`;
       await sql`UPDATE products SET supplier_id = ${singleSupId} WHERE id = ${pId}`;
+    } else if (Array.isArray(suppliersList) && suppliersList.length === 0) {
+      await sql`DELETE FROM product_suppliers WHERE product_id = ${pId}`;
+      await sql`UPDATE products SET supplier_id = NULL WHERE id = ${pId}`;
     }
     return;
   }
@@ -162,6 +165,239 @@ async function syncProductSuppliers(sql, compId, productId, suppliersList, prima
   // Keep products.supplier_id synced with the primary supplier
   if (resolvedPrimaryId) {
     await sql`UPDATE products SET supplier_id = ${resolvedPrimaryId} WHERE id = ${pId}`;
+  }
+}
+
+function buildSiblingSupplierSyncPlan(sourceLinks = [], existingSiblingLinks = [], sourcePrimarySupplierId = null) {
+  const shareableLinks = (sourceLinks || []).filter(l => l && l.supplier_id && l.sup_shared !== false);
+  const shareableIds = shareableLinks.map(l => parseInt(l.supplier_id, 10)).filter(n => !isNaN(n));
+  const shareablePrimary = shareableLinks.find(l => Boolean(l.is_primary))
+    || shareableLinks.find(l => sourcePrimarySupplierId && parseInt(l.supplier_id, 10) === parseInt(sourcePrimarySupplierId, 10))
+    || shareableLinks[0]
+    || null;
+  const shareablePrimaryId = shareablePrimary ? parseInt(shareablePrimary.supplier_id, 10) : null;
+
+  const existingHasPrivatePrimary = (existingSiblingLinks || []).some(
+    l => Boolean(l.is_primary) && l.sup_shared === false
+  );
+  const sharedIdsToRemove = (existingSiblingLinks || [])
+    .filter(l => l.sup_shared !== false && !shareableIds.includes(parseInt(l.supplier_id, 10)))
+    .map(l => parseInt(l.supplier_id, 10));
+
+  return {
+    shareableLinks,
+    shareableIds,
+    shareablePrimaryId,
+    existingHasPrivatePrimary,
+    sharedIdsToRemove
+  };
+}
+
+async function resolveFamilyCompIds(sql, compId) {
+  const cid = safeInt(compId) || 1;
+  try {
+    const famInfo = await getCompanyFamilyInfo(sql, cid);
+    if (famInfo && Array.isArray(famInfo.familyCompIds) && famInfo.familyCompIds.length > 0) {
+      return famInfo.familyCompIds.map(x => parseInt(x, 10)).filter(n => !isNaN(n));
+    }
+  } catch (e) {}
+  return [cid];
+}
+
+async function findOrCreateCompanySupplier(sql, compId, supplierName, options = {}) {
+  const cleanName = (supplierName || '').toString().trim();
+  if (!cleanName) return null;
+  const cid = safeInt(compId) || 1;
+  const familyIds = await resolveFamilyCompIds(sql, cid);
+
+  // Prioritize: 1) Exact branch supplier, 2) Shared supplier in company family, 3) Shared universal (company_id IS NULL)
+  const matches = await sql`
+    SELECT id, company_id, COALESCE(share_across_branches, true) as share_across_branches
+    FROM suppliers
+    WHERE is_active = true
+      AND (LOWER(TRIM(legal_name)) = LOWER(${cleanName}) OR LOWER(TRIM(COALESCE(trade_name, ''))) = LOWER(${cleanName}))
+      AND (
+        company_id = ${cid}
+        OR (COALESCE(share_across_branches, true) = true AND (company_id = ANY(${familyIds}) OR company_id IS NULL))
+      )
+    ORDER BY
+      CASE
+        WHEN company_id = ${cid} THEN 1
+        WHEN company_id = ANY(${familyIds}) THEN 2
+        ELSE 3
+      END ASC,
+      id ASC
+    LIMIT 1
+  `;
+
+  if (matches.length > 0) return matches[0].id;
+
+  const isShared = options.share_across_branches !== false;
+  const inserted = await sql`
+    INSERT INTO suppliers (company_id, legal_name, trade_name, share_across_branches, is_active)
+    VALUES (${cid}, ${cleanName}, ${cleanName}, ${isShared}, true)
+    RETURNING id
+  `;
+  return inserted[0]?.id || null;
+}
+
+async function upsertProductSupplierLinks(sql, destCompId, destProdId, linksToSync = [], {
+  replaceRemovedShared = false,
+  sourcePrimarySupplierId = null
+} = {}) {
+  const cid = safeInt(destCompId) || 1;
+  const pid = safeInt(destProdId);
+  if (!pid) return;
+
+  const existingDestLinks = await sql`
+    SELECT ps.supplier_id, ps.is_primary, COALESCE(s.share_across_branches, true) as sup_shared
+    FROM product_suppliers ps
+    JOIN suppliers s ON ps.supplier_id = s.id
+    WHERE ps.product_id = ${pid}
+  `;
+
+  const plan = buildSiblingSupplierSyncPlan(linksToSync, existingDestLinks, sourcePrimarySupplierId);
+
+  for (const link of plan.shareableLinks) {
+    const sid = safeInt(link.supplier_id);
+    if (!sid) continue;
+    const isPrim = !plan.existingHasPrivatePrimary && (sid === plan.shareablePrimaryId);
+    await sql`
+      INSERT INTO product_suppliers (
+        company_id, product_id, supplier_id, is_primary, supplier_part_no,
+        purchase_rate, purchase_rate_incl_tax, min_order_qty, lead_time_days,
+        last_purchase_date, notes, created_at, updated_at
+      ) VALUES (
+        ${cid}, ${pid}, ${sid}, ${isPrim}, ${link.supplier_part_no || null},
+        ${safeNum(link.purchase_rate, 0)}, ${safeNum(link.purchase_rate_incl_tax, 0)},
+        ${safeInt(link.min_order_qty, 1)}, ${safeInt(link.lead_time_days, 0)},
+        ${link.last_purchase_date || null}, ${link.notes || null}, NOW(), NOW()
+      )
+      ON CONFLICT (product_id, supplier_id) DO UPDATE SET
+        company_id = EXCLUDED.company_id,
+        is_primary = CASE WHEN ${plan.existingHasPrivatePrimary} THEN product_suppliers.is_primary ELSE EXCLUDED.is_primary END,
+        supplier_part_no = COALESCE(EXCLUDED.supplier_part_no, product_suppliers.supplier_part_no),
+        purchase_rate = CASE WHEN EXCLUDED.purchase_rate > 0 THEN EXCLUDED.purchase_rate ELSE product_suppliers.purchase_rate END,
+        purchase_rate_incl_tax = CASE WHEN EXCLUDED.purchase_rate_incl_tax > 0 THEN EXCLUDED.purchase_rate_incl_tax ELSE product_suppliers.purchase_rate_incl_tax END,
+        min_order_qty = COALESCE(EXCLUDED.min_order_qty, product_suppliers.min_order_qty),
+        lead_time_days = COALESCE(EXCLUDED.lead_time_days, product_suppliers.lead_time_days),
+        last_purchase_date = COALESCE(EXCLUDED.last_purchase_date, product_suppliers.last_purchase_date),
+        notes = COALESCE(EXCLUDED.notes, product_suppliers.notes),
+        updated_at = NOW();
+    `;
+  }
+
+  if (replaceRemovedShared && plan.sharedIdsToRemove.length > 0) {
+    await sql`
+      DELETE FROM product_suppliers
+      WHERE product_id = ${pid} AND supplier_id = ANY(${plan.sharedIdsToRemove})
+    `;
+  }
+
+  if (!plan.existingHasPrivatePrimary) {
+    if (plan.shareablePrimaryId) {
+      await sql`UPDATE products SET supplier_id = ${plan.shareablePrimaryId} WHERE id = ${pid}`;
+    } else if (replaceRemovedShared) {
+      await sql`
+        UPDATE products SET supplier_id = (
+          SELECT supplier_id FROM product_suppliers WHERE product_id = ${pid} ORDER BY is_primary DESC, id ASC LIMIT 1
+        ) WHERE id = ${pid}
+      `;
+    }
+  }
+}
+
+async function syncProductSuppliersAcrossFamilyBranches(sql, sourceCompId, sourceProdMeta, { force = false } = {}) {
+  const srcCompId = safeInt(sourceCompId);
+  const srcProdId = safeInt(sourceProdMeta?.id);
+  const pName = (sourceProdMeta?.name || '').toString().trim();
+  if (!srcCompId || !srcProdId || !pName) return 0;
+  if (sourceProdMeta.sync_suppliers_across_branches === false && !force) return 0;
+
+  const familyIds = await resolveFamilyCompIds(sql, srcCompId);
+  const siblingIds = familyIds.filter(id => id !== srcCompId);
+  if (siblingIds.length === 0) return 0;
+
+  const pModel = (sourceProdMeta.model || '').toString().trim();
+  const pBrand = (sourceProdMeta.brand || '').toString().trim();
+
+  let siblingProducts = [];
+  if (pModel) {
+    siblingProducts = await sql`
+      SELECT id, company_id, brand, supplier_id, COALESCE(sync_suppliers_across_branches, true) as sync_suppliers_across_branches
+      FROM products
+      WHERE is_active = true
+        AND company_id = ANY(${siblingIds})
+        AND LOWER(TRIM(name)) = LOWER(TRIM(${pName}))
+        AND LOWER(TRIM(COALESCE(model, ''))) = LOWER(TRIM(${pModel}))
+        AND COALESCE(sync_suppliers_across_branches, true) = true
+    `;
+  } else {
+    siblingProducts = await sql`
+      SELECT id, company_id, brand, supplier_id, COALESCE(sync_suppliers_across_branches, true) as sync_suppliers_across_branches
+      FROM products
+      WHERE is_active = true
+        AND company_id = ANY(${siblingIds})
+        AND LOWER(TRIM(name)) = LOWER(TRIM(${pName}))
+        AND (model IS NULL OR TRIM(model) = '')
+        AND COALESCE(sync_suppliers_across_branches, true) = true
+    `;
+  }
+
+  if (pBrand) {
+    const exactBrandMatches = siblingProducts.filter(
+      sp => !sp.brand || sp.brand.trim().toLowerCase() === pBrand.toLowerCase()
+    );
+    siblingProducts = exactBrandMatches;
+  }
+
+  if (siblingProducts.length === 0) return 0;
+
+  const sourceLinks = await sql`
+    SELECT ps.*, COALESCE(s.share_across_branches, true) as sup_shared
+    FROM product_suppliers ps
+    JOIN suppliers s ON ps.supplier_id = s.id
+    WHERE ps.product_id = ${srcProdId}
+    ORDER BY ps.is_primary DESC, ps.id ASC
+  `;
+
+  let syncedCount = 0;
+  for (const sib of siblingProducts) {
+    await upsertProductSupplierLinks(sql, sib.company_id, sib.id, sourceLinks, {
+      replaceRemovedShared: true,
+      sourcePrimarySupplierId: sourceProdMeta.supplier_id
+    });
+    syncedCount++;
+  }
+  return syncedCount;
+}
+
+async function syncTransferredProductSuppliers(sql, srcProdId, destCompId, destProdId) {
+  const sPid = safeInt(srcProdId);
+  const dCid = safeInt(destCompId);
+  const dPid = safeInt(destProdId);
+  if (!sPid || !dCid || !dPid) return;
+
+  const destProdRows = await sql`SELECT id, supplier_id, COALESCE(sync_suppliers_across_branches, true) as sync_suppliers_across_branches FROM products WHERE id = ${dPid}`;
+  const destProd = destProdRows[0];
+  if (!destProd || destProd.sync_suppliers_across_branches === false) return;
+
+  const srcLinks = await sql`
+    SELECT ps.*,
+      CASE
+        WHEN COALESCE(s.share_across_branches, true) = true OR s.company_id = ${dCid} OR s.company_id IS NULL THEN true
+        ELSE false
+      END as sup_shared
+    FROM product_suppliers ps
+    JOIN suppliers s ON ps.supplier_id = s.id
+    WHERE ps.product_id = ${sPid}
+    ORDER BY ps.is_primary DESC, ps.id ASC
+  `;
+
+  if (srcLinks.length > 0) {
+    await upsertProductSupplierLinks(sql, dCid, dPid, srcLinks, {
+      replaceRemovedShared: false
+    });
   }
 }
 
@@ -822,6 +1058,9 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
         targetProduct.supplier_id = supId;
       }
     }
+    if (targetProduct.sync_suppliers_across_branches !== false) {
+      await syncProductSuppliersAcrossFamilyBranches(sql, compId, targetProduct);
+    }
   } catch (errPs) {
     console.error("upsertProduct product_suppliers sync error:", errPs.message);
   }
@@ -883,6 +1122,7 @@ module.exports = async function handler(req, res) {
       await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS packaging_charges NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS selling_percentage NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS serial_no VARCHAR(255);`;
+      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS sync_suppliers_across_branches BOOLEAN DEFAULT true;`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS serial_no VARCHAR(255);`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS packaging_charges NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS transport_expenses NUMERIC(15,2) DEFAULT 0;`;
@@ -958,6 +1198,9 @@ module.exports = async function handler(req, res) {
       await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_date DATE;`;
       await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_notes TEXT;`;
       await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_doc TEXT;`;
+      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS share_across_branches BOOLEAN DEFAULT true;`;
+      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS is_inhouse BOOLEAN DEFAULT false;`;
+      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS source_parent_supplier_id INT;`;
       try {
         await sql`
           UPDATE suppliers s
@@ -1018,26 +1261,24 @@ module.exports = async function handler(req, res) {
       const reqCompId = safeInt(req.query.company_id || req.body?.company_id);
 
       let targetCompIds = [];
-      let isAll = false;
+      let compToInspect = userCompId;
+      let isAllSup = false;
 
       if (isSuper && (!reqCompId || req.query.company_id === "all")) {
-        isAll = true;
+        isAllSup = true;
       } else {
-        const compToInspect = (isSuper && reqCompId) ? reqCompId : userCompId;
-        try {
-          const famInfo = await getCompanyFamilyInfo(sql, compToInspect);
-          targetCompIds = (famInfo && famInfo.familyCompIds && famInfo.familyCompIds.length > 0)
-            ? famInfo.familyCompIds
-            : [compToInspect];
-        } catch (e) {
-          targetCompIds = [compToInspect];
-        }
+        compToInspect = (isSuper && reqCompId) ? reqCompId : userCompId;
+        targetCompIds = await resolveFamilyCompIds(sql, compToInspect);
       }
 
       let rows;
-      if (isAll) {
+      if (isAllSup) {
         rows = await sql`
-          SELECT s.*, c.name as company_name
+          SELECT s.*,
+                 c.name as company_name,
+                 c.parent_company_id as company_parent_id,
+                 COALESCE(s.share_across_branches, true) as share_across_branches,
+                 COALESCE(s.is_inhouse, false) as is_inhouse
           FROM suppliers s
           LEFT JOIN companies c ON s.company_id = c.id
           WHERE s.is_active = true
@@ -1045,12 +1286,20 @@ module.exports = async function handler(req, res) {
         `;
       } else {
         rows = await sql`
-          SELECT s.*, c.name as company_name
+          SELECT s.*,
+                 c.name as company_name,
+                 c.parent_company_id as company_parent_id,
+                 COALESCE(s.share_across_branches, true) as share_across_branches,
+                 COALESCE(s.is_inhouse, false) as is_inhouse
           FROM suppliers s
           LEFT JOIN companies c ON s.company_id = c.id
           WHERE s.is_active = true
             AND (
-              s.company_id = ANY(${targetCompIds})
+              s.company_id = ${compToInspect}
+              OR (
+                COALESCE(s.share_across_branches, true) = true
+                AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
+              )
               OR (
                 s.company_id IS NULL
                 AND (
@@ -1060,7 +1309,9 @@ module.exports = async function handler(req, res) {
                 )
               )
             )
-          ORDER BY s.legal_name ASC
+          ORDER BY
+            CASE WHEN s.company_id = ${compToInspect} THEN 0 ELSE 1 END ASC,
+            s.legal_name ASC
         `;
       }
       return res.status(200).json({ success: true, suppliers: rows });
@@ -1070,17 +1321,23 @@ module.exports = async function handler(req, res) {
       const {
         company_id, legal_name, trade_name, gstin, phone, address, contact_person, designation, email, supply_state, credit_terms, contacts_json,
         bank_name, bank_account_no, bank_ifsc, bank_branch, credit_limit, credit_period_days, credit_interest_rate,
-        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc
+        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc,
+        share_across_branches, is_inhouse, source_parent_supplier_id
       } = req.body;
       if (!legal_name || !legal_name.trim()) return res.status(400).json({ error: "Supplier Legal Name required" });
-      const compId = safeInt(company_id) || safeInt(user.company_id) || 1;
+      const explicitUniversal = isSuperAdmin && (company_id === null || company_id === "" || company_id === "all");
+      const compId = explicitUniversal ? null : (safeInt(company_id) || safeInt(user.company_id) || 1);
+      const isShared = !(share_across_branches === false || share_across_branches === "false");
+      const inhouseFlag = Boolean(is_inhouse === true || is_inhouse === "true");
+      const srcParentSupId = safeInt(source_parent_supplier_id);
       const contactsStr = typeof contacts_json === 'object' ? JSON.stringify(contacts_json) : (contacts_json || null);
 
       const newSup = await sql`
         INSERT INTO suppliers (
           company_id, legal_name, trade_name, gstin, phone, address, contact_person, designation, email, supply_state, credit_terms, contacts_json, is_active,
           bank_name, bank_account_no, bank_ifsc, bank_branch, credit_limit, credit_period_days, credit_interest_rate,
-          opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc
+          opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc,
+          share_across_branches, is_inhouse, source_parent_supplier_id
         )
         VALUES (
           ${compId}, ${legal_name.trim()}, ${trade_name ? trade_name.trim() : null}, ${gstin ? gstin.trim() : null},
@@ -1089,7 +1346,8 @@ module.exports = async function handler(req, res) {
           ${credit_terms || 'Immediate'}, ${contactsStr}, true,
           ${bank_name ? bank_name.trim() : null}, ${bank_account_no ? bank_account_no.trim() : null}, ${bank_ifsc ? bank_ifsc.trim() : null}, ${bank_branch ? bank_branch.trim() : null},
           ${safeNum(credit_limit)}, ${safeInt(credit_period_days, 0)}, ${safeNum(credit_interest_rate)},
-          ${safeNum(opening_balance)}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${opening_balance_doc || null}
+          ${safeNum(opening_balance)}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${opening_balance_doc || null},
+          ${isShared}, ${inhouseFlag}, ${srcParentSupId}
         )
         RETURNING *
       `;
@@ -1100,12 +1358,18 @@ module.exports = async function handler(req, res) {
       const {
         id, company_id, legal_name, trade_name, gstin, phone, address, contact_person, designation, email, supply_state, credit_terms, contacts_json,
         bank_name, bank_account_no, bank_ifsc, bank_branch, credit_limit, credit_period_days, credit_interest_rate,
-        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc
+        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc,
+        share_across_branches, is_inhouse
       } = req.body;
       const supId = safeInt(id);
       if (!supId || !legal_name || !legal_name.trim()) return res.status(400).json({ error: "Supplier ID and Legal Name required" });
 
-      const compId = safeInt(company_id) || (isSuperAdmin ? null : (safeInt(user.company_id) || 1));
+      const explicitUniversal = isSuperAdmin && (company_id === null || company_id === "" || company_id === "all");
+      const compId = explicitUniversal ? null : (safeInt(company_id) || (isSuperAdmin ? null : (safeInt(user.company_id) || 1)));
+      const hasShareFlag = share_across_branches !== undefined && share_across_branches !== null;
+      const isShared = hasShareFlag ? !(share_across_branches === false || share_across_branches === "false") : true;
+      const hasInhouseFlag = is_inhouse !== undefined && is_inhouse !== null;
+      const inhouseFlag = hasInhouseFlag ? Boolean(is_inhouse === true || is_inhouse === "true") : false;
       const contactsStr = typeof contacts_json === 'object' ? JSON.stringify(contacts_json) : (contacts_json || null);
 
       const updated = await sql`
@@ -1133,7 +1397,9 @@ module.exports = async function handler(req, res) {
             opening_balance_type = ${opening_balance_type || 'payable'},
             opening_balance_date = ${opening_balance_date || null},
             opening_balance_notes = ${opening_balance_notes ? opening_balance_notes.trim() : null},
-            opening_balance_doc = ${opening_balance_doc || null}
+            opening_balance_doc = ${opening_balance_doc || null},
+            share_across_branches = CASE WHEN ${hasShareFlag} THEN ${isShared} ELSE COALESCE(share_across_branches, true) END,
+            is_inhouse = CASE WHEN ${hasInhouseFlag} THEN ${inhouseFlag} ELSE COALESCE(is_inhouse, false) END
         WHERE id = ${supId}
         RETURNING *
       `;
@@ -1276,7 +1542,8 @@ module.exports = async function handler(req, res) {
             const saleRows = await sql`
               SELECT s.id, s.invoice_date, s.sale_date, s.invoice_number, s.challan_number, s.grand_total, s.total_amount, s.paid_amount, s.payment_mode, s.created_at
               FROM sales s
-              WHERE LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(${entity.legal_name}))
+              WHERE s.dealer_id = ${entityId}
+                 OR LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(${entity.legal_name}))
                  OR LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(${entity.trade_name || '---'}))
               ORDER BY COALESCE(s.invoice_date, s.sale_date) ASC, s.id ASC
             `;
@@ -1872,7 +2139,7 @@ module.exports = async function handler(req, res) {
         id, sku, name, brand, model, hsn_sac, unit_of_measure, gst_rate,
         purchase_rate, purchase_rate_incl_tax, transport_expenses, selling_percentage,
         selling_rate, mrp, current_stock, min_stock, rack_no, weight, serial_no, supplier_id,
-        suppliers
+        suppliers, sync_suppliers_across_branches
       } = req.body;
 
             const pId = safeInt(id);
@@ -1919,6 +2186,10 @@ module.exports = async function handler(req, res) {
         selling_percentage, selling_rate, mrp
       );
 
+      const shouldSyncSuppliers = sync_suppliers_across_branches === undefined || sync_suppliers_across_branches === null
+        ? true
+        : !(sync_suppliers_across_branches === false || sync_suppliers_across_branches === "false");
+
       const updated = await sql`
         UPDATE products SET
           company_id = COALESCE(${targetCompId}, company_id),
@@ -1940,7 +2211,8 @@ module.exports = async function handler(req, res) {
           rack_no = ${rack_no || null},
           weight = COALESCE(${weight !== undefined && weight !== null && weight !== '' && !isNaN(parseFloat(weight)) ? parseFloat(weight) : null}, weight),
           serial_no = ${serial_no ? serial_no.toString().trim() : null},
-          supplier_id = ${supId}
+          supplier_id = ${supId},
+          sync_suppliers_across_branches = ${shouldSyncSuppliers}
         WHERE id = ${pId}
         RETURNING *
       `;
@@ -1956,7 +2228,54 @@ module.exports = async function handler(req, res) {
         await syncProductSuppliers(sql, targetCompId, pId, [{ supplier_id: supId, is_primary: true, purchase_rate: rates.purchase_rate, purchase_rate_incl_tax: rates.purchase_rate_incl_tax }], supId);
       }
 
-      return res.status(200).json({ success: true, product: updated[0], message: "Product updated successfully" });
+      let syncedBranchesCount = 0;
+      if (shouldSyncSuppliers && updated[0]) {
+        syncedBranchesCount = await syncProductSuppliersAcrossFamilyBranches(sql, targetCompId, updated[0]);
+      }
+
+      return res.status(200).json({
+        success: true,
+        product: updated[0],
+        synced_branches_count: syncedBranchesCount,
+        message: syncedBranchesCount > 0
+          ? `Product updated & suppliers synced across ${syncedBranchesCount} matching branch product(s)!`
+          : "Product updated successfully"
+      });
+    }
+
+    else if (action === "product-sync-suppliers") {
+      const targetProdId = safeInt(req.query.product_id || req.body?.product_id);
+      const reqCompId = safeInt(req.query.company_id || req.body?.company_id || user.company_id) || 1;
+      let totalSynced = 0;
+
+      if (targetProdId) {
+        const pRows = await sql`SELECT * FROM products WHERE id = ${targetProdId} AND is_active = true`;
+        if (pRows.length === 0) return res.status(404).json({ error: "Product not found" });
+        totalSynced = await syncProductSuppliersAcrossFamilyBranches(sql, pRows[0].company_id, pRows[0], { force: true });
+      } else {
+        const familyIds = await resolveFamilyCompIds(sql, reqCompId);
+        const srcProducts = await sql`
+          SELECT p.*
+          FROM products p
+          LEFT JOIN companies c ON p.company_id = c.id
+          WHERE p.is_active = true
+            AND p.company_id = ANY(${familyIds})
+            AND COALESCE(p.sync_suppliers_across_branches, true) = true
+            AND (p.supplier_id IS NOT NULL OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id))
+          ORDER BY CASE WHEN c.parent_company_id IS NULL THEN 0 ELSE 1 END ASC, p.id ASC
+        `;
+        for (const sp of srcProducts) {
+          totalSynced += await syncProductSuppliersAcrossFamilyBranches(sql, sp.company_id, sp);
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        synced_count: totalSynced,
+        message: totalSynced > 0
+          ? `Synced product suppliers across ${totalSynced} matching branch item(s)!`
+          : "All matching branch products are already synced."
+      });
     }
 
         else if (action === "product-delete") {
@@ -1994,7 +2313,7 @@ module.exports = async function handler(req, res) {
         company_id, sku, name, brand, model, hsn_sac, unit_of_measure, gst_rate,
         purchase_rate, purchase_rate_incl_tax, transport_expenses, selling_percentage,
         selling_rate, mrp, current_stock, min_stock, rack_no, weight, serial_no, supplier_id,
-        serial_tracking, warranty_duration, suppliers
+        serial_tracking, warranty_duration, suppliers, sync_suppliers_across_branches
       } = req.body;
 
       const compId = safeInt(company_id) || safeInt(user.company_id) || 1;
@@ -2037,19 +2356,23 @@ module.exports = async function handler(req, res) {
         selling_percentage, selling_rate, mrp
       );
 
+      const shouldSyncSuppliers = sync_suppliers_across_branches === undefined || sync_suppliers_across_branches === null
+        ? true
+        : !(sync_suppliers_across_branches === false || sync_suppliers_across_branches === "false");
+
       const newProd = await sql`
         INSERT INTO products (
           company_id, sku, name, brand, model, hsn_sac, unit_of_measure, gst_rate,
           purchase_rate, purchase_rate_incl_tax, transport_expenses, selling_percentage,
           selling_rate, mrp, current_stock, min_stock, rack_no, weight, serial_no, supplier_id,
-          serial_tracking, warranty_duration
+          serial_tracking, warranty_duration, sync_suppliers_across_branches
         ) VALUES (
           ${compId}, ${finalSku}, ${name}, ${brand || null}, ${model || null}, ${hsn_sac || null},
           ${unit_of_measure || 'NOS'}, ${gst_rate ? parseFloat(gst_rate) : 0},
           ${rates.purchase_rate}, ${rates.purchase_rate_incl_tax}, ${rates.transport_expenses}, ${rates.selling_percentage},
           ${rates.selling_rate}, ${rates.mrp}, ${current_stock ? parseInt(current_stock, 10) : 0},
           ${min_stock ? parseInt(min_stock, 10) : 5}, ${rack_no || null}, ${weight ? parseFloat(weight) : 0}, ${serial_no ? serial_no.toString().trim() : null}, ${supId},
-          ${serial_tracking || false}, ${warranty_duration || null}
+          ${serial_tracking || false}, ${warranty_duration || null}, ${shouldSyncSuppliers}
         )
         RETURNING *
       `;
@@ -2061,7 +2384,19 @@ module.exports = async function handler(req, res) {
         await syncProductSuppliers(sql, compId, createdProdId, [{ supplier_id: supId, is_primary: true, purchase_rate: rates.purchase_rate, purchase_rate_incl_tax: rates.purchase_rate_incl_tax }], supId);
       }
 
-      return res.status(200).json({ success: true, product: newProd[0], message: "Product created successfully" });
+      let syncedBranchesCount = 0;
+      if (shouldSyncSuppliers && newProd[0]) {
+        syncedBranchesCount = await syncProductSuppliersAcrossFamilyBranches(sql, compId, newProd[0]);
+      }
+
+      return res.status(200).json({
+        success: true,
+        product: newProd[0],
+        synced_branches_count: syncedBranchesCount,
+        message: syncedBranchesCount > 0
+          ? `Product created & suppliers synced across ${syncedBranchesCount} matching branch product(s)!`
+          : "Product created successfully"
+      });
     }
 
     else if (action === "bulk-create") {
@@ -2140,22 +2475,7 @@ module.exports = async function handler(req, res) {
           const names = supName.split(/[;,]+/).map(s => s.trim()).filter(Boolean);
           for (let i = 0; i < names.length; i++) {
             const n = names[i];
-            let matchedId = null;
-            const matchSup = await sql`
-              SELECT id FROM suppliers
-              WHERE (company_id = ${pCompId} OR company_id IS NULL) AND (LOWER(legal_name) = LOWER(${n}) OR LOWER(trade_name) = LOWER(${n}))
-              LIMIT 1
-            `;
-            if (matchSup.length > 0) {
-              matchedId = matchSup[0].id;
-            } else {
-              const newSup = await sql`
-                INSERT INTO suppliers (company_id, legal_name, is_active)
-                VALUES (${pCompId}, ${n}, true)
-                RETURNING id
-              `;
-              if (newSup.length > 0) matchedId = newSup[0].id;
-            }
+            const matchedId = await findOrCreateCompanySupplier(sql, pCompId, n);
             if (matchedId) {
               supList.push({
                 supplier_id: matchedId,
@@ -2172,21 +2492,7 @@ module.exports = async function handler(req, res) {
           p.suppliers = supList;
           supId = supList.find(s => s.is_primary)?.supplier_id || supList[0].supplier_id;
         } else if (!supId && supName) {
-          const matchSup = await sql`
-            SELECT id FROM suppliers
-            WHERE (company_id = ${pCompId} OR company_id IS NULL) AND (LOWER(legal_name) = LOWER(${supName}) OR LOWER(trade_name) = LOWER(${supName}))
-            LIMIT 1
-          `;
-          if (matchSup.length > 0) {
-            supId = matchSup[0].id;
-          } else {
-            const newSup = await sql`
-              INSERT INTO suppliers (company_id, legal_name, is_active)
-              VALUES (${pCompId}, ${supName}, true)
-              RETURNING id
-            `;
-            if (newSup.length > 0) supId = newSup[0].id;
-          }
+          supId = await findOrCreateCompanySupplier(sql, pCompId, supName);
         }
         p.supplier_id = supId;
 
@@ -2526,9 +2832,11 @@ module.exports = async function handler(req, res) {
         `;
       }
 
+      let destProdId = null;
       if (destProd.length > 0) {
+        destProdId = destProd[0].id;
         // Increase stock at destination
-        await sql`UPDATE products SET current_stock = current_stock + ${transfer.quantity} WHERE id = ${destProd[0].id}`;
+        await sql`UPDATE products SET current_stock = current_stock + ${transfer.quantity} WHERE id = ${destProdId}`;
       } else {
         // Fetch full source product info
         const srcProdRows = await sql`SELECT * FROM products WHERE id = ${transfer.product_id}`;
@@ -2536,20 +2844,40 @@ module.exports = async function handler(req, res) {
         const maxNum = await getNextSkuNumber(sql, transfer.to_company_id);
         const newSku = `SKU-${String(maxNum + 1).padStart(3, '0')}`;
 
-        await sql`
+        // Only inherit source supplier_id if that supplier is shared or owned by destination branch
+        let inheritedSupId = null;
+        if (srcProd.supplier_id) {
+          const sRows = await sql`
+            SELECT id FROM suppliers
+            WHERE id = ${srcProd.supplier_id}
+              AND (COALESCE(share_across_branches, true) = true OR company_id = ${transfer.to_company_id} OR company_id IS NULL)
+            LIMIT 1
+          `;
+          if (sRows.length > 0) inheritedSupId = sRows[0].id;
+        }
+
+        const insertedDest = await sql`
           INSERT INTO products (
             company_id, sku, name, brand, model, hsn_sac, unit_of_measure, gst_rate,
-            purchase_rate, purchase_rate_incl_tax, transport_expenses, selling_percentage,
-            selling_rate, mrp, current_stock, min_stock, rack_no, supplier_id, is_active
+            purchase_rate, purchase_rate_incl_tax, transport_expenses, packaging_charges, selling_percentage,
+            selling_rate, mrp, current_stock, min_stock, rack_no, weight, supplier_id,
+            serial_tracking, warranty_duration, sync_suppliers_across_branches, is_active
           ) VALUES (
             ${transfer.to_company_id}, ${newSku}, ${transfer.product_name}, ${transfer.brand || srcProd.brand || null},
             ${transfer.model || srcProd.model || null}, ${transfer.hsn_sac || srcProd.hsn_sac || null},
             ${srcProd.unit_of_measure || 'NOS'}, ${srcProd.gst_rate || 0},
-            ${srcProd.purchase_rate || 0}, ${srcProd.purchase_rate_incl_tax || 0}, ${srcProd.transport_expenses || 0},
+            ${srcProd.purchase_rate || 0}, ${srcProd.purchase_rate_incl_tax || 0}, ${srcProd.transport_expenses || 0}, ${srcProd.packaging_charges || 0},
             ${srcProd.selling_percentage || 0}, ${srcProd.selling_rate || 0}, ${srcProd.mrp || null},
-            ${transfer.quantity}, ${srcProd.min_stock || 5}, ${srcProd.rack_no || null}, ${srcProd.supplier_id || null}, true
+            ${transfer.quantity}, ${srcProd.min_stock || 5}, ${srcProd.rack_no || null}, ${srcProd.weight || 0}, ${inheritedSupId},
+            ${srcProd.serial_tracking || false}, ${srcProd.warranty_duration || null}, ${srcProd.sync_suppliers_across_branches !== false}, true
           )
+          RETURNING id
         `;
+        destProdId = insertedDest[0]?.id || null;
+      }
+
+      if (transfer.product_id && destProdId) {
+        await syncTransferredProductSuppliers(sql, transfer.product_id, transfer.to_company_id, destProdId);
       }
 
       // Update transfer record
@@ -3243,20 +3571,10 @@ module.exports = async function handler(req, res) {
           }
         }
 
-        // 1. Find or create supplier
+        // 1. Find or create supplier (reusing shared company family suppliers across branches)
         let supId = null;
         if (supplier_name && supplier_name.trim()) {
-          const supRows = await sql`SELECT id FROM suppliers WHERE LOWER(legal_name) = LOWER(${supplier_name.trim()}) LIMIT 1`;
-          if (supRows.length > 0) {
-            supId = supRows[0].id;
-          } else {
-            const newSup = await sql`
-              INSERT INTO suppliers (legal_name, trade_name, is_active)
-              VALUES (${supplier_name.trim()}, ${supplier_name.trim()}, true)
-              RETURNING id
-            `;
-            supId = newSup[0].id;
-          }
+          supId = await findOrCreateCompanySupplier(sql, groupCompId, supplier_name);
         }
 
         let groupGrandTotal = 0;

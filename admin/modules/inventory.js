@@ -155,8 +155,8 @@ async function getCompaniesOptionsHtml(selectedId = null) {
     } catch (e) {}
   }
   if (!list || list.length === 0) return `<option value="1">Default Company</option>`;
-  const activeId = selectedId || (selectedCompanyId !== 'all' ? selectedCompanyId : list[0]?.id);
-  return list.map(c => `<option value="${c.id}" ${c.id == activeId ? 'selected' : ''}>${esc(c.name)}</option>`).join("");
+  const activeId = (selectedId !== null && selectedId !== undefined) ? selectedId : (selectedCompanyId !== 'all' ? selectedCompanyId : list[0]?.id);
+  return list.map(c => `<option value="${c.id}" ${activeId !== '' && c.id == activeId ? 'selected' : ''}>${esc(c.name)}</option>`).join("");
 }
 
 async function getCompaniesList() {
@@ -180,18 +180,22 @@ async function getCompaniesList() {
 // ── Global Helper: Add/Edit Supplier Modal ──
 // ── Global Helper: Add/Edit Supplier Modal ──
 async function openSupplierModal(supplierObj = null, onSuccessCallback = null, defaultCompId = null) {
-  const isEdit = !!supplierObj;
+  const isEdit = !!(supplierObj && supplierObj.id);
+  const isForkCopy = !!(supplierObj && !supplierObj.id && supplierObj.source_parent_supplier_id);
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
   overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.65);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(2px);";
 
   const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
   const isSuper = (userObj?.role || '').toLowerCase() === 'superadmin';
-  const effectiveCompId = supplierObj?.company_id || defaultCompId || (isSuper ? (selectedCompanyId !== 'all' ? selectedCompanyId : null) : (userObj?.company_id || 1));
+  const isExplicitUniversal = isEdit && !supplierObj?.company_id && !defaultCompId;
+  const effectiveCompId = isExplicitUniversal ? '' : (supplierObj?.company_id || defaultCompId || (isSuper ? (selectedCompanyId !== 'all' ? selectedCompanyId : '') : (userObj?.company_id || 1)));
 
   const compOptionsHtml = await getCompaniesOptionsHtml(effectiveCompId);
   const homeState = (typeof currentUser !== 'undefined' && currentUser?.company_state) ? currentUser.company_state : "Andhra Pradesh";
   const supState = supplierObj?.supply_state || homeState;
+  const shareChecked = supplierObj ? (supplierObj.share_across_branches !== false) : true;
+  const inhouseChecked = Boolean(supplierObj?.is_inhouse);
 
   let initialContacts = [];
   if (supplierObj?.contacts_json) {
@@ -219,14 +223,19 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding:16px 22px;background:var(--bg-secondary,#f1f5f9);">
         <div>
           <h3 style="font-size:16.5px;font-weight:700;color:var(--text1);margin:0;display:flex;align-items:center;gap:8px;">
-            ${isEdit ? '✏️ Edit Supplier' : '🚚 Add New Supplier'}
+            ${isEdit ? '✏️ Edit Supplier' : (isForkCopy ? '📋 Separate Branch Supplier Copy' : '🚚 Add New Supplier')}
           </h3>
-          <div style="font-size:12px;color:var(--text3);margin-top:2px;">Register supplier profile, banking credentials, credit terms & opening balance ledger entry.</div>
+          <div style="font-size:12px;color:var(--text3);margin-top:2px;">
+            ${isForkCopy
+              ? 'Save an independent branch-only supplier profile & ledger separate from the Parent/shared record.'
+              : 'Register supplier profile, branch sharing / in-house settings, banking & opening balance ledger entry.'}
+          </div>
         </div>
         <button type="button" class="btn btn-sm btn-outline closeSupModal" style="border-radius:50%;width:30px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;font-size:16px;">&times;</button>
       </div>
 
       <form id="supplierForm" style="display:flex;flex-direction:column;flex:1;overflow:hidden;margin:0;">
+        <input type="hidden" id="supSourceParentId" value="${esc(supplierObj?.source_parent_supplier_id || '')}">
         <div class="modal-body" style="padding:20px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:18px;">
           
           <!-- 🏢 CARD 1: GENERAL & LEGAL DETAILS -->
@@ -238,9 +247,22 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
               <div class="form-group" style="grid-column: span 2;">
                 <label class="form-label" style="font-weight:600;font-size:12px;">Target Company Branch</label>
                 <select id="supCompanyId" class="form-select">
-                  ${isSuper ? '<option value="">-- All Companies (Universal Supplier) --</option>' : ''}
+                  ${isSuper ? `<option value="" ${effectiveCompId === '' ? 'selected' : ''}>-- All Companies (Universal Supplier) --</option>` : ''}
                   ${compOptionsHtml}
                 </select>
+                <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--bg-primary,#fff);border:1px solid var(--border);">
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text1);cursor:pointer;margin:0;">
+                    <input type="checkbox" id="supShareAcrossBranches" ${shareChecked ? 'checked' : ''} style="accent-color:var(--primary);width:15px;height:15px;cursor:pointer;">
+                    <span>🔗 Share Across Same Company Branches (Parent &amp; Branches)</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#6d28d9;cursor:pointer;margin:0;">
+                    <input type="checkbox" id="supIsInhouse" ${inhouseChecked ? 'checked' : ''} style="accent-color:#7c3aed;width:15px;height:15px;cursor:pointer;">
+                    <span>🏭 In-House / Parent Group Supplier</span>
+                  </label>
+                  <div style="width:100%;font-size:11px;color:var(--text3);">
+                    Keep checked to share this supplier across all branches of the same company (helps in-house sharing &amp; stock transfers). Uncheck to maintain separately for the selected branch only.
+                  </div>
+                </div>
               </div>
 
               <div class="form-group" style="grid-column: span 2;">
@@ -496,9 +518,13 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
 
     const primaryContact = contactRows[0] || {};
 
+    const supCompVal = overlay.querySelector("#supCompanyId").value;
     const payload = {
       id: supplierObj?.id,
-      company_id: overlay.querySelector("#supCompanyId").value || (isSuper ? null : (userObj?.company_id || 1)),
+      company_id: supCompVal !== "" ? supCompVal : (isSuper ? null : (userObj?.company_id || 1)),
+      share_across_branches: overlay.querySelector("#supShareAcrossBranches")?.checked !== false,
+      is_inhouse: Boolean(overlay.querySelector("#supIsInhouse")?.checked),
+      source_parent_supplier_id: safeInt(overlay.querySelector("#supSourceParentId")?.value) || null,
       legal_name: overlay.querySelector("#supLegalName").value.trim(),
       trade_name: overlay.querySelector("#supTradeName").value.trim() || null,
       gstin: overlay.querySelector("#supGstin").value.trim() || null,
@@ -817,6 +843,7 @@ async function loadProductsSubTab() {
         <button class="btn btn-secondary" id="dlTemplateHeaderBtn">📄 Download Template</button>
         <button class="btn btn-secondary" id="importExcelBtn">📥 Import Excel / CSV</button>
         <button class="btn btn-secondary" id="printBarcodeLabelsBtn" title="Print Barcode Stickers (Thermal & A4 Sheets)" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;">🏷️ Barcode Labels</button>
+        <button class="btn btn-outline" id="syncProdSuppliersBranchesBtn" title="Sync shared assigned suppliers across all matching products in other branches of the same company" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">🔄 Sync Suppliers to Branches</button>
         <button class="btn btn-primary" id="addProdBtn">+ Add New Product</button>
       </div>
     </div>
@@ -898,6 +925,15 @@ async function loadProductsSubTab() {
                       <!-- Dynamic rows -->
                     </tbody>
                   </table>
+                </div>
+                <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:var(--bg-secondary,#f8fafc);border:1px dashed var(--border);">
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--primary);cursor:pointer;margin:0;">
+                    <input type="checkbox" id="pSyncSuppliersBranches" checked style="accent-color:var(--primary);width:15px;height:15px;cursor:pointer;">
+                    <span>🔄 Sync shared suppliers assigned here across matching products in other branches of this company</span>
+                  </label>
+                  <div style="font-size:11px;color:var(--text3);margin-top:2px;">
+                    Uncheck to maintain suppliers separately for this branch&apos;s product without syncing from/to Parent or sibling branches.
+                  </div>
                 </div>
               </div>
 
@@ -1167,9 +1203,9 @@ async function loadProductsSubTab() {
   }
 
   // Populate supplier select in modal
-  async function populateSuppliersDropdown(initialData = null) {
+  async function populateSuppliersDropdown(initialData = null, overrideCompId = null) {
     try {
-      const curCompId = getActiveCompId();
+      const curCompId = overrideCompId || getActiveCompId();
       const compParam = (curCompId && curCompId !== 'all') ? `&company_id=${curCompId}` : (curCompId === 'all' ? `&company_id=all` : '');
       const res = await fetch(`${API_BASE}/inventory?action=suppliers-list${compParam}`, { headers: authHeaders() });
       const data = await res.json();
@@ -1429,7 +1465,9 @@ async function loadProductsSubTab() {
             btn.disabled = true;
             btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Loading...`;
             try {
-              document.getElementById("pEditingId").value = p.id;
+              const editIdEl = document.getElementById("pEditingId");
+              editIdEl.value = p.id;
+              editIdEl.dataset.compId = p.company_id || '';
               document.getElementById("pName").value = p.name || '';
               document.getElementById("pSku").value = p.sku || '';
               document.getElementById("pBrand").value = p.brand || '';
@@ -1451,10 +1489,12 @@ async function loadProductsSubTab() {
               document.getElementById("pMinStock").value = p.min_stock || '5';
               document.getElementById("pWeight").value = p.weight !== undefined ? p.weight : '';
               document.getElementById("pRack").value = p.rack_no || '';
+              const syncBranchesChk = document.getElementById("pSyncSuppliersBranches");
+              if (syncBranchesChk) syncBranchesChk.checked = (p.sync_suppliers_across_branches !== false);
               document.getElementById("prodModalTitle").textContent = "✏️ Edit Product Details";
               document.getElementById("prodModalSubmitBtn").textContent = "💾 Update Product";
 
-              await populateSuppliersDropdown(p.suppliers && p.suppliers.length > 0 ? p.suppliers : p.supplier_id);
+              await populateSuppliersDropdown(p.suppliers && p.suppliers.length > 0 ? p.suppliers : p.supplier_id, p.company_id);
               autoCalcFormRates();
               document.getElementById("prodModal").style.display = "flex";
             } finally {
@@ -1694,6 +1734,31 @@ async function loadProductsSubTab() {
     }
   });
 
+  on("syncProdSuppliersBranchesBtn", "click", async function () {
+    const btn = this;
+    if (btn.disabled) return;
+    const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
+    const targetCId = (selComp && selComp !== 'all') ? selComp : (userObj?.company_id || 1);
+    setButtonLoading(btn, true, "Syncing...");
+    try {
+      const res = await fetch(`${API_BASE}/inventory?action=product-sync-suppliers&company_id=${targetCId}`, {
+        method: "POST",
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(data.message || "Product suppliers synced across branches!", "success");
+        await fetchProducts();
+      } else {
+        showToast(data.error || "Sync failed", "error");
+      }
+    } catch (err) {
+      showToast("Sync error: " + err.message, "error");
+    } finally {
+      setButtonLoading(btn, false, "🔄 Sync Suppliers to Branches");
+    }
+  });
+
   on("addProdBtn", "click", function () {
     const btn = this;
     if (btn.disabled) return;
@@ -1703,10 +1768,15 @@ async function loadProductsSubTab() {
         document.getElementById("prodForm").reset();
         const mrpEl = document.getElementById("pMrp");
         if (mrpEl) mrpEl.dataset.userOverridden = "false";
-        document.getElementById("pEditingId").value = "";
+        const editIdEl = document.getElementById("pEditingId");
+        editIdEl.value = "";
+        editIdEl.dataset.compId = "";
+        const syncBranchesChk = document.getElementById("pSyncSuppliersBranches");
+        if (syncBranchesChk) syncBranchesChk.checked = true;
         document.getElementById("prodModalTitle").textContent = "📦 Add Product to Inventory";
         document.getElementById("prodModalSubmitBtn").textContent = "💾 Save Product";
-        populateSuppliersDropdown();
+        const selFilterComp = document.getElementById("prodCompanyFilter")?.value;
+        populateSuppliersDropdown(null, (selFilterComp && selFilterComp !== 'all') ? selFilterComp : null);
         autoCalcFormRates();
         document.getElementById("prodModal").style.display = "flex";
       } catch (err) {
@@ -1722,13 +1792,26 @@ async function loadProductsSubTab() {
   });
 
   on("quickAddSupInProdBtn", "click", () => {
-    openSupplierModal(null, (newSup) => {
-      populateSuppliersDropdown().then(() => {
-        if (newSup) {
-          appendSupplierRow({ supplier_id: newSup.id, is_primary: false });
+    const editProdCompId = safeInt(document.getElementById("pEditingId")?.dataset.compId);
+    const filterCompId = safeInt(document.getElementById("prodCompanyFilter")?.value);
+    const modalCompId = editProdCompId || filterCompId || (initialCompId !== 'all' ? initialCompId : null);
+    openSupplierModal(null, async (newSup) => {
+      try {
+        const cParam = modalCompId ? `&company_id=${modalCompId}` : `&company_id=all`;
+        const res = await fetch(`${API_BASE}/inventory?action=suppliers-list${cParam}`, { headers: authHeaders() });
+        const data = await res.json();
+        if (data.success && data.suppliers) {
+          cachedModalSuppliers = data.suppliers;
+          document.querySelectorAll("#pSuppliersTableBody .p-sup-select").forEach(s => {
+            const curVal = s.value;
+            s.innerHTML = getSupplierOptionsHtml(curVal);
+          });
         }
-      });
-    }, compId !== 'all' ? compId : null);
+      } catch (e) {}
+      if (newSup) {
+        appendSupplierRow({ supplier_id: newSup.id, is_primary: false });
+      }
+    }, modalCompId);
   });
 
   on("prodModalClose", "click", () => { document.getElementById("prodModal").style.display = "none"; });
@@ -1746,7 +1829,9 @@ async function loadProductsSubTab() {
 
     const editingId = document.getElementById("pEditingId").value;
     const chosenCompId = document.getElementById("pCompanyId")?.value;
-    const targetCompId = safeInt(chosenCompId) || (!selectedCompanyId || selectedCompanyId === "all" ? (typeof currentCompanies !== 'undefined' && currentCompanies[0]?.id ? currentCompanies[0].id : 1) : selectedCompanyId);
+    const editProdCompId = editingId ? safeInt(document.getElementById("pEditingId")?.dataset.compId) : null;
+    const filterCompId = safeInt(document.getElementById("prodCompanyFilter")?.value);
+    const targetCompId = safeInt(chosenCompId) || editProdCompId || filterCompId || (!selectedCompanyId || selectedCompanyId === "all" ? (typeof currentCompanies !== 'undefined' && currentCompanies[0]?.id ? currentCompanies[0].id : 1) : selectedCompanyId);
 
     const suppliersPayload = [];
     const seenSupIds = new Set();
@@ -1802,6 +1887,7 @@ async function loadProductsSubTab() {
       min_stock: document.getElementById("pMinStock").value,
       weight: document.getElementById("pWeight") ? document.getElementById("pWeight").value : 0,
       rack_no: document.getElementById("pRack").value.trim(),
+      sync_suppliers_across_branches: document.getElementById("pSyncSuppliersBranches")?.checked !== false,
     };
 
     const action = editingId ? "product-update" : "product-create";
@@ -2393,14 +2479,20 @@ async function loadSuppliersSubTab() {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px;">
       <div>
         <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">🚚 Dealers & Suppliers Master</h3>
-        <div style="font-size:12px;color:var(--text3);margin-top:2px;">Manage suppliers separated by company branches with contact person & multiple email directories.</div>
+        <div style="font-size:12px;color:var(--text3);margin-top:2px;">Share company-group &amp; in-house suppliers across branches from the parent company, or maintain separate branch-specific suppliers.</div>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         <select id="supCompanyFilter" class="form-select" style="max-width:200px;font-size:12.5px;padding:6px 10px;">
           ${isSuper ? '<option value="all">-- All Companies --</option>' : ''}
           ${compOptionsHtml}
         </select>
-        <input type="text" id="supSearchInp" class="form-input" placeholder="🔍 Search legal name, GSTIN, location, contact, email..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:280px;">
+        <select id="supScopeFilter" class="form-select" style="max-width:175px;font-size:12.5px;padding:6px 10px;" title="Filter by branch sharing or in-house status">
+          <option value="all">🔗 All Visible Scope</option>
+          <option value="shared">🏢 Shared (All Branches)</option>
+          <option value="inhouse">🏭 In-House Suppliers</option>
+          <option value="separate">📍 Branch-Specific Only</option>
+        </select>
+        <input type="text" id="supSearchInp" class="form-input" placeholder="🔍 Search legal name, GSTIN, location, contact, email..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:250px;">
         <button class="btn btn-outline" id="addSupLedgerHeaderBtn" style="font-weight:600;"><i class="fas fa-book-open me-1"></i>+ Ledger Entry</button>
         <button class="btn btn-primary" id="addSupMainBtn">+ Register New Supplier</button>
       </div>
@@ -2459,11 +2551,18 @@ async function loadSuppliersSubTab() {
 
     const searchTerm = (document.getElementById("supSearchInp")?.value || "").toLowerCase().trim();
     const compFilter = document.getElementById("supCompanyFilter")?.value || "all";
+    const scopeFilter = document.getElementById("supScopeFilter")?.value || "all";
 
     let filtered = allSuppliersList.filter(s => {
-      if (compFilter !== "all") {
-        if (s.company_id && s.company_id != compFilter) return false;
+      const isShared = s.share_across_branches !== false;
+      const isInhouse = Boolean(s.is_inhouse);
+      // Backend already scoped by company family; only exclude non-shared records from other branches
+      if (compFilter !== "all" && s.company_id && String(s.company_id) !== String(compFilter) && !isShared) {
+        return false;
       }
+      if (scopeFilter === "shared" && !isShared) return false;
+      if (scopeFilter === "inhouse" && !isInhouse) return false;
+      if (scopeFilter === "separate" && isShared) return false;
       if (!searchTerm) return true;
 
       let contactsStr = "";
@@ -2532,9 +2631,24 @@ async function loadSuppliersSubTab() {
           </div>
         ` : '<span style="color:var(--text3);">₹0.00</span>';
 
+        const isSharedSup = item.share_across_branches !== false;
+        const isInhouseSup = Boolean(item.is_inhouse);
+        const scopeBadgeHtml = isSharedSup
+          ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-size:9.5px;padding:1px 6px;">🔗 Shared Branches</span>`
+          : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:9.5px;padding:1px 6px;">📍 Branch Only</span>`;
+        const inhouseBadgeHtml = isInhouseSup
+          ? `<span class="badge" style="background:#ede9fe;color:#6d28d9;border:1px solid #ddd6fe;font-size:9.5px;padding:1px 6px;">🏭 In-House</span>`
+          : '';
+
         return `
           <tr>
-            <td><span class="badge badge-outline" style="font-weight:600;">${esc(item.company_name || 'Universal (All)')}</span></td>
+            <td>
+              <span class="badge badge-outline" style="font-weight:600;">${esc(item.company_name || 'Universal (All)')}</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                ${scopeBadgeHtml}
+                ${inhouseBadgeHtml}
+              </div>
+            </td>
             <td>
               <div style="font-weight:700;color:var(--text1);">${esc(item.legal_name)}</div>
               ${item.trade_name ? `<div style="font-size:11px;color:var(--text3);">Trade: ${esc(item.trade_name)}</div>` : ''}
@@ -2546,11 +2660,12 @@ async function loadSuppliersSubTab() {
             <td>${opBalBadge}</td>
             <td style="font-size:12px;max-width:180px;white-space:normal;line-height:1.3;">${esc(item.address || '—')}</td>
             <td style="text-align:center;">
-              <div style="display:inline-flex;gap:4px;justify-content:center;">
+              <div style="display:inline-flex;gap:4px;justify-content:center;flex-wrap:wrap;">
                 <button class="btn btn-xs viewSupLedgerBtn" data-id="${item.id}" title="View Supplier Ledger Statement" style="background:rgba(126,34,206,0.1);color:#7e22ce;border:1px solid rgba(126,34,206,0.3);font-weight:600;"><i class="fas fa-book-open me-1"></i>📜 Ledger</button>
                 <button class="btn btn-xs btn-outline addSupLedgerBtn" data-id="${item.id}" title="Add Ledger Entry (Payment, Bill, Discount, Note)" style="font-weight:600;"><i class="fas fa-plus"></i> Entry</button>
                 <button class="btn btn-xs btn-info viewSupBtn" data-id="${item.id}" title="View Details & Print Profile">👁️ View</button>
                 <button class="btn btn-xs btn-outline editSupBtn" data-id="${item.id}">✏️ Edit</button>
+                <button class="btn btn-xs btn-outline forkSupBtn" data-id="${item.id}" title="Clone as a Separate Branch-Only Supplier (independent balance & ledger)">📋 Branch Copy</button>
                 <button class="btn btn-xs btn-danger deleteSupBtn" data-id="${item.id}">🗑️ Delete</button>
               </div>
             </td>
@@ -2582,6 +2697,26 @@ async function loadSuppliersSubTab() {
       btn.addEventListener("click", () => {
         const sup = allSuppliersList.find(x => x.id == btn.dataset.id);
         if (sup) openSupplierModal(sup, () => fetchSuppliers());
+      });
+    });
+
+    tbody.querySelectorAll(".forkSupBtn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const sup = allSuppliersList.find(x => x.id == btn.dataset.id);
+        if (!sup) return;
+        const filterVal = document.getElementById("supCompanyFilter")?.value;
+        const targetBranch = (filterVal && filterVal !== 'all') ? parseInt(filterVal, 10) : (getActiveCompId() !== 'all' ? getActiveCompId() : (userObj?.company_id || 1));
+        const forkCopy = {
+          ...sup,
+          id: null,
+          company_id: targetBranch,
+          share_across_branches: false,
+          source_parent_supplier_id: sup.id,
+          opening_balance: 0,
+          opening_balance_notes: '',
+          opening_balance_doc: ''
+        };
+        openSupplierModal(forkCopy, () => fetchSuppliers(), targetBranch);
       });
     });
 
@@ -2623,6 +2758,7 @@ async function loadSuppliersSubTab() {
   });
 
   on("supSearchInp", "input", renderSuppliersTable);
+  on("supScopeFilter", "change", renderSuppliersTable);
   on("supCompanyFilter", "change", () => fetchSuppliers());
   on("addSupLedgerHeaderBtn", "click", () => openEntityLedgerEntryModal("supplier", null, () => fetchSuppliers()));
   on("addSupMainBtn", "click", async function () {

@@ -1228,9 +1228,17 @@ async function loaddealersSubTab() {
 
   subContent.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
-      <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">Dealers Master</h3>
+      <div>
+        <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">Dealers Master</h3>
+        <div style="font-size:12px;color:var(--text3);margin-top:2px;">Share dealers across branches of the same company or maintain separate branch-specific dealers.</div>
+      </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <input type="text" id="dealerSearchInp" class="form-input" placeholder="🔍 Search dealer, GSTIN, phone, contact..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:280px;max-width:100%;">
+        <select id="dealerScopeFilter" class="form-select" style="max-width:185px;font-size:12.5px;padding:6px 10px;">
+          <option value="all">🔗 All Visible Scope</option>
+          <option value="shared">🏢 Shared (All Branches)</option>
+          <option value="separate">📍 Branch-Specific Only</option>
+        </select>
+        <input type="text" id="dealerSearchInp" class="form-input" placeholder="🔍 Search dealer, GSTIN, phone, contact..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:250px;max-width:100%;">
         <button class="btn btn-outline" id="addDealerLedgerHeaderBtn" style="font-weight:600;"><i class="fas fa-book-open me-1"></i>+ Ledger Entry</button>
         ${canAddEditdealer ? `<button class="btn btn-primary" id="adddealerBtn">+ Add Dealer (with GST & Finance)</button>` : ''}
       </div>
@@ -1270,6 +1278,7 @@ async function loaddealersSubTab() {
         </div>
         <form id="dealerForm">
           <input type="hidden" id="vEditId" value="">
+          <input type="hidden" id="vSourceParentDealerId" value="">
           <div class="modal-body" style="gap:16px;display:flex;flex-direction:column;">
             
             <!-- SECTION 1: Basic & GST Information -->
@@ -1279,6 +1288,15 @@ async function loaddealersSubTab() {
                 <div class="form-group" style="grid-column: span 2;">
                   <label class="form-label">Company / Business Unit *</label>
                   <select id="vCompanySelect" class="form-input" required></select>
+                  <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:var(--bg-primary,#fff);border:1px solid var(--border);">
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text1);cursor:pointer;margin:0;">
+                      <input type="checkbox" id="vShareAcrossBranches" checked style="accent-color:var(--primary);width:15px;height:15px;cursor:pointer;">
+                      <span>🔗 Share this Dealer across all branches of the same company (Parent &amp; Branches)</span>
+                    </label>
+                    <div style="font-size:11px;color:var(--text3);margin-top:2px;">
+                      Uncheck to maintain this dealer separately for the selected branch only.
+                    </div>
+                  </div>
                 </div>
                 <div class="form-group">
                   <label class="form-label">Legal Name *</label>
@@ -1498,6 +1516,9 @@ async function loaddealersSubTab() {
         const v = allDealersData.find(x => x.id == btn.dataset.id);
         if (!v) return;
         document.getElementById("vEditId").value = v.id;
+        document.getElementById("vSourceParentDealerId").value = v.source_parent_dealer_id || "";
+        const shareChk = document.getElementById("vShareAcrossBranches");
+        if (shareChk) shareChk.checked = (v.share_across_branches !== false);
         populatedealerCompanySelect(v.company_id);
         populatedealerStateSelect(v.state || "Andhra Pradesh", v.state_code || "");
         document.getElementById("vLegalName").value = v.legal_name || "";
@@ -1541,6 +1562,44 @@ async function loaddealersSubTab() {
       };
     });
 
+    document.querySelectorAll(".forkDealerBtn").forEach(btn => {
+      btn.onclick = () => {
+        const v = allDealersData.find(x => x.id == btn.dataset.id);
+        if (!v) return;
+        const targetBranch = (compId && compId !== "all") ? parseInt(compId, 10) : (userObj?.company_id || 1);
+        document.getElementById("vEditId").value = "";
+        document.getElementById("vSourceParentDealerId").value = v.id;
+        const shareChk = document.getElementById("vShareAcrossBranches");
+        if (shareChk) shareChk.checked = false;
+        populatedealerCompanySelect(targetBranch);
+        populatedealerStateSelect(v.state || "Andhra Pradesh", v.state_code || "");
+        document.getElementById("vLegalName").value = v.legal_name || "";
+        document.getElementById("vTradeName").value = v.trade_name || "";
+        document.getElementById("vGstin").value = v.gstin || "";
+        document.getElementById("vPan").value = v.pan || "";
+        document.getElementById("vContact").value = v.contact_person || "";
+        document.getElementById("vPhone").value = v.phone || "";
+        document.getElementById("vCredit").value = v.credit_terms || "";
+        document.getElementById("vBankName").value = v.bank_name || "";
+        document.getElementById("vBankAccountNo").value = v.bank_account_no || "";
+        document.getElementById("vBankIfsc").value = v.bank_ifsc || "";
+        document.getElementById("vBankBranch").value = v.bank_branch || "";
+        document.getElementById("vCreditLimit").value = v.credit_limit !== null && v.credit_limit !== undefined ? v.credit_limit : "";
+        document.getElementById("vCreditPeriodDays").value = v.credit_period_days !== null && v.credit_period_days !== undefined ? v.credit_period_days : "";
+        document.getElementById("vCreditInterestRate").value = v.credit_interest_rate !== null && v.credit_interest_rate !== undefined ? v.credit_interest_rate : "";
+        document.getElementById("vOpeningBalance").value = "0";
+        document.getElementById("vOpeningBalanceType").value = v.opening_balance_type || "Payable";
+        document.getElementById("vOpeningBalanceDate").value = "";
+        document.getElementById("vOpeningBalanceNotes").value = "";
+        vOpeningBalanceDocBase64 = "";
+        document.getElementById("vOpeningBalanceDocFile").value = "";
+        const previewEl = document.getElementById("vDocPreviewArea");
+        if (previewEl) previewEl.innerHTML = `<span class="text-muted" style="font-size:11px;">Independent branch opening balance (starts at ₹0)</span>`;
+        document.getElementById("dealerModalTitle").textContent = "📋 Create Separate Branch Dealer Copy";
+        document.getElementById("dealerModal").style.display = "flex";
+      };
+    });
+
     document.querySelectorAll(".deletedealerBtn").forEach(btn => {
       btn.onclick = async () => {
         const v = allDealersData.find(x => x.id == btn.dataset.id);
@@ -1580,7 +1639,11 @@ async function loaddealersSubTab() {
     if (!tbody) return;
 
     const query = (document.getElementById("dealerSearchInp")?.value || "").toLowerCase().trim();
+    const scopeFilter = document.getElementById("dealerScopeFilter")?.value || "all";
     const filtered = allDealersData.filter(v => {
+      const isShared = v.share_across_branches !== false;
+      if (scopeFilter === "shared" && !isShared) return false;
+      if (scopeFilter === "separate" && isShared) return false;
       if (!query) return true;
       const haystack = [
         v.legal_name,
@@ -1632,12 +1695,20 @@ async function loaddealersSubTab() {
           <a href="${API_BASE}/inventory?action=view-doc&type=dealer&id=${v.id}" target="_blank" class="btn btn-xs btn-outline" style="padding:2px 6px;font-size:11px;" title="View Opening Balance Proof Document">📄 View Doc</a>
         ` : '<span class="text-muted" style="font-size:11px;">No Doc</span>';
 
+        const isSharedDealer = v.share_across_branches !== false;
+        const dealerScopeBadge = isSharedDealer
+          ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-size:9.5px;padding:1px 6px;">🔗 Shared Branches</span>`
+          : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:9.5px;padding:1px 6px;">📍 Branch Only</span>`;
+
         return `
           <tr>
             <td>
               <strong style="color:var(--text1);">${esc(v.legal_name)}</strong>
               ${v.trade_name ? `<br><small class="text-muted">${esc(v.trade_name)}</small>` : ''}
-              <br><span class="badge badge-outline" style="font-size:10px;margin-top:2px;">${esc(v.company_name || 'Main')}</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">
+                <span class="badge badge-outline" style="font-size:10px;">${esc(v.company_name || 'Main')}</span>
+                ${dealerScopeBadge}
+              </div>
             </td>
             <td>${window.renderPartyOrdersBadge(v.total_orders || 0, v.fy_orders_count, 'Dealer')}</td>
             <td>
@@ -1656,6 +1727,7 @@ async function loaddealersSubTab() {
               <button class="btn btn-xs viewDealerLedgerBtn" data-id="${v.id}" title="View Dealer Ledger Statement" style="background:rgba(126,34,206,0.1);color:#7e22ce;border:1px solid rgba(126,34,206,0.3);font-weight:600;padding:2px 8px;"><i class="fas fa-book-open me-1"></i>📜 Ledger</button>
               <button class="btn btn-xs btn-outline addDealerLedgerBtn" data-id="${v.id}" title="Add Ledger Entry" style="font-weight:600;padding:2px 8px;margin-left:4px;"><i class="fas fa-plus"></i> Entry</button>
               ${canAddEditdealer ? `<button class="btn btn-xs btn-outline editdealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Edit Dealer">✏️ Edit</button>` : ''}
+              ${canAddEditdealer ? `<button class="btn btn-xs btn-outline forkDealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Create Separate Branch-Only Copy">📋 Branch Copy</button>` : ''}
               ${canDeletedealer ? `<button class="btn btn-xs btn-danger deletedealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Delete Dealer">&times; Delete</button>` : ''}
             </td>
           </tr>
@@ -1685,6 +1757,10 @@ async function loaddealersSubTab() {
     renderDealersTable();
   });
 
+  on("dealerScopeFilter", "change", () => {
+    renderDealersTable();
+  });
+
   on("addDealerLedgerHeaderBtn", "click", () => {
     if (typeof window.openEntityLedgerEntryModal === 'function') {
       window.openEntityLedgerEntryModal('dealer', null, () => fetchdealers());
@@ -1696,6 +1772,9 @@ async function loaddealersSubTab() {
   on("adddealerBtn", "click", () => {
     document.getElementById("dealerForm").reset();
     document.getElementById("vEditId").value = "";
+    document.getElementById("vSourceParentDealerId").value = "";
+    const shareChk = document.getElementById("vShareAcrossBranches");
+    if (shareChk) shareChk.checked = true;
     vOpeningBalanceDocBase64 = "";
     const previewEl = document.getElementById("vDocPreviewArea");
     if (previewEl) previewEl.innerHTML = "";
@@ -1762,6 +1841,8 @@ async function loaddealersSubTab() {
     const payload = {
       id: editId || undefined,
       company_id: targetCompId,
+      share_across_branches: document.getElementById("vShareAcrossBranches")?.checked !== false,
+      source_parent_dealer_id: document.getElementById("vSourceParentDealerId")?.value || null,
       legal_name: document.getElementById("vLegalName").value.trim(),
       trade_name: document.getElementById("vTradeName").value.trim(),
       gstin: document.getElementById("vGstin").value.trim(),

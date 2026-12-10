@@ -43,6 +43,8 @@ async function ensureDealersColumns(sql) {
     await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS opening_balance_date DATE;`;
     await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS opening_balance_notes TEXT;`;
     await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS opening_balance_doc TEXT;`;
+    await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS share_across_branches BOOLEAN DEFAULT true;`;
+    await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS source_parent_dealer_id INT;`;
   } catch (e) {
     // Ignore migration error if columns exist
   }
@@ -472,7 +474,8 @@ module.exports = async function handler(req, res) {
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT v.*, c.name as company_name,
+          SELECT v.*, c.name as company_name, c.parent_company_id as company_parent_id,
+                 COALESCE(v.share_across_branches, true) as share_across_branches,
             (
               SELECT COUNT(*)::int FROM sales s
               WHERE s.dealer_id = v.id
@@ -505,8 +508,18 @@ module.exports = async function handler(req, res) {
           ORDER BY v.created_at DESC
         `;
       } else {
+        const reqCompId = parseInt(compQuery, 10) || parseInt(user.company_id, 10) || 1;
+        let familyCompIds = [reqCompId];
+        try {
+          const fam = await getCompanyFamilyInfo(sql, reqCompId);
+          if (fam && Array.isArray(fam.familyCompIds) && fam.familyCompIds.length > 0) {
+            familyCompIds = fam.familyCompIds.map(x => parseInt(x, 10)).filter(n => !isNaN(n));
+          }
+        } catch (e) {}
+
         rows = await sql`
-          SELECT v.*, c.name as company_name,
+          SELECT v.*, c.name as company_name, c.parent_company_id as company_parent_id,
+                 COALESCE(v.share_across_branches, true) as share_across_branches,
             (
               SELECT COUNT(*)::int FROM sales s
               WHERE s.dealer_id = v.id
@@ -536,8 +549,9 @@ module.exports = async function handler(req, res) {
             ) as fy_orders_count
           FROM dealers v
           LEFT JOIN companies c ON v.company_id = c.id
-          WHERE v.company_id = ${parseInt(compQuery)}
-          ORDER BY v.created_at DESC
+          WHERE v.company_id = ${reqCompId}
+             OR (COALESCE(v.share_across_branches, true) = true AND (v.company_id = ANY(${familyCompIds}) OR v.company_id IS NULL))
+          ORDER BY CASE WHEN v.company_id = ${reqCompId} THEN 0 ELSE 1 END ASC, v.created_at DESC
         `;
       }
       return res.status(200).json({ success: true, dealers: rows });
@@ -550,7 +564,8 @@ module.exports = async function handler(req, res) {
         contact_person, phone, email, credit_terms,
         bank_name, bank_account_no, bank_ifsc, bank_branch,
         credit_limit, credit_period_days, credit_interest_rate,
-        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc
+        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc,
+        share_across_branches, source_parent_dealer_id
       } = req.body;
 
       let compId = (company_id && !isNaN(parseInt(company_id))) ? parseInt(company_id) : (user.company_id || null);
@@ -563,20 +578,25 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: "Company and Legal Name required" });
       }
 
+      const isShared = !(share_across_branches === false || share_across_branches === "false");
+      const srcParentDealerId = (source_parent_dealer_id && !isNaN(parseInt(source_parent_dealer_id, 10))) ? parseInt(source_parent_dealer_id, 10) : null;
+
       const newVen = await sql`
         INSERT INTO dealers (
           company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code,
           contact_person, phone, email, credit_terms,
           bank_name, bank_account_no, bank_ifsc, bank_branch,
           credit_limit, credit_period_days, credit_interest_rate,
-          opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc
+          opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc,
+          share_across_branches, source_parent_dealer_id
         ) VALUES (
           ${compId}, ${dealer_code || null}, ${legal_name.trim()}, ${trade_name ? trade_name.trim() : null}, ${gstin ? gstin.trim() : null},
           ${pan ? pan.trim() : null}, ${address ? address.trim() : null}, ${state ? state.trim() : null}, ${state_code ? state_code.trim() : null},
           ${contact_person ? contact_person.trim() : null}, ${phone ? phone.trim() : null}, ${email ? email.trim() : null}, ${credit_terms ? credit_terms.trim() : null},
           ${bank_name ? bank_name.trim() : null}, ${bank_account_no ? bank_account_no.trim() : null}, ${bank_ifsc ? bank_ifsc.trim() : null}, ${bank_branch ? bank_branch.trim() : null},
           ${credit_limit ? parseFloat(credit_limit) : 0}, ${credit_period_days ? parseInt(credit_period_days) : 0}, ${credit_interest_rate ? parseFloat(credit_interest_rate) : 0},
-          ${opening_balance ? parseFloat(opening_balance) : 0}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${opening_balance_doc || null}
+          ${opening_balance ? parseFloat(opening_balance) : 0}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${opening_balance_doc || null},
+          ${isShared}, ${srcParentDealerId}
         )
         RETURNING *
       `;
@@ -591,14 +611,25 @@ module.exports = async function handler(req, res) {
         contact_person, phone, email, credit_terms,
         bank_name, bank_account_no, bank_ifsc, bank_branch,
         credit_limit, credit_period_days, credit_interest_rate,
-        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc
+        opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, opening_balance_doc,
+        share_across_branches
       } = req.body;
       const vId = parseInt(id);
       if (!vId || !legal_name || !legal_name.trim()) return res.status(400).json({ error: "dealer ID and Legal Name required" });
 
       const compId = (company_id && !isNaN(parseInt(company_id))) ? parseInt(company_id) : null;
-      const userCompId = parseInt(user.company_id || 0);
+      const userCompId = parseInt(user.company_id || 1);
       const isSuperAdmin = (user.role === 'superadmin' || user.username === 'superadmin');
+      const hasShareFlag = share_across_branches !== undefined && share_across_branches !== null;
+      const isShared = hasShareFlag ? !(share_across_branches === false || share_across_branches === "false") : true;
+
+      let familyCompIds = [userCompId];
+      try {
+        const fam = await getCompanyFamilyInfo(sql, userCompId);
+        if (fam && Array.isArray(fam.familyCompIds) && fam.familyCompIds.length > 0) {
+          familyCompIds = fam.familyCompIds.map(x => parseInt(x, 10)).filter(n => !isNaN(n));
+        }
+      } catch (e) {}
 
       const updated = await sql`
         UPDATE dealers SET
@@ -625,8 +656,9 @@ module.exports = async function handler(req, res) {
           opening_balance_type = ${opening_balance_type || 'payable'},
           opening_balance_date = ${opening_balance_date || null},
           opening_balance_notes = ${opening_balance_notes ? opening_balance_notes.trim() : null},
-          opening_balance_doc = ${opening_balance_doc || null}
-        WHERE id = ${vId} AND (company_id = ${userCompId} OR ${isSuperAdmin})
+          opening_balance_doc = ${opening_balance_doc || null},
+          share_across_branches = CASE WHEN ${hasShareFlag} THEN ${isShared} ELSE COALESCE(share_across_branches, true) END
+        WHERE id = ${vId} AND (company_id = ANY(${familyCompIds}) OR company_id IS NULL OR ${isSuperAdmin})
         RETURNING *
       `;
 

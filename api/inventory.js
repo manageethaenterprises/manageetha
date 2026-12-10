@@ -294,6 +294,245 @@ function calculateRates(purchase_rate, purchase_rate_incl_tax, transport_expense
   };
 }
 
+function roundMoney(n) {
+  return Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
+}
+
+function resolvePurchaseDiscountRupees(baseAmount, discType, discValue, fallbackRupees = 0) {
+  const mode = (discType || 'flat').toString().toLowerCase() === 'percent' ? 'percent' : 'flat';
+  const parsedVal = (discValue !== undefined && discValue !== null && discValue !== '')
+    ? parseFloat(discValue)
+    : NaN;
+  const fallbackAmt = parseFloat(fallbackRupees) || 0;
+  // Legacy rows created prior to discount_value column have discount_type='flat', discount_value=0, discount=N
+  let rawVal = !isNaN(parsedVal) ? parsedVal : fallbackAmt;
+  if (mode === 'flat' && !(rawVal > 0) && fallbackAmt > 0) {
+    rawVal = fallbackAmt;
+  }
+  const cleanVal = Math.max(0, rawVal);
+  if (mode === 'percent') {
+    const pct = Math.min(100, cleanVal);
+    return {
+      discountType: 'percent',
+      discountValue: pct,
+      discountAmount: Math.max(0, roundMoney((Math.max(0, baseAmount) * pct) / 100))
+    };
+  }
+  return {
+    discountType: 'flat',
+    discountValue: cleanVal,
+    discountAmount: Math.max(0, roundMoney(cleanVal))
+  };
+}
+
+function computePurchaseTotals({
+  items = [],
+  taxType = 'intra',
+  overallDiscountType = 'flat',
+  overallDiscountValue = 0,
+  overallDiscountScope = 'before_gst',
+  roundOff = 0,
+  clientGrandTotal = null
+}) {
+  const isIntra = (taxType || 'intra').toString().toLowerCase() === 'intra';
+  const scope = (overallDiscountScope || 'before_gst').toString().toLowerCase() === 'after_gst'
+    ? 'after_gst'
+    : 'before_gst';
+
+  let rawTaxableSum = 0;
+  let rawGstSum = 0;
+  let rawItemsTotal = 0;
+
+  const processedItems = items.map(i => {
+    const qty = Math.max(1, safeInt(i.quantity) || 1);
+    const rate = parseFloat(i.rate || i.purchase_rate || 0) || 0;
+    const lineBase = qty * rate;
+    const { discountType, discountValue, discountAmount } = resolvePurchaseDiscountRupees(
+      lineBase,
+      i.discount_type,
+      i.discount_value,
+      i.discount
+    );
+    const gstRate = (i.gst_rate !== undefined && i.gst_rate !== null && i.gst_rate !== '') ? (parseFloat(i.gst_rate) || 0) : 18;
+    const transport = parseFloat(i.transport_expenses || 0) || 0;
+    const packaging = parseFloat(i.packaging_charges || i.packaging || 0) || 0;
+    const taxable = Math.max(0, roundMoney(lineBase - discountAmount + transport + packaging));
+
+    let cgst = 0, sgst = 0, igst = 0, rowGst = 0;
+    if (isIntra) {
+      cgst = roundMoney(taxable * (gstRate / 200));
+      sgst = roundMoney(taxable * (gstRate / 200));
+      rowGst = roundMoney(cgst + sgst);
+    } else {
+      igst = roundMoney(taxable * (gstRate / 100));
+      rowGst = igst;
+    }
+
+    let lineTotal = roundMoney(taxable + rowGst);
+    if (i.total !== undefined && i.total !== null && Math.abs(parseFloat(i.total) - lineTotal) <= 0.05) {
+      lineTotal = roundMoney(i.total);
+    }
+
+    rawTaxableSum = roundMoney(rawTaxableSum + taxable);
+    rawGstSum = roundMoney(rawGstSum + rowGst);
+    rawItemsTotal = roundMoney(rawItemsTotal + lineTotal);
+
+    return {
+      ...i,
+      prodId: safeInt(i.product_id),
+      qty,
+      rate,
+      discount: discountAmount,
+      discountType,
+      discountValue,
+      gstRate,
+      transport,
+      packaging,
+      taxable,
+      cgst,
+      sgst,
+      igst,
+      rowGst,
+      lineTotal,
+      effectiveTaxable: taxable
+    };
+  });
+
+  const ovBaseForPct = scope === 'before_gst' ? rawTaxableSum : rawItemsTotal;
+  const ovResolved = resolvePurchaseDiscountRupees(ovBaseForPct, overallDiscountType, overallDiscountValue, 0);
+  const overallDiscountAmount = Math.min(ovBaseForPct, ovResolved.discountAmount);
+
+  let overallDiscountTaxAdj = 0;
+  let calculatedSubtotal = rawItemsTotal;
+
+  if (scope === 'before_gst' && overallDiscountAmount > 0 && rawTaxableSum > 0) {
+    let allocRunning = 0;
+    let lastPosIdx = -1;
+    processedItems.forEach((it, idx) => {
+      if (it.taxable > 0) lastPosIdx = idx;
+    });
+
+    let netGstSum = 0;
+    let netTaxableSum = 0;
+    processedItems.forEach((it, idx) => {
+      let alloc = 0;
+      if (it.taxable > 0) {
+        if (idx === lastPosIdx) {
+          alloc = roundMoney(overallDiscountAmount - allocRunning);
+        } else {
+          alloc = roundMoney(overallDiscountAmount * (it.taxable / rawTaxableSum));
+          allocRunning = roundMoney(allocRunning + alloc);
+        }
+      }
+      const effTax = Math.max(0, roundMoney(it.taxable - alloc));
+      it.effectiveTaxable = effTax;
+      netTaxableSum = roundMoney(netTaxableSum + effTax);
+      if (isIntra) {
+        const effCgst = roundMoney(effTax * (it.gstRate / 200));
+        const effSgst = roundMoney(effTax * (it.gstRate / 200));
+        netGstSum = roundMoney(netGstSum + roundMoney(effCgst + effSgst));
+      } else {
+        netGstSum = roundMoney(netGstSum + roundMoney(effTax * (it.gstRate / 100)));
+      }
+    });
+
+    overallDiscountTaxAdj = roundMoney(rawGstSum - netGstSum);
+    calculatedSubtotal = Math.max(0, roundMoney(netTaxableSum + netGstSum));
+  } else if (scope === 'after_gst' && overallDiscountAmount > 0) {
+    calculatedSubtotal = Math.max(0, roundMoney(rawItemsTotal - overallDiscountAmount));
+  }
+
+  let roundOffVal = parseFloat(roundOff !== undefined && roundOff !== null ? roundOff : 0) || 0;
+  let finalGrandTotal = roundMoney(calculatedSubtotal + roundOffVal);
+
+  if (clientGrandTotal !== undefined && clientGrandTotal !== null && Math.abs(parseFloat(clientGrandTotal) - finalGrandTotal) <= 0.05) {
+    finalGrandTotal = roundMoney(clientGrandTotal);
+    roundOffVal = roundMoney(finalGrandTotal - calculatedSubtotal);
+  }
+
+  return {
+    isIntra,
+    processedItems,
+    rawTaxableSum,
+    rawGstSum,
+    rawItemsTotal,
+    overallDiscountType: ovResolved.discountType,
+    overallDiscountValue: ovResolved.discountValue,
+    overallDiscountAmount,
+    overallDiscountTaxAdj,
+    overallDiscountScope: scope,
+    calculatedSubtotal,
+    roundOffVal,
+    finalGrandTotal
+  };
+}
+
+async function persistMultiPurchaseLineItems(sql, {
+  purId,
+  compId,
+  supId,
+  userId,
+  billNo,
+  notes,
+  processedItems,
+  recordStockReceiptTx = false
+}) {
+  for (const item of processedItems) {
+    const prodId = item.prodId;
+    if (!prodId) continue;
+
+    const qty = item.qty;
+    const rate = item.rate;
+    const curP = (await sql`SELECT transport_expenses, packaging_charges, gst_rate, selling_percentage FROM products WHERE id = ${prodId}`)[0] || {};
+    const baseNetExCharges = Math.max(0, item.effectiveTaxable - item.transport - item.packaging);
+    const unitRateAfterDisc = qty > 0 ? Math.max(0, roundMoney(baseNetExCharges / qty)) : rate;
+    const rates = calculateRates(
+      unitRateAfterDisc,
+      null,
+      curP.transport_expenses || item.transport || 0,
+      item.gstRate || curP.gst_rate || 18,
+      curP.selling_percentage || 0,
+      null,
+      null,
+      curP.packaging_charges || item.packaging || 0
+    );
+
+    await sql`
+      UPDATE products SET
+        current_stock = current_stock + ${qty},
+        purchase_rate = ${rates.purchase_rate},
+        purchase_rate_incl_tax = ${rates.purchase_rate_incl_tax},
+        selling_rate = ${rates.selling_rate},
+        mrp = ${rates.mrp},
+        gst_rate = COALESCE(${item.gstRate}, gst_rate),
+        serial_no = COALESCE(${item.serial_no || item.product_serial_no || null}, serial_no),
+        model = COALESCE(${item.model ? item.model.trim() : null}, model),
+        supplier_id = COALESCE(${safeInt(item.supplier_id) || supId}, supplier_id),
+        packaging_charges = COALESCE(${item.packaging > 0 ? item.packaging : null}, packaging_charges)
+      WHERE id = ${prodId}
+    `;
+
+    await sql`
+      INSERT INTO purchase_items (
+        purchase_id, product_id, quantity, rate, total, serial_no, packaging_charges, transport_expenses,
+        gst_rate, discount, discount_type, discount_value, taxable_amount, gst_amount, cgst_amount, sgst_amount, igst_amount
+      )
+      VALUES (
+        ${purId}, ${prodId}, ${qty}, ${rate}, ${item.lineTotal}, ${item.serial_no || item.product_serial_no || null},
+        ${item.packaging}, ${item.transport}, ${item.gstRate}, ${item.discount}, ${item.discountType}, ${item.discountValue},
+        ${item.taxable}, ${item.rowGst}, ${item.cgst}, ${item.sgst}, ${item.igst}
+      )
+    `;
+
+    if (recordStockReceiptTx) {
+      await sql`
+        INSERT INTO inventory_transactions (company_id, product_id, transaction_type, quantity, reference_type, reference_id, performed_by, notes)
+        VALUES (${compId}, ${prodId}, 'receipt', ${qty}, 'purchase', ${purId}, ${userId}, ${notes || `Multi-Purchase Entry - Bill #${billNo || 'N/A'}`})
+      `;
+    }
+  }
+}
+
 let hsnConstraintsMigrated = false;
 async function ensureHsnConstraints(sql) {
   if (hsnConstraintsMigrated) return;
@@ -649,6 +888,8 @@ module.exports = async function handler(req, res) {
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS transport_expenses NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(15,2);`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS discount NUMERIC(15,2) DEFAULT 0;`;
+      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
+      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS taxable_amount NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS cgst_amount NUMERIC(15,2) DEFAULT 0;`;
@@ -656,6 +897,11 @@ module.exports = async function handler(req, res) {
       await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS igst_amount NUMERIC(15,2) DEFAULT 0;`;
       await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS tax_type VARCHAR(50) DEFAULT 'intra';`;
       await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS subtotal NUMERIC(15,2) DEFAULT 0;`;
+      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_type VARCHAR(20) DEFAULT 'flat';`;
+      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_value NUMERIC(15,2) DEFAULT 0;`;
+      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_amount NUMERIC(15,2) DEFAULT 0;`;
+      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_tax_adj NUMERIC(15,2) DEFAULT 0;`;
+      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_scope VARCHAR(20) DEFAULT 'before_gst';`;
       try { await sql`ALTER TABLE products ALTER COLUMN selling_percentage TYPE NUMERIC(15,2);`; } catch (e) { }
       try { await sql`ALTER TABLE products ALTER COLUMN gst_rate TYPE NUMERIC(15,2);`; } catch (e) { }
       try {
@@ -683,6 +929,7 @@ module.exports = async function handler(req, res) {
           ) item_sums
           WHERE p.id = item_sums.purchase_id
             AND (p.round_off IS NULL OR p.round_off = 0)
+            AND COALESCE(p.overall_discount_amount, 0) = 0
             AND p.grand_total > 0
             AND ABS(p.grand_total - item_sums.subtotal) > 0.005
             AND ABS(p.grand_total - item_sums.subtotal) < 5.0;
@@ -2588,7 +2835,7 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ STOCK RECEIPT & PURCHASES ═══════════════
     else if (action === "stock-receipt") {
-      const { product_id, supplier_id, supply_state, quantity, purchase_rate, bill_no, billed_amount, bill_doc, notes, paid_amount, interest_rate, interest_frequency, due_date, model } = req.body;
+      const { product_id, supplier_id, supply_state, quantity, purchase_rate, discount, discount_type, discount_value, bill_no, billed_amount, bill_doc, notes, paid_amount, interest_rate, interest_frequency, due_date, model } = req.body;
       const pId = safeInt(product_id);
       const qty = safeInt(quantity);
       const stateVal = supply_state || "Andhra Pradesh";
@@ -2606,7 +2853,13 @@ module.exports = async function handler(req, res) {
 
       const purRate = purchase_rate ? parseFloat(purchase_rate) : null;
       const supId = safeInt(supplier_id);
-      const bAmt = billed_amount ? parseFloat(billed_amount) : (purRate ? purRate * qty : 0);
+      const lineBase = (purRate || 0) * qty;
+      const discResolved = resolvePurchaseDiscountRupees(lineBase, discount_type, discount_value, discount);
+      const prodGstRate = (prodRows[0] && prodRows[0].gst_rate !== null && prodRows[0].gst_rate !== undefined) ? (parseFloat(prodRows[0].gst_rate) || 0) : 18;
+      const itemTaxable = Math.max(0, roundMoney(lineBase - discResolved.discountAmount));
+      const itemGstAmt = roundMoney(itemTaxable * (prodGstRate / 100));
+      const autoBilled = roundMoney(itemTaxable + itemGstAmt);
+      const bAmt = (billed_amount !== undefined && billed_amount !== null && billed_amount !== '') ? parseFloat(billed_amount) : autoBilled;
 
       let paidAmt = Math.min(bAmt, Math.max(0, parseFloat(paid_amount !== undefined && paid_amount !== null && paid_amount !== '' ? paid_amount : bAmt)));
       if (Math.abs(bAmt - paidAmt) <= 1.00) {
@@ -2621,8 +2874,11 @@ module.exports = async function handler(req, res) {
       let updated;
       if (purRate) {
         const curP = (await sql`SELECT transport_expenses, gst_rate, selling_percentage FROM products WHERE id = ${pId}`)[0] || {};
+        const unitRateAfterDisc = discResolved.discountAmount > 0 && qty > 0
+          ? Math.max(0, roundMoney(purRate - (discResolved.discountAmount / qty)))
+          : purRate;
         const rates = calculateRates(
-          purRate,
+          unitRateAfterDisc,
           null,
           curP.transport_expenses || 0,
           curP.gst_rate || 18,
@@ -2655,14 +2911,23 @@ module.exports = async function handler(req, res) {
       }
 
       if (updated.length > 0) {
+        const compArr = await sql`SELECT state FROM companies WHERE id = ${updated[0].company_id}`;
+        const compState = (compArr[0]?.state || "").trim().toLowerCase();
+        const reqState = (stateVal || "").trim().toLowerCase();
+        const isSameState = (!compState || !reqState || reqState === compState || reqState === "same state" || reqState.includes("intra"));
+        const taxTypeVal = isSameState ? 'intra' : 'inter';
+        const cgstAmt = isSameState ? roundMoney(itemGstAmt / 2) : 0;
+        const sgstAmt = isSameState ? roundMoney(itemGstAmt / 2) : 0;
+        const igstAmt = isSameState ? 0 : itemGstAmt;
+
         const purchaseRec = await sql`
           INSERT INTO purchases (
-            company_id, purchase_invoice_no, purchase_date, supplier_id, total_amount, grand_total,
+            company_id, purchase_invoice_no, purchase_date, supplier_id, total_amount, grand_total, subtotal, tax_type,
             paid_amount, pending_amount, payment_status, interest_rate, interest_frequency, due_date,
             attachments_json, created_by
           )
           VALUES (
-            ${updated[0].company_id}, ${bill_no || null}, NOW(), ${supId || updated[0].supplier_id}, ${bAmt}, ${bAmt},
+            ${updated[0].company_id}, ${bill_no || null}, NOW(), ${supId || updated[0].supplier_id}, ${bAmt}, ${bAmt}, ${autoBilled}, ${taxTypeVal},
             ${paidAmt}, ${pendingAmt}, ${pStatus}, ${intRate}, ${intFreq}, ${due_date || null},
             ${bill_doc ? JSON.stringify([bill_doc]) : null}, ${user.id}
           )
@@ -2671,8 +2936,15 @@ module.exports = async function handler(req, res) {
 
         if (purchaseRec.length > 0) {
           await sql`
-            INSERT INTO purchase_items (purchase_id, product_id, quantity, rate, total)
-            VALUES (${purchaseRec[0].id}, ${pId}, ${qty}, ${purRate || updated[0].purchase_rate || 0}, ${bAmt})
+            INSERT INTO purchase_items (
+              purchase_id, product_id, quantity, rate, total, discount, discount_type, discount_value,
+              gst_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount, igst_amount
+            )
+            VALUES (
+              ${purchaseRec[0].id}, ${pId}, ${qty}, ${purRate || updated[0].purchase_rate || 0}, ${bAmt},
+              ${discResolved.discountAmount}, ${discResolved.discountType}, ${discResolved.discountValue},
+              ${prodGstRate}, ${itemTaxable}, ${itemGstAmt}, ${cgstAmt}, ${sgstAmt}, ${igstAmt}
+            )
           `;
 
           // Auto-record supplier purchase bill as an expense in company expenses if paid
@@ -2683,10 +2955,6 @@ module.exports = async function handler(req, res) {
               const vRes = await sql`SELECT legal_name FROM suppliers WHERE id = ${actualSupId}`;
               if (vRes.length > 0) sName = vRes[0].legal_name;
             }
-            const compArr = await sql`SELECT state FROM companies WHERE id = ${updated[0].company_id}`;
-            const compState = (compArr[0]?.state || "").trim().toLowerCase();
-            const reqState = (supply_state || "").trim().toLowerCase();
-            const isSameState = (!compState || !reqState || reqState === compState || reqState === "same state" || reqState.includes("intra"));
             const gstTypeStr = isSameState ? "Intra-State (CGST+SGST)" : "Inter-State (IGST)";
 
             await sql`
@@ -2797,8 +3065,9 @@ module.exports = async function handler(req, res) {
 
     else if (action === "multi-purchase-entry") {
       const {
-        company_id, supplier_id, bill_no, purchase_date, items, bill_doc, notes, supply_state,
-        paid_amount, interest_rate, interest_frequency, due_date, tax_type, round_off, grand_total, subtotal
+        company_id, supplier_id, bill_no, purchase_date, items, bill_doc, notes,
+        paid_amount, interest_rate, interest_frequency, due_date, tax_type, round_off, grand_total,
+        overall_discount_type, overall_discount_value, overall_discount_scope
       } = req.body;
       const compId = safeInt(company_id) || safeInt(user.company_id) || 1;
       const supId = safeInt(supplier_id);
@@ -2821,62 +3090,21 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      const isIntra = (tax_type || 'intra').toString().toLowerCase() === 'intra';
-      let calculatedSubtotal = 0;
-      const processedItems = [];
+      const computed = computePurchaseTotals({
+        items,
+        taxType: tax_type || 'intra',
+        overallDiscountType: overall_discount_type || 'flat',
+        overallDiscountValue: overall_discount_value || 0,
+        overallDiscountScope: overall_discount_scope || 'before_gst',
+        roundOff: round_off || 0,
+        clientGrandTotal: grand_total
+      });
 
-      for (const i of items) {
-        const qty = safeInt(i.quantity) || 1;
-        const rate = parseFloat(i.rate || i.purchase_rate || 0);
-        const discount = parseFloat(i.discount || 0);
-        const gstRate = parseFloat(i.gst_rate || 18);
-        const transport = parseFloat(i.transport_expenses || 0);
-        const packaging = parseFloat(i.packaging_charges || i.packaging || 0);
-        const taxable = Math.max(0, (qty * rate) - discount + transport + packaging);
-
-        let cgst = 0, sgst = 0, igst = 0, rowGst = 0;
-        if (isIntra) {
-          cgst = Math.round((taxable * (gstRate / 200)) * 100) / 100;
-          sgst = Math.round((taxable * (gstRate / 200)) * 100) / 100;
-          rowGst = Math.round((cgst + sgst) * 100) / 100;
-        } else {
-          igst = Math.round((taxable * (gstRate / 100)) * 100) / 100;
-          rowGst = igst;
-        }
-
-        let lineTotal = Math.round((taxable + rowGst) * 100) / 100;
-        if (i.total !== undefined && i.total !== null && Math.abs(parseFloat(i.total) - lineTotal) <= 0.05) {
-          lineTotal = parseFloat(i.total);
-        }
-
-        calculatedSubtotal += lineTotal;
-        processedItems.push({
-          ...i,
-          prodId: safeInt(i.product_id),
-          qty,
-          rate,
-          discount,
-          gstRate,
-          transport,
-          packaging,
-          taxable,
-          cgst,
-          sgst,
-          igst,
-          rowGst,
-          lineTotal
-        });
-      }
-
-      calculatedSubtotal = Math.round(calculatedSubtotal * 100) / 100;
-      let roundOffVal = parseFloat(round_off !== undefined && round_off !== null ? round_off : 0) || 0;
-      let finalGrandTotal = Math.round((calculatedSubtotal + roundOffVal) * 100) / 100;
-
-      // If client supplied explicit grand_total and matches within 5 paise, respect exact grand_total
-      if (grand_total !== undefined && grand_total !== null && Math.abs(parseFloat(grand_total) - finalGrandTotal) <= 0.05) {
-        finalGrandTotal = parseFloat(grand_total);
-        roundOffVal = Math.round((finalGrandTotal - calculatedSubtotal) * 100) / 100;
-      }
+      const {
+        isIntra, processedItems, overallDiscountType, overallDiscountValue,
+        overallDiscountAmount, overallDiscountTaxAdj, overallDiscountScope,
+        calculatedSubtotal, roundOffVal, finalGrandTotal
+      } = computed;
 
       let paidAmt = finalGrandTotal;
       if (paid_amount !== undefined && paid_amount !== null && paid_amount !== '') {
@@ -2896,72 +3124,29 @@ module.exports = async function handler(req, res) {
         INSERT INTO purchases (
           company_id, purchase_invoice_no, purchase_date, supplier_id, total_amount, grand_total, round_off,
           paid_amount, pending_amount, payment_status, interest_rate, interest_frequency, due_date,
-          attachments_json, created_by, tax_type, subtotal
+          attachments_json, created_by, tax_type, subtotal,
+          overall_discount_type, overall_discount_value, overall_discount_amount, overall_discount_tax_adj, overall_discount_scope
         )
         VALUES (
           ${compId}, ${bill_no || null}, ${purchase_date ? new Date(purchase_date) : new Date()}, ${supId || null},
           ${finalGrandTotal}, ${finalGrandTotal}, ${roundOffVal}, ${paidAmt}, ${pendingAmt}, ${pStatus}, ${intRate}, ${intFreq}, ${due_date || null},
-          ${bill_doc ? JSON.stringify([bill_doc]) : null}, ${user.id}, ${isIntra ? 'intra' : 'inter'}, ${calculatedSubtotal}
+          ${bill_doc ? JSON.stringify([bill_doc]) : null}, ${user.id}, ${isIntra ? 'intra' : 'inter'}, ${calculatedSubtotal},
+          ${overallDiscountType}, ${overallDiscountValue}, ${overallDiscountAmount}, ${overallDiscountTaxAdj}, ${overallDiscountScope}
         )
         RETURNING *
       `;
 
       const purId = purchaseRec[0].id;
-
-      for (const item of processedItems) {
-        const prodId = item.prodId;
-        const qty = item.qty;
-        const rate = item.rate;
-        const lineTotal = item.lineTotal;
-        const itemSupId = safeInt(item.supplier_id) || supId;
-
-        if (prodId) {
-          const curP = (await sql`SELECT transport_expenses, packaging_charges, gst_rate, selling_percentage FROM products WHERE id = ${prodId}`)[0] || {};
-          const unitRateAfterDisc = item.discount > 0 && qty > 0 ? Math.max(0, rate - (item.discount / qty)) : rate;
-          const rates = calculateRates(
-            unitRateAfterDisc,
-            null,
-            curP.transport_expenses || item.transport || 0,
-            item.gstRate || curP.gst_rate || 18,
-            curP.selling_percentage || 0,
-            null,
-            null,
-            curP.packaging_charges || item.packaging || 0
-          );
-
-          await sql`
-            UPDATE products SET 
-              current_stock = current_stock + ${qty},
-              purchase_rate = ${rates.purchase_rate},
-              purchase_rate_incl_tax = ${rates.purchase_rate_incl_tax},
-              selling_rate = ${rates.selling_rate},
-              mrp = ${rates.mrp},
-              gst_rate = COALESCE(${item.gstRate}, gst_rate),
-              serial_no = COALESCE(${item.serial_no || item.product_serial_no || null}, serial_no),
-              model = COALESCE(${item.model ? item.model.trim() : null}, model),
-              supplier_id = COALESCE(${itemSupId}, supplier_id),
-              packaging_charges = COALESCE(${item.packaging > 0 ? item.packaging : null}, packaging_charges)
-            WHERE id = ${prodId}
-          `;
-
-          await sql`
-            INSERT INTO purchase_items (
-              purchase_id, product_id, quantity, rate, total, serial_no, packaging_charges, transport_expenses,
-              gst_rate, discount, taxable_amount, gst_amount, cgst_amount, sgst_amount, igst_amount
-            )
-            VALUES (
-              ${purId}, ${prodId}, ${qty}, ${rate}, ${lineTotal}, ${item.serial_no || item.product_serial_no || null},
-              ${item.packaging}, ${item.transport}, ${item.gstRate}, ${item.discount}, ${item.taxable},
-              ${item.rowGst}, ${item.cgst}, ${item.sgst}, ${item.igst}
-            )
-          `;
-
-          await sql`
-            INSERT INTO inventory_transactions (company_id, product_id, transaction_type, quantity, reference_type, reference_id, performed_by, notes)
-            VALUES (${compId}, ${prodId}, 'receipt', ${qty}, 'purchase', ${purId}, ${user.id}, ${notes || `Multi-Purchase Entry - Bill #${bill_no || 'N/A'}`})
-          `;
-        }
-      }
+      await persistMultiPurchaseLineItems(sql, {
+        purId,
+        compId,
+        supId,
+        userId: user.id,
+        billNo: bill_no,
+        notes,
+        processedItems,
+        recordStockReceiptTx: true
+      });
 
       if (paidAmt > 0) {
         let dealerName = "Supplier Purchase";
@@ -3225,7 +3410,14 @@ module.exports = async function handler(req, res) {
         const itemRows = await sql`
           SELECT pi.id, pi.purchase_id, pi.product_id, pi.quantity, pi.rate, pi.total,
                  pi.serial_no, pi.packaging_charges, pi.transport_expenses,
-                 pi.gst_rate, COALESCE(pi.discount, 0) as discount, pi.taxable_amount, pi.gst_amount,
+                 pi.gst_rate, COALESCE(pi.discount, 0) as discount,
+                 COALESCE(pi.discount_type, 'flat') as discount_type,
+                 CASE
+                   WHEN COALESCE(pi.discount_type, 'flat') = 'percent' THEN COALESCE(pi.discount_value, 0)
+                   WHEN COALESCE(pi.discount_value, 0) = 0 AND COALESCE(pi.discount, 0) > 0 THEN pi.discount
+                   ELSE COALESCE(pi.discount_value, COALESCE(pi.discount, 0))
+                 END as discount_value,
+                 pi.taxable_amount, pi.gst_amount,
                  prod.gst_rate as prod_gst_rate,
                  prod.name as product_name, prod.sku, COALESCE(prod.model, '') as model, prod.brand, prod.unit_of_measure
           FROM purchase_items pi
@@ -3586,18 +3778,23 @@ module.exports = async function handler(req, res) {
         return res.status(200).json({ success: true, message: "Sub-item deleted. Since it was the last item, the entire purchase entry was removed.", deleted_bill: true });
       }
 
-      // Recalculate purchase totals from remaining items
-      let itemsSubtotal = 0;
-      remainingItems.forEach(i => {
-        itemsSubtotal += parseFloat(i.total || 0);
+      // Recalculate purchase totals from remaining items (preserving overall supplier discount + round-off)
+      const purRows = await sql`
+        SELECT paid_amount, round_off, tax_type, overall_discount_type, overall_discount_value, overall_discount_scope
+        FROM purchases WHERE id = ${purId}
+      `;
+      const purMeta = purRows[0] || {};
+      const recomputed = computePurchaseTotals({
+        items: remainingItems,
+        taxType: purMeta.tax_type || 'intra',
+        overallDiscountType: purMeta.overall_discount_type || 'flat',
+        overallDiscountValue: purMeta.overall_discount_value || 0,
+        overallDiscountScope: purMeta.overall_discount_scope || 'before_gst',
+        roundOff: purMeta.round_off || 0
       });
-      itemsSubtotal = Math.round(itemsSubtotal * 100) / 100;
+      const newGrandTotal = recomputed.finalGrandTotal;
 
-      const purRows = await sql`SELECT paid_amount, round_off FROM purchases WHERE id = ${purId}`;
-      const roundOff = purRows.length > 0 ? (parseFloat(purRows[0].round_off) || 0) : 0;
-      const newGrandTotal = Math.round((itemsSubtotal + roundOff) * 100) / 100;
-
-      const paidAmt = purRows.length > 0 ? parseFloat(purRows[0].paid_amount || 0) : 0;
+      const paidAmt = parseFloat(purMeta.paid_amount || 0);
       const newPaidAmt = Math.min(newGrandTotal, paidAmt);
       const newPendingAmt = Math.max(0, newGrandTotal - newPaidAmt);
       const newStatus = newPendingAmt <= 0 ? 'paid' : (newPaidAmt > 0 ? 'partial' : 'unpaid');
@@ -3606,6 +3803,9 @@ module.exports = async function handler(req, res) {
         UPDATE purchases SET
           total_amount = ${newGrandTotal},
           grand_total = ${newGrandTotal},
+          subtotal = ${recomputed.calculatedSubtotal},
+          overall_discount_amount = ${recomputed.overallDiscountAmount},
+          overall_discount_tax_adj = ${recomputed.overallDiscountTaxAdj},
           paid_amount = ${newPaidAmt},
           pending_amount = ${newPendingAmt},
           payment_status = ${newStatus}
@@ -3636,7 +3836,8 @@ module.exports = async function handler(req, res) {
       const {
         purchase_id, company_id, supplier_id, bill_no, purchase_date,
         paid_amount, interest_rate, interest_frequency, due_date, bill_doc, items,
-        tax_type, round_off, grand_total, subtotal
+        tax_type, round_off, grand_total,
+        overall_discount_type, overall_discount_value, overall_discount_scope
       } = req.body;
 
       const purId = safeInt(purchase_id);
@@ -3662,106 +3863,34 @@ module.exports = async function handler(req, res) {
       // 2. Delete old purchase items
       await sql`DELETE FROM purchase_items WHERE purchase_id = ${purId}`;
 
-      // 3. Process updated purchase items, recalculating rates & line totals based on tax_type
+      // 3. Process updated purchase items & overall supplier discount
       const effectiveTaxType = (tax_type || existingPur[0].tax_type || 'intra').toString().toLowerCase();
-      const isIntra = effectiveTaxType === 'intra';
-      let calculatedSubtotal = 0;
-      const processedItems = [];
+      const computed = computePurchaseTotals({
+        items,
+        taxType: effectiveTaxType,
+        overallDiscountType: overall_discount_type !== undefined ? overall_discount_type : (existingPur[0].overall_discount_type || 'flat'),
+        overallDiscountValue: overall_discount_value !== undefined ? overall_discount_value : (existingPur[0].overall_discount_value || 0),
+        overallDiscountScope: overall_discount_scope !== undefined ? overall_discount_scope : (existingPur[0].overall_discount_scope || 'before_gst'),
+        roundOff: round_off !== undefined && round_off !== null ? round_off : (existingPur[0].round_off || 0),
+        clientGrandTotal: grand_total
+      });
 
-      for (const item of items) {
-        const prodId = safeInt(item.product_id);
-        const qty = safeInt(item.quantity) || 1;
-        const rate = parseFloat(item.rate || item.purchase_rate || 0);
-        const discount = parseFloat(item.discount || 0);
-        const gstRate = parseFloat(item.gst_rate || 18);
-        const transport = parseFloat(item.transport_expenses || 0);
-        const packaging = parseFloat(item.packaging_charges || item.packaging || 0);
-        const taxable = Math.max(0, (qty * rate) - discount + transport + packaging);
+      const {
+        isIntra, processedItems, overallDiscountType, overallDiscountValue,
+        overallDiscountAmount, overallDiscountTaxAdj, overallDiscountScope,
+        calculatedSubtotal, roundOffVal, finalGrandTotal
+      } = computed;
 
-        let cgst = 0, sgst = 0, igst = 0, rowGst = 0;
-        if (isIntra) {
-          cgst = Math.round((taxable * (gstRate / 200)) * 100) / 100;
-          sgst = Math.round((taxable * (gstRate / 200)) * 100) / 100;
-          rowGst = Math.round((cgst + sgst) * 100) / 100;
-        } else {
-          igst = Math.round((taxable * (gstRate / 100)) * 100) / 100;
-          rowGst = igst;
-        }
-
-        let lineTotal = Math.round((taxable + rowGst) * 100) / 100;
-        if (item.total !== undefined && item.total !== null && Math.abs(parseFloat(item.total) - lineTotal) <= 0.05) {
-          lineTotal = parseFloat(item.total);
-        }
-
-        calculatedSubtotal += lineTotal;
-        processedItems.push({
-          ...item,
-          prodId,
-          qty,
-          rate,
-          discount,
-          gstRate,
-          transport,
-          packaging,
-          taxable,
-          cgst,
-          sgst,
-          igst,
-          rowGst,
-          lineTotal
-        });
-
-        if (prodId) {
-          const curP = (await sql`SELECT transport_expenses, packaging_charges, gst_rate, selling_percentage FROM products WHERE id = ${prodId}`)[0] || {};
-          const unitRateAfterDisc = discount > 0 && qty > 0 ? Math.max(0, rate - (discount / qty)) : rate;
-          const rates = calculateRates(
-            unitRateAfterDisc,
-            null,
-            curP.transport_expenses || transport || 0,
-            gstRate || curP.gst_rate || 18,
-            curP.selling_percentage || 0,
-            null,
-            null,
-            curP.packaging_charges || packaging || 0
-          );
-
-          await sql`
-            UPDATE products SET 
-              current_stock = current_stock + ${qty},
-              purchase_rate = ${rates.purchase_rate},
-              purchase_rate_incl_tax = ${rates.purchase_rate_incl_tax},
-              selling_rate = ${rates.selling_rate},
-              mrp = ${rates.mrp},
-              gst_rate = COALESCE(${gstRate}, gst_rate),
-              serial_no = COALESCE(${item.serial_no || item.product_serial_no || null}, serial_no),
-              model = COALESCE(${item.model ? item.model.trim() : null}, model),
-              supplier_id = COALESCE(${supId}, supplier_id),
-              packaging_charges = COALESCE(${packaging > 0 ? packaging : null}, packaging_charges)
-            WHERE id = ${prodId}
-          `;
-
-          await sql`
-            INSERT INTO purchase_items (
-              purchase_id, product_id, quantity, rate, total, serial_no, packaging_charges, transport_expenses,
-              gst_rate, discount, taxable_amount, gst_amount, cgst_amount, sgst_amount, igst_amount
-            )
-            VALUES (
-              ${purId}, ${prodId}, ${qty}, ${rate}, ${lineTotal}, ${item.serial_no || item.product_serial_no || null},
-              ${packaging}, ${transport}, ${gstRate}, ${discount}, ${taxable},
-              ${rowGst}, ${cgst}, ${sgst}, ${igst}
-            )
-          `;
-        }
-      }
-
-      calculatedSubtotal = Math.round(calculatedSubtotal * 100) / 100;
-      let roundOffVal = parseFloat(round_off !== undefined && round_off !== null ? round_off : (existingPur[0].round_off || 0)) || 0;
-      let finalGrandTotal = Math.round((calculatedSubtotal + roundOffVal) * 100) / 100;
-
-      if (grand_total !== undefined && grand_total !== null && Math.abs(parseFloat(grand_total) - finalGrandTotal) <= 0.05) {
-        finalGrandTotal = parseFloat(grand_total);
-        roundOffVal = Math.round((finalGrandTotal - calculatedSubtotal) * 100) / 100;
-      }
+      await persistMultiPurchaseLineItems(sql, {
+        purId,
+        compId,
+        supId,
+        userId: user.id,
+        billNo: bill_no,
+        notes: null,
+        processedItems,
+        recordStockReceiptTx: false
+      });
 
       let paidAmt = finalGrandTotal;
       if (paid_amount !== undefined && paid_amount !== null && paid_amount !== '') {
@@ -3792,6 +3921,11 @@ module.exports = async function handler(req, res) {
           round_off = ${roundOffVal},
           subtotal = ${calculatedSubtotal},
           tax_type = ${isIntra ? 'intra' : 'inter'},
+          overall_discount_type = ${overallDiscountType},
+          overall_discount_value = ${overallDiscountValue},
+          overall_discount_amount = ${overallDiscountAmount},
+          overall_discount_tax_adj = ${overallDiscountTaxAdj},
+          overall_discount_scope = ${overallDiscountScope},
           paid_amount = ${paidAmt},
           pending_amount = ${pendingAmt},
           payment_status = ${pStatus},

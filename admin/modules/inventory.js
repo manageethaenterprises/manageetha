@@ -4727,8 +4727,12 @@ async function loadStockReceiptSubTab() {
         <div class="card" style="background:var(--bg-primary);border:1px solid var(--border);">
           <form id="stockReceiptForm">
             <div class="form-group">
-              <label class="form-label">Select Product *</label>
-              <select id="srProdId" class="form-select" required></select>
+              <label class="form-label">Select Product (Search SKU / Name / Brand / Model) *</label>
+              <select id="srProdId" class="form-select" style="display:none;"></select>
+              <button type="button" id="srProdPickerBtn" class="form-input" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;text-align:left;cursor:pointer;background:var(--bg-primary);min-height:38px;">
+                <span style="color:var(--text3);font-size:12.5px;">🔍 Search SKU, Product Name, Model, Brand...</span>
+                <span style="font-size:11px;color:var(--text3);flex-shrink:0;">▼</span>
+              </button>
             </div>
 
             <div class="form-group">
@@ -4760,6 +4764,17 @@ async function loadStockReceiptSubTab() {
               <div class="form-group">
                 <label class="form-label">Purchase Rate / Unit (₹)</label>
                 <input type="number" step="0.01" id="srPurRate" class="form-input" placeholder="e.g. 450">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Supplier Discount (Optional)</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="number" step="0.01" min="0" id="srDiscVal" class="form-input" placeholder="0.00" style="flex:1;">
+                <select id="srDiscMode" class="form-select" style="width:66px;font-weight:700;">
+                  <option value="flat">₹</option>
+                  <option value="percent">%</option>
+                </select>
               </div>
             </div>
 
@@ -4883,10 +4898,18 @@ async function loadStockReceiptSubTab() {
 
   let loadedProductsList = [];
 
+  function updateSrProdPickerDisplay(p) {
+    const btn = document.getElementById("srProdPickerBtn");
+    if (!btn) return;
+    btn.innerHTML = renderSelectedPurchaseProductTriggerHtml(p, "🔍 Search SKU, Product Name, Model, Brand...");
+  }
+
   function updateSrGstCalculation() {
     const pId = document.getElementById("srProdId")?.value;
     const qty = parseFloat(document.getElementById("srQty")?.value || 0);
     const rate = parseFloat(document.getElementById("srPurRate")?.value || 0);
+    const discVal = parseFloat(document.getElementById("srDiscVal")?.value || 0) || 0;
+    const discMode = document.getElementById("srDiscMode")?.value || "flat";
     const selectedState = (document.getElementById("srSupplyState")?.value || "").trim().toLowerCase();
     const activeCompState = (homeState).trim().toLowerCase();
     const box = document.getElementById("srGstPreviewBox");
@@ -4900,15 +4923,22 @@ async function loadStockReceiptSubTab() {
 
     const prod = loadedProductsList.find(p => p.id == pId) || {};
     const gstRate = parseFloat(prod.gst_rate || 18);
-    const taxable = qty * rate;
-    const totalGst = (taxable * gstRate) / 100;
+    const lineBase = qty * rate;
+    const discAmt = computePurchaseRowDiscountRupees(qty, rate, discMode, discVal);
+    const taxable = Math.max(0, Math.round((lineBase - discAmt) * 100) / 100);
+    const totalGst = Math.round((taxable * gstRate) / 100 * 100) / 100;
     const isSameState = (!selectedState || selectedState === activeCompState || selectedState === "same state" || selectedState.includes("intra"));
+
+    const discHtml = discAmt > 0
+      ? `<div>Supplier Discount${discMode === 'percent' ? ` (${discVal}%)` : ''}: <b style="color:var(--warning);">-₹${discAmt.toFixed(2)}</b></div>`
+      : '';
 
     if (isSameState) {
       const halfGst = totalGst / 2;
       const halfRate = gstRate / 2;
       box.innerHTML = `
         <div style="font-weight:700;color:var(--text1);margin-bottom:2px;">GST Breakdown (Same State - Intra State):</div>
+        ${discHtml}
         <div>Taxable Value: <b>₹${taxable.toFixed(2)}</b></div>
         <div>CGST (${halfRate}%): <b style="color:var(--primary-light);">₹${halfGst.toFixed(2)}</b> &nbsp;|&nbsp; SGST (${halfRate}%): <b style="color:var(--primary-light);">₹${halfGst.toFixed(2)}</b></div>
         <div style="font-weight:700;color:var(--success);margin-top:2px;">Total Billed: ₹${(taxable + totalGst).toFixed(2)}</div>
@@ -4916,6 +4946,7 @@ async function loadStockReceiptSubTab() {
     } else {
       box.innerHTML = `
         <div style="font-weight:700;color:var(--text1);margin-bottom:2px;">GST Breakdown (Other State - Inter State):</div>
+        ${discHtml}
         <div>Taxable Value: <b>₹${taxable.toFixed(2)}</b></div>
         <div>IGST (${gstRate}%): <b style="color:var(--warning);">₹${totalGst.toFixed(2)}</b></div>
         <div style="font-weight:700;color:var(--success);margin-top:2px;">Total Billed: ₹${(taxable + totalGst).toFixed(2)}</div>
@@ -4938,12 +4969,16 @@ async function loadStockReceiptSubTab() {
       const srProdId = document.getElementById("srProdId");
       if (srProdId && pData.success && pData.products) {
         loadedProductsList = pData.products;
+        const prevVal = srProdId.value;
         srProdId.innerHTML = `<option value="">-- Select Product * --</option>` +
           pData.products.map(p => {
+            const skuStr = (p.display_sku || p.sku) ? `[${p.display_sku || p.sku}] ` : '';
             const modelStr = p.model ? ` [${p.model}]` : '';
             const brandStr = p.brand ? ` (${p.brand})` : '';
-            return `<option value="${p.id}" data-model="${esc(p.model || '')}">${esc(p.name)}${esc(modelStr)}${esc(brandStr)} - Stock: ${p.current_stock}</option>`;
+            return `<option value="${p.id}" data-model="${esc(p.model || '')}">${esc(skuStr)}${esc(p.name)}${esc(modelStr)}${esc(brandStr)} - Stock: ${p.current_stock}</option>`;
           }).join("");
+        if (prevVal) srProdId.value = prevVal;
+        updateSrProdPickerDisplay(loadedProductsList.find(p => String(p.id) === String(srProdId.value)) || null);
         updateSrGstCalculation();
       }
 
@@ -4959,6 +4994,29 @@ async function loadStockReceiptSubTab() {
     } catch (e) {}
   }
 
+  on("srProdPickerBtn", "click", () => {
+    const pickerBtn = document.getElementById("srProdPickerBtn");
+    if (!pickerBtn) return;
+    openPurchaseProductFloatingPicker({
+      anchorEl: pickerBtn,
+      products: loadedProductsList,
+      selectedProductId: document.getElementById("srProdId")?.value || null,
+      allowMultiAdd: false,
+      onSelectSingle: (prod) => {
+        const srProdId = document.getElementById("srProdId");
+        if (srProdId && prod) {
+          srProdId.value = prod.id;
+          updateSrProdPickerDisplay(prod);
+          const srPurInp = document.getElementById("srPurRate");
+          if (srPurInp && (!srPurInp.value || parseFloat(srPurInp.value) === 0) && parseFloat(prod.purchase_rate || 0) > 0) {
+            srPurInp.value = parseFloat(prod.purchase_rate);
+          }
+          srProdId.dispatchEvent(new Event("change"));
+        }
+      }
+    });
+  });
+
   on("srProdId", "change", () => {
     const pId = document.getElementById("srProdId")?.value;
     const prod = (loadedProductsList || []).find(p => p.id == pId);
@@ -4966,6 +5024,7 @@ async function loadStockReceiptSubTab() {
     if (mInp) {
       mInp.value = (prod && prod.model) ? prod.model : "";
     }
+    updateSrProdPickerDisplay(prod || null);
   });
 
   on("srSupplierId", "change", () => {
@@ -4982,7 +5041,7 @@ async function loadStockReceiptSubTab() {
     }
   });
 
-  ["srProdId", "srQty", "srPurRate", "srSupplyState"].forEach(id => {
+  ["srProdId", "srQty", "srPurRate", "srDiscVal", "srDiscMode", "srSupplyState"].forEach(id => {
     on(id, "input", updateSrGstCalculation);
     on(id, "change", updateSrGstCalculation);
   });
@@ -5023,7 +5082,7 @@ async function loadStockReceiptSubTab() {
 
     let filtered = currentReceiptsList.filter(r => {
       if (!searchTerm) return true;
-      const subItemsText = (r.items || []).map(it => `${it.product_name || ''} ${it.model || ''} ${it.serial_no || ''}`).join(" ");
+      const subItemsText = (r.items || []).map(it => `${it.sku || ''} ${it.product_name || ''} ${it.model || ''} ${it.serial_no || ''}`).join(" ");
       const compStr = [r.purchase_invoice_no, r.supplier_name, r.purchase_date, subItemsText].map(v => (v || "").toLowerCase()).join(" ");
       return compStr.includes(searchTerm);
     });
@@ -5105,14 +5164,17 @@ async function loadStockReceiptSubTab() {
             <tr style="border-bottom:1px solid var(--border);">
               <td style="text-align:center;color:var(--text3);font-size:11px;font-weight:600;padding:6px 4px;">${idx + 1}</td>
               <td style="padding:6px 8px;">
-                <div style="font-weight:600;color:var(--text1);font-size:12px;">${esc(it.product_name || 'Product')}</div>
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  ${it.sku ? `<span style="font-family:monospace;font-size:10px;font-weight:800;background:#ede9fe;color:#6b21a8;padding:1px 5px;border-radius:4px;border:1px solid #c4b5fd;">${esc(it.sku)}</span>` : ''}
+                  <span style="font-weight:600;color:var(--text1);font-size:12px;">${esc(it.product_name || 'Product')}</span>
+                </div>
                 ${it.model ? `<div style="font-size:11px;color:var(--text3);">Model: <span style="font-weight:600;color:var(--text2);">${esc(it.model)}</span></div>` : ''}
               </td>
               <td style="padding:6px 8px;font-family:monospace;font-size:11px;color:var(--text2);">${esc(it.serial_no || '—')}</td>
               <td style="text-align:center;padding:6px 8px;font-weight:700;color:var(--success);font-size:12px;">+${it.quantity}</td>
               <td style="text-align:right;padding:6px 8px;font-size:12px;">
                 ₹${parseFloat(it.rate || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}
-                ${disc > 0 ? `<div style="font-size:10px;color:var(--danger);" title="Discount deducted">(-₹${disc.toFixed(2)})</div>` : ''}
+                ${disc > 0 ? `<div style="font-size:10px;color:var(--danger);" title="Discount deducted">(-₹${disc.toFixed(2)}${it.discount_type === 'percent' && parseFloat(it.discount_value || 0) > 0 ? ` · ${parseFloat(it.discount_value)}%` : ''})</div>` : ''}
               </td>
               <td style="text-align:center;padding:6px 8px;font-size:12px;">${itemGst}%</td>
               <td style="text-align:right;padding:6px 8px;font-size:12px;color:var(--text2);">${parseFloat(it.packaging_charges || 0) > 0 ? '₹' + parseFloat(it.packaging_charges).toLocaleString('en-IN', {minimumFractionDigits:2}) : '—'}</td>
@@ -5158,13 +5220,19 @@ async function loadStockReceiptSubTab() {
         `;
 
         const billBilledTotal = parseFloat(r.grand_total || r.total_amount || 0);
-        const billRoundOff = parseFloat(r.round_off !== undefined && r.round_off !== null ? r.round_off : (billBilledTotal - subTotGrand)) || 0;
-        const finalBilledAmt = billBilledTotal > 0 ? billBilledTotal : Math.round((subTotGrand + billRoundOff) * 100) / 100;
+        const ovDiscAmt = parseFloat(r.overall_discount_amount || 0) || 0;
+        const ovDiscTaxAdj = parseFloat(r.overall_discount_tax_adj || 0) || 0;
+        const ovDiscVal = parseFloat(r.overall_discount_value || 0) || 0;
+        const ovDiscType = r.overall_discount_type || 'flat';
+        const ovDiscScope = r.overall_discount_scope || 'before_gst';
+        const netAfterOvSubtotal = Math.max(0, Math.round((subTotGrand - ovDiscAmt - ovDiscTaxAdj) * 100) / 100);
+        const billRoundOff = parseFloat(r.round_off !== undefined && r.round_off !== null ? r.round_off : (billBilledTotal - netAfterOvSubtotal)) || 0;
+        const finalBilledAmt = billBilledTotal > 0 ? billBilledTotal : Math.round((netAfterOvSubtotal + billRoundOff) * 100) / 100;
 
         const subItemsFootHtml = items.length > 0 ? `
           <tfoot style="background:var(--bg-secondary,#f8fafc);border-top:2px solid var(--border);font-size:11.5px;font-weight:700;">
             <tr>
-              <td colspan="3" style="text-align:right;padding:8px 10px;font-weight:800;color:var(--text1);letter-spacing:0.5px;">${Math.abs(billRoundOff) > 0.001 ? 'SUBTOTAL:' : 'TOTALS:'}</td>
+              <td colspan="3" style="text-align:right;padding:8px 10px;font-weight:800;color:var(--text1);letter-spacing:0.5px;">${(Math.abs(billRoundOff) > 0.001 || ovDiscAmt > 0) ? 'SUBTOTAL:' : 'TOTALS:'}</td>
               <td style="text-align:center;padding:8px 6px;font-weight:800;color:var(--text1);font-size:12px;">+${subTotQty} NOS</td>
               <td style="text-align:right;padding:8px 8px;font-weight:800;color:var(--text1);">₹${subTotBase.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
               <td style="text-align:center;padding:6px 4px;">${subGstCellHtml}</td>
@@ -5173,6 +5241,18 @@ async function loadStockReceiptSubTab() {
               <td style="text-align:right;padding:8px 8px;font-weight:700;color:var(--text1);font-size:12px;">₹${subTotGrand.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
               <td></td>
             </tr>
+            ${ovDiscAmt > 0 ? `
+            <tr style="background:rgba(245,158,11,0.06);font-size:11.5px;">
+              <td colspan="8" style="text-align:right;padding:6px 12px;font-weight:600;color:#b45309;">
+                🏷️ Supplier Overall Discount${ovDiscType === 'percent' && ovDiscVal > 0 ? ` (${ovDiscVal}%)` : ''} [${ovDiscScope === 'before_gst' ? 'Before GST' : 'After GST'}]${ovDiscTaxAdj > 0 ? ` · Incl. GST adj ₹${ovDiscTaxAdj.toFixed(2)}` : ''}:
+              </td>
+              <td style="text-align:right;padding:6px 8px;font-weight:700;color:#b45309;font-size:12px;">
+                -₹${(ovDiscAmt + ovDiscTaxAdj).toFixed(2)}
+              </td>
+              <td></td>
+            </tr>
+            ` : ''}
+            ${(Math.abs(billRoundOff) > 0.001 || ovDiscAmt > 0) ? `
             ${Math.abs(billRoundOff) > 0.001 ? `
             <tr style="background:rgba(37,99,235,0.03);font-size:11.5px;">
               <td colspan="8" style="text-align:right;padding:6px 12px;font-weight:600;color:var(--text2);">
@@ -5183,6 +5263,7 @@ async function loadStockReceiptSubTab() {
               </td>
               <td></td>
             </tr>
+            ` : ''}
             <tr style="background:var(--bg-primary);border-top:1px solid var(--border);font-size:12px;">
               <td colspan="8" style="text-align:right;padding:8px 12px;font-weight:800;color:var(--text1);letter-spacing:0.3px;">
                 TOTAL INVOICE AMOUNT:
@@ -5469,7 +5550,7 @@ async function loadStockReceiptSubTab() {
       const searchTerm = (document.getElementById("receiptSearchInp")?.value || "").toLowerCase().trim();
       let filtered = currentReceiptsList.filter(r => {
         if (!searchTerm) return true;
-        const subItemsText = (r.items || []).map(it => `${it.product_name || ''} ${it.model || ''} ${it.serial_no || ''}`).join(" ");
+        const subItemsText = (r.items || []).map(it => `${it.sku || ''} ${it.product_name || ''} ${it.model || ''} ${it.serial_no || ''}`).join(" ");
         const compStr = [r.purchase_invoice_no, r.supplier_name, r.purchase_date, subItemsText].map(v => (v || "").toLowerCase()).join(" ");
         return compStr.includes(searchTerm);
       });
@@ -5503,15 +5584,18 @@ async function loadStockReceiptSubTab() {
             "Invoice Date": r.purchase_date || "",
             "Supplier": r.supplier_name || "Direct",
             "Item #": iIdx + 1,
+            "SKU": it.sku || "",
             "Product Name": it.product_name || "",
             "Model / Spec": it.model || "",
             "Serial No": it.serial_no || "",
             "Quantity (NOS)": parseFloat(it.quantity || 0),
-            "Pur Rate Excl (₹)": parseFloat(it.purchase_rate || 0),
+            "Pur Rate Excl (₹)": parseFloat(it.rate || it.purchase_rate || 0),
+            "Item Discount (₹)": parseFloat(it.discount || 0),
             "GST (%)": parseFloat(it.gst_rate || 0),
             "Packaging (₹)": parseFloat(it.packaging_charges || 0),
             "Transport (₹)": parseFloat(it.transport_expenses || 0),
             "Item Line Total (₹)": parseFloat(it.total || 0),
+            "Bill Overall Discount (₹)": parseFloat(r.overall_discount_amount || 0),
             "Bill Grand Total (₹)": parseFloat(r.grand_total || r.total_amount || 0),
             "Company": r.company_name || compObj?.name || "Main Branch"
           });
@@ -5564,6 +5648,12 @@ async function loadStockReceiptSubTab() {
 
   on("stockReceiptForm", "submit", async (e) => {
     e.preventDefault();
+    const srProdVal = document.getElementById("srProdId")?.value;
+    if (!srProdVal) {
+      showToast("Please search and select a product.", "warning");
+      document.getElementById("srProdPickerBtn")?.focus();
+      return;
+    }
     const submitBtn = e.target.querySelector("button[type='submit']");
     if (submitBtn && submitBtn.disabled) return;
     const origHtml = submitBtn ? submitBtn.innerHTML : "📥 Save Purchase Entry";
@@ -5572,13 +5662,22 @@ async function loadStockReceiptSubTab() {
       submitBtn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Saving Entry...`;
     }
 
+    const srQty = parseFloat(document.getElementById("srQty").value || 1) || 1;
+    const srPurRate = parseFloat(document.getElementById("srPurRate").value || 0) || 0;
+    const srDiscVal = parseFloat(document.getElementById("srDiscVal")?.value || 0) || 0;
+    const srDiscMode = document.getElementById("srDiscMode")?.value || "flat";
+    const srDiscRupees = computePurchaseRowDiscountRupees(srQty, srPurRate, srDiscMode, srDiscVal);
+
     const payload = {
-      product_id: document.getElementById("srProdId").value,
+      product_id: srProdVal,
       model: document.getElementById("srModel") ? document.getElementById("srModel").value.trim() : null,
       supplier_id: document.getElementById("srSupplierId").value || null,
       supply_state: document.getElementById("srSupplyState")?.value || "Andhra Pradesh",
       quantity: document.getElementById("srQty").value,
       purchase_rate: document.getElementById("srPurRate").value || null,
+      discount: srDiscRupees,
+      discount_type: srDiscMode,
+      discount_value: srDiscVal,
       bill_no: document.getElementById("srBillNo").value.trim(),
       billed_amount: document.getElementById("srBilledAmt").value || null,
       paid_amount: document.getElementById("srPaidAmt")?.value || null,
@@ -5599,6 +5698,7 @@ async function loadStockReceiptSubTab() {
       if (data.success) {
         showToast(data.message, "success");
         document.getElementById("stockReceiptForm").reset();
+        updateSrProdPickerDisplay(null);
         uploadedBillDocBase64 = null;
         document.getElementById("srBillDocPreview").textContent = "";
         loadDropdowns();
@@ -5985,6 +6085,491 @@ function determineGstTaxType(supplierObj, compId = 1) {
 }
 
 // ═══════════════════════════════════════════════════
+// SHARED PURCHASE SEARCH, SKU PICKER & DISCOUNT HELPERS
+// ═══════════════════════════════════════════════════
+function matchPurchaseProductSearch(p, rawQuery) {
+  if (!rawQuery) return true;
+  const q = String(rawQuery).toLowerCase().trim();
+  if (!q) return true;
+
+  const name = String(p.name || '').toLowerCase();
+  const brand = String(p.brand || '').toLowerCase();
+  const model = String(p.model || '').toLowerCase();
+  const hsn = String(p.hsn_sac || p.hsn_code || '').toLowerCase();
+  const serialNo = String(p.serial_no || p.serial_number || '').toLowerCase();
+  const barcode = String(p.barcode || '').toLowerCase();
+  const sku = String(p.display_sku || p.sku || '').toLowerCase();
+
+  if (name.includes(q) || brand.includes(q) || model.includes(q) || hsn.includes(q) || serialNo.includes(q) || barcode.includes(q) || sku.includes(q)) {
+    return true;
+  }
+
+  if (sku) {
+    const cleanQ = q.replace(/[^a-z0-9]/g, '');
+    const cleanSku = sku.replace(/[^a-z0-9]/g, '');
+    if (cleanQ && cleanSku && (cleanSku.includes(cleanQ) || cleanQ.includes(cleanSku))) {
+      return true;
+    }
+
+    const skuNumMatch = sku.match(/(?:sku)?[-_\s]*(\d+)/i);
+    const qNumMatch = q.match(/(?:sku)?[-_\s]*(\d+)/i);
+    if (skuNumMatch && qNumMatch) {
+      const sNum = parseInt(skuNumMatch[1], 10);
+      const qNum = parseInt(qNumMatch[1], 10);
+      if (!isNaN(sNum) && !isNaN(qNum) && sNum === qNum) return true;
+    }
+
+    if (/^\d+$/.test(cleanQ) && skuNumMatch) {
+      const sNum = parseInt(skuNumMatch[1], 10);
+      const qNum = parseInt(cleanQ, 10);
+      if (!isNaN(sNum) && !isNaN(qNum) && sNum === qNum) return true;
+    }
+  }
+
+  const words = q.split(/\s+/).filter(w => w.length > 0);
+  if (words.length > 1) {
+    const combined = `${name} ${brand} ${model} ${sku} ${hsn} ${serialNo} ${barcode}`;
+    if (words.every(w => combined.includes(w))) return true;
+  }
+
+  return false;
+}
+
+function roundPurchaseMoney(n) {
+  return Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
+}
+
+function computePurchaseRowDiscountRupees(qty, rate, discMode = 'flat', discVal = 0) {
+  const q = Math.max(0, parseFloat(qty) || 0);
+  const r = Math.max(0, parseFloat(rate) || 0);
+  const v = Math.max(0, parseFloat(discVal) || 0);
+  if ((discMode || 'flat') === 'percent') {
+    const pct = Math.min(100, v);
+    return Math.max(0, roundPurchaseMoney((q * r * pct) / 100));
+  }
+  return Math.max(0, roundPurchaseMoney(v));
+}
+
+function calculatePurchaseOrderTotals(rowsData = [], overallDiscCfg = {}, roundOffVal = 0, isIntra = true) {
+  const scope = (overallDiscCfg.scope || 'before_gst') === 'after_gst' ? 'after_gst' : 'before_gst';
+  const ovMode = (overallDiscCfg.mode || 'flat') === 'percent' ? 'percent' : 'flat';
+  const ovVal = Math.max(0, parseFloat(overallDiscCfg.value) || 0);
+
+  let totalQty = 0;
+  let totalBase = 0;
+  let totalItemDiscount = 0;
+  let totalPackaging = 0;
+  let totalTransport = 0;
+  let rawTaxableSum = 0;
+  let rawGstSum = 0;
+  let rawCgstSum = 0;
+  let rawSgstSum = 0;
+  let rawItemsTotal = 0;
+
+  const rowResults = rowsData.map(row => {
+    const q = parseFloat(row.qty || 0) || 0;
+    const r = parseFloat(row.rate || 0) || 0;
+    const discMode = (row.discMode || 'flat') === 'percent' ? 'percent' : 'flat';
+    const discVal = Math.max(0, parseFloat(row.discVal) || 0);
+    const discRupees = computePurchaseRowDiscountRupees(q, r, discMode, discVal);
+    const g = parseFloat(row.gstRate !== undefined && row.gstRate !== null ? row.gstRate : 18) || 0;
+    const pkg = parseFloat(row.pkg || 0) || 0;
+    const trp = parseFloat(row.trp || 0) || 0;
+    const lineBase = q * r;
+    const taxable = Math.max(0, roundPurchaseMoney(lineBase - discRupees + pkg + trp));
+
+    let cgst = 0, sgst = 0, igst = 0, rowGst = 0;
+    if (isIntra) {
+      cgst = roundPurchaseMoney(taxable * (g / 200));
+      sgst = roundPurchaseMoney(taxable * (g / 200));
+      rowGst = roundPurchaseMoney(cgst + sgst);
+      rawCgstSum = roundPurchaseMoney(rawCgstSum + cgst);
+      rawSgstSum = roundPurchaseMoney(rawSgstSum + sgst);
+    } else {
+      igst = roundPurchaseMoney(taxable * (g / 100));
+      rowGst = igst;
+    }
+
+    const lineTot = roundPurchaseMoney(taxable + rowGst);
+
+    totalQty += q;
+    totalBase = roundPurchaseMoney(totalBase + lineBase);
+    totalItemDiscount = roundPurchaseMoney(totalItemDiscount + discRupees);
+    totalPackaging = roundPurchaseMoney(totalPackaging + pkg);
+    totalTransport = roundPurchaseMoney(totalTransport + trp);
+    rawTaxableSum = roundPurchaseMoney(rawTaxableSum + taxable);
+    rawGstSum = roundPurchaseMoney(rawGstSum + rowGst);
+    rawItemsTotal = roundPurchaseMoney(rawItemsTotal + lineTot);
+
+    return {
+      q, r, lineBase, discMode, discVal, discRupees, g, pkg, trp,
+      taxable, cgst, sgst, igst, rowGst, lineTot
+    };
+  });
+
+  const ovPctBase = scope === 'before_gst' ? rawTaxableSum : rawItemsTotal;
+  const rawOvAmt = ovMode === 'percent'
+    ? roundPurchaseMoney((ovPctBase * Math.min(100, ovVal)) / 100)
+    : roundPurchaseMoney(ovVal);
+  const overallDiscountAmount = Math.min(ovPctBase, Math.max(0, rawOvAmt));
+
+  let overallDiscountTaxAdj = 0;
+  let netSubtotal = rawItemsTotal;
+  let totalGstAmount = rawGstSum;
+  let totalCgst = rawCgstSum;
+  let totalSgst = rawSgstSum;
+
+  if (scope === 'before_gst' && overallDiscountAmount > 0 && rawTaxableSum > 0) {
+    let allocRunning = 0;
+    let lastPosIdx = -1;
+    rowResults.forEach((it, idx) => {
+      if (it.taxable > 0) lastPosIdx = idx;
+    });
+
+    let netTaxableSum = 0;
+    let netGstSum = 0;
+    let netCgstSum = 0;
+    let netSgstSum = 0;
+
+    rowResults.forEach((it, idx) => {
+      let alloc = 0;
+      if (it.taxable > 0) {
+        if (idx === lastPosIdx) {
+          alloc = roundPurchaseMoney(overallDiscountAmount - allocRunning);
+        } else {
+          alloc = roundPurchaseMoney(overallDiscountAmount * (it.taxable / rawTaxableSum));
+          allocRunning = roundPurchaseMoney(allocRunning + alloc);
+        }
+      }
+      const effTax = Math.max(0, roundPurchaseMoney(it.taxable - alloc));
+      netTaxableSum = roundPurchaseMoney(netTaxableSum + effTax);
+      if (isIntra) {
+        const effCgst = roundPurchaseMoney(effTax * (it.g / 200));
+        const effSgst = roundPurchaseMoney(effTax * (it.g / 200));
+        netCgstSum = roundPurchaseMoney(netCgstSum + effCgst);
+        netSgstSum = roundPurchaseMoney(netSgstSum + effSgst);
+        netGstSum = roundPurchaseMoney(netGstSum + roundPurchaseMoney(effCgst + effSgst));
+      } else {
+        netGstSum = roundPurchaseMoney(netGstSum + roundPurchaseMoney(effTax * (it.g / 100)));
+      }
+    });
+
+    overallDiscountTaxAdj = roundPurchaseMoney(rawGstSum - netGstSum);
+    netSubtotal = Math.max(0, roundPurchaseMoney(netTaxableSum + netGstSum));
+    totalGstAmount = netGstSum;
+    totalCgst = netCgstSum;
+    totalSgst = netSgstSum;
+  } else if (scope === 'after_gst' && overallDiscountAmount > 0) {
+    netSubtotal = Math.max(0, roundPurchaseMoney(rawItemsTotal - overallDiscountAmount));
+  }
+
+  const rOff = parseFloat(roundOffVal || 0) || 0;
+  const finalGrand = roundPurchaseMoney(netSubtotal + rOff);
+
+  return {
+    rowResults,
+    totalQty,
+    totalBase,
+    totalItemDiscount,
+    totalPackaging,
+    totalTransport,
+    rawTaxableSum,
+    rawGstSum,
+    rawItemsTotal,
+    overallDiscountType: ovMode,
+    overallDiscountValue: ovMode === 'percent' ? Math.min(100, ovVal) : ovVal,
+    overallDiscountAmount,
+    overallDiscountTaxAdj,
+    overallDiscountScope: scope,
+    netSubtotal,
+    totalGstAmount,
+    totalCgst,
+    totalSgst,
+    finalGrand
+  };
+}
+
+function renderSelectedPurchaseProductTriggerHtml(p, emptyPlaceholder = "🔍 Search SKU / Product Name, Model, Brand...") {
+  if (!p) {
+    return `
+      <span style="color:var(--text3);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(emptyPlaceholder)}</span>
+      <span style="font-size:11px;color:var(--text3);flex-shrink:0;">▼</span>
+    `;
+  }
+  const sku = p.display_sku || p.sku || '';
+  const stock = parseInt(p.current_stock, 10) || 0;
+  return `
+    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1;">
+      ${sku ? `<span style="font-family:monospace;font-size:10.5px;font-weight:800;background:#ede9fe;color:#6b21a8;padding:1px 5px;border-radius:4px;border:1px solid #c4b5fd;flex-shrink:0;">${esc(sku)}</span>` : ''}
+      <span style="font-weight:700;font-size:12px;color:var(--text1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;" title="${esc(p.name)}${p.model ? ' [' + esc(p.model) + ']' : ''}">${esc(p.name)}</span>
+      <span style="font-size:10.5px;font-weight:700;color:${stock > 0 ? '#16a34a' : '#dc2626'};background:${stock > 0 ? '#dcfce7' : '#fee2e2'};padding:0 5px;border-radius:4px;flex-shrink:0;">Stock: ${stock}</span>
+    </div>
+    <span style="font-size:11px;color:var(--text3);flex-shrink:0;">▼</span>
+  `;
+}
+
+let activePurchasePickerCleanup = null;
+function closeActivePurchaseProductFloatingPicker() {
+  if (typeof activePurchasePickerCleanup === "function") {
+    activePurchasePickerCleanup();
+    activePurchasePickerCleanup = null;
+  }
+  const existing = document.getElementById("mpFloatingProductPickerMenu");
+  if (existing) existing.remove();
+}
+
+function openPurchaseProductFloatingPicker({
+  anchorEl,
+  products = [],
+  selectedProductId = null,
+  allowMultiAdd = true,
+  multiAddLabel = "+ Add Selected to List",
+  onSelectSingle = null,
+  onMultiAdd = null
+}) {
+  if (!anchorEl) return;
+
+  const prevAnchor = anchorEl.dataset.pickerOpen === "true";
+  closeActivePurchaseProductFloatingPicker();
+  if (prevAnchor) {
+    delete anchorEl.dataset.pickerOpen;
+    return;
+  }
+  anchorEl.dataset.pickerOpen = "true";
+
+  const selectedIds = new Set();
+  const menu = document.createElement("div");
+  menu.id = "mpFloatingProductPickerMenu";
+  menu.style.cssText = "position:fixed;z-index:100060;background:var(--bg-primary,#ffffff);border:1.5px solid var(--primary,#6366f1);border-radius:10px;box-shadow:0 16px 40px rgba(15,23,42,0.25);display:flex;flex-direction:column;overflow:hidden;max-height:410px;";
+
+  menu.innerHTML = `
+    <div style="padding:8px 10px;background:var(--bg-secondary,#f8fafc);border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:6px;">
+      <div style="display:flex;align-items:center;gap:6px;">
+        <input type="text" id="mpPickerSearchInp" class="form-input" placeholder="🔍 Search SKU (sku-001, sku1, 1), Name, Brand, Model, HSN..." style="flex:1;padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;" autocomplete="off">
+        <button type="button" id="mpPickerCloseBtn" style="background:transparent;border:none;font-size:18px;line-height:1;color:var(--text3);cursor:pointer;padding:2px 6px;" title="Close">&times;</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text3);flex-wrap:wrap;gap:6px;">
+        <span>${allowMultiAdd ? 'Click a row to select it, or tick checkboxes to multi-add' : 'Click a product row to select it'}</span>
+        <span id="mpPickerCountText" style="font-weight:700;color:var(--text2);">${products.length} products</span>
+      </div>
+    </div>
+    <div id="mpPickerItemsList" style="overflow-y:auto;max-height:265px;background:var(--bg-primary,#ffffff);"></div>
+    ${allowMultiAdd ? `
+      <div id="mpPickerFooter" style="display:none;padding:8px 10px;background:var(--bg-secondary,#f8fafc);border-top:1px solid var(--border);justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span id="mpPickerSelectedCount" style="font-weight:800;font-size:12px;color:var(--primary);">0 selected</span>
+          <button type="button" id="mpPickerClearSelBtn" class="btn btn-xs btn-outline" style="padding:1px 6px;font-size:11px;">Clear</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <label for="mpPickerDefaultQty" style="font-size:11px;font-weight:700;color:var(--text2);margin:0;">Qty:</label>
+          <input type="number" id="mpPickerDefaultQty" class="form-input" min="1" value="1" style="width:56px;padding:3px 6px;font-size:12px;font-weight:700;text-align:center;">
+          <button type="button" id="mpPickerMultiAddBtn" class="btn btn-primary btn-sm" style="padding:4px 12px;font-size:12px;font-weight:700;">${esc(multiAddLabel)}</button>
+        </div>
+      </div>
+    ` : ''}
+  `;
+
+  document.body.appendChild(menu);
+
+  function positionMenu() {
+    if (!document.body.contains(anchorEl) || !document.body.contains(menu)) {
+      closeActivePurchaseProductFloatingPicker();
+      return;
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    const width = Math.min(Math.max(rect.width, 500), Math.min(640, window.innerWidth - 20));
+    let left = rect.left;
+    if (left + width > window.innerWidth - 10) {
+      left = Math.max(10, window.innerWidth - width - 10);
+    }
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    menu.style.width = `${width}px`;
+    menu.style.left = `${left}px`;
+    if (spaceBelow < 280 && spaceAbove > spaceBelow) {
+      menu.style.top = "auto";
+      menu.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = `${rect.bottom + 4}px`;
+    }
+  }
+
+  positionMenu();
+
+  const searchInp = menu.querySelector("#mpPickerSearchInp");
+  const listEl = menu.querySelector("#mpPickerItemsList");
+  const countEl = menu.querySelector("#mpPickerCountText");
+  const footerEl = menu.querySelector("#mpPickerFooter");
+  const selCountEl = menu.querySelector("#mpPickerSelectedCount");
+  const multiAddBtn = menu.querySelector("#mpPickerMultiAddBtn");
+
+  function syncMultiFooter() {
+    if (!allowMultiAdd || !footerEl || !selCountEl) return;
+    const cnt = selectedIds.size;
+    if (cnt > 0) {
+      footerEl.style.display = "flex";
+      selCountEl.textContent = `✓ ${cnt} product${cnt === 1 ? '' : 's'} selected`;
+      if (multiAddBtn) multiAddBtn.textContent = `+ Add ${cnt} Selected`;
+    } else {
+      footerEl.style.display = "none";
+    }
+  }
+
+  let currentFiltered = [];
+
+  function renderList(q = "") {
+    currentFiltered = (products || []).filter(p => matchPurchaseProductSearch(p, q));
+    if (countEl) countEl.textContent = `${currentFiltered.length} product${currentFiltered.length === 1 ? '' : 's'}`;
+
+    if (currentFiltered.length === 0) {
+      listEl.innerHTML = `
+        <div style="padding:18px;text-align:center;color:var(--text3);font-size:12px;">
+          ❌ No matching products found for "${esc(q)}".<br>
+          <span style="font-size:11px;color:var(--text2);margin-top:4px;display:inline-block;">Tip: Search by SKU (e.g. SKU-001, sku1, 1), Product Name, Brand, Model, or HSN.</span>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = currentFiltered.map(p => {
+      const sku = p.display_sku || p.sku || '';
+      const hsn = p.hsn_sac || p.hsn_code || '';
+      const purRate = parseFloat(p.purchase_rate || 0);
+      const stock = parseInt(p.current_stock, 10) || 0;
+      const isSelectedRow = String(p.id) === String(selectedProductId || '');
+      const isChecked = selectedIds.has(String(p.id));
+      const modelStr = p.model ? ` [${p.model}]` : '';
+
+      return `
+        <div class="mp-prod-dd-item" data-id="${p.id}" style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border-light,#f1f5f9);cursor:pointer;background:${(isChecked || isSelectedRow) ? 'rgba(99,102,241,0.08)' : 'transparent'};transition:background 0.12s ease;">
+          <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;">
+            ${allowMultiAdd ? `<input type="checkbox" class="mp-dd-chk" data-id="${p.id}" ${isChecked ? 'checked' : ''} style="cursor:pointer;accent-color:var(--primary);width:16px;height:16px;flex-shrink:0;">` : ''}
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${sku ? `<span style="font-family:monospace;font-size:11px;font-weight:800;background:#ede9fe;color:#6b21a8;padding:1px 6px;border-radius:4px;border:1px solid #c4b5fd;">${esc(sku)}</span>` : ''}
+                <span style="font-weight:700;font-size:13px;color:var(--text1);">${esc(p.name)}</span>
+                ${modelStr ? `<span style="font-size:11.5px;color:var(--primary);font-weight:700;">${esc(modelStr)}</span>` : ''}
+              </div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px;display:flex;gap:12px;flex-wrap:wrap;">
+                ${p.brand ? `<span>Brand: <strong>${esc(p.brand)}</strong></span>` : ''}
+                ${hsn ? `<span>HSN: ${esc(hsn)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;margin-left:8px;">
+            <div style="text-align:right;">
+              <div style="font-weight:700;font-size:13px;color:var(--text1);">${purRate > 0 ? formatCurrency(purRate) : '₹0.00'}</div>
+              <div style="font-size:10.5px;font-weight:700;color:${stock > 0 ? 'var(--success, #16a34a)' : '#dc2626'};">
+                Stock: ${stock}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll(".mp-prod-dd-item").forEach(rowEl => {
+      const pIdStr = String(rowEl.dataset.id);
+      const chk = rowEl.querySelector(".mp-dd-chk");
+      const prodObj = (products || []).find(x => String(x.id) === pIdStr);
+
+      if (chk) {
+        chk.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (chk.checked) {
+            selectedIds.add(pIdStr);
+            rowEl.style.background = "rgba(99,102,241,0.08)";
+          } else {
+            selectedIds.delete(pIdStr);
+            rowEl.style.background = "transparent";
+          }
+          syncMultiFooter();
+        });
+      }
+
+      rowEl.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (ev.target.classList.contains("mp-dd-chk")) return;
+        if (prodObj && typeof onSelectSingle === "function") {
+          onSelectSingle(prodObj);
+          closeActivePurchaseProductFloatingPicker();
+        }
+      });
+    });
+
+    syncMultiFooter();
+  }
+
+  renderList("");
+
+  searchInp?.addEventListener("input", () => {
+    renderList(searchInp.value);
+  });
+
+  searchInp?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (currentFiltered.length === 1 && typeof onSelectSingle === "function") {
+        onSelectSingle(currentFiltered[0]);
+        closeActivePurchaseProductFloatingPicker();
+      }
+    } else if (ev.key === "Escape") {
+      closeActivePurchaseProductFloatingPicker();
+    }
+  });
+
+  menu.querySelector("#mpPickerCloseBtn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeActivePurchaseProductFloatingPicker();
+  });
+
+  menu.querySelector("#mpPickerClearSelBtn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    selectedIds.clear();
+    renderList(searchInp?.value || "");
+  });
+
+  multiAddBtn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const chosen = Array.from(selectedIds)
+      .map(idStr => (products || []).find(p => String(p.id) === String(idStr)))
+      .filter(Boolean);
+    const qty = Math.max(1, parseInt(menu.querySelector("#mpPickerDefaultQty")?.value, 10) || 1);
+    if (chosen.length > 0 && typeof onMultiAdd === "function") {
+      onMultiAdd(chosen, qty);
+      closeActivePurchaseProductFloatingPicker();
+    }
+  });
+
+  const handleOutsideClick = (ev) => {
+    if (!menu.contains(ev.target) && !anchorEl.contains(ev.target)) {
+      closeActivePurchaseProductFloatingPicker();
+    }
+  };
+  const handleKeyDown = (ev) => {
+    if (ev.key === "Escape") closeActivePurchaseProductFloatingPicker();
+  };
+  const handleViewportChange = () => positionMenu();
+
+  setTimeout(() => {
+    document.addEventListener("click", handleOutsideClick);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("scroll", handleViewportChange, true);
+    searchInp?.focus();
+  }, 0);
+
+  activePurchasePickerCleanup = () => {
+    delete anchorEl.dataset.pickerOpen;
+    document.removeEventListener("click", handleOutsideClick);
+    document.removeEventListener("keydown", handleKeyDown);
+    window.removeEventListener("resize", handleViewportChange);
+    window.removeEventListener("scroll", handleViewportChange, true);
+  };
+}
+
+// ═══════════════════════════════════════════════════
 // MULTI-PRODUCT PURCHASE ENTRY MODAL
 // ═══════════════════════════════════════════════════
 async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = null) {
@@ -6006,6 +6591,11 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
   let initialRoundOff = 0;
   let initialTaxType = (isEdit && editPurchase.tax_type) ? editPurchase.tax_type : null;
   let initialGrandTotal = 0;
+  const initialOvDiscType = (isEdit && editPurchase.overall_discount_type) ? editPurchase.overall_discount_type : 'flat';
+  const initialOvDiscVal = (isEdit && editPurchase.overall_discount_value !== undefined && editPurchase.overall_discount_value !== null)
+    ? (parseFloat(editPurchase.overall_discount_value) || 0)
+    : ((isEdit && parseFloat(editPurchase.overall_discount_amount || 0) > 0) ? parseFloat(editPurchase.overall_discount_amount) : 0);
+  const initialOvDiscScope = (isEdit && editPurchase.overall_discount_scope) ? editPurchase.overall_discount_scope : 'before_gst';
 
   if (isEdit) {
     if (editPurchase.round_off !== undefined && editPurchase.round_off !== null && parseFloat(editPurchase.round_off) !== 0) {
@@ -6026,7 +6616,9 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
         const rowTot = (it.total && Math.abs(parseFloat(it.total) - lineTot) <= 0.05) ? parseFloat(it.total) : lineTot;
         calculatedItemsSubtotal += rowTot;
       });
-      calculatedItemsSubtotal = Math.round(calculatedItemsSubtotal * 100) / 100;
+      const ovAmtEdit = parseFloat(editPurchase.overall_discount_amount || 0) || 0;
+      const ovTaxAdjEdit = parseFloat(editPurchase.overall_discount_tax_adj || 0) || 0;
+      calculatedItemsSubtotal = Math.round((calculatedItemsSubtotal - ovAmtEdit - ovTaxAdjEdit) * 100) / 100;
       const diff = targetBilled - calculatedItemsSubtotal;
       // Universal rounding difference (typically within +/- ₹5)
       if (Math.abs(diff) > 0.005 && Math.abs(diff) < 5) {
@@ -6036,7 +6628,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
   }
 
   overlay.innerHTML = `
-    <div class="modal-box" style="max-width:1420px;width:97vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;">
+    <div class="modal-box" style="max-width:1460px;width:97vw;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;">
       <div class="modal-header">
         <div>
           <h3 style="font-size:17px;font-weight:700;color:var(--text1);margin:0;">
@@ -6114,9 +6706,12 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
             </div>
           </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
             <h4 style="font-size:14px;font-weight:700;color:var(--text1);margin:0;">📦 Purchase Items List</h4>
-            <button type="button" class="btn btn-xs btn-outline" id="mpAddQuickProdHeaderBtn" style="font-size:12px;">✨ + Create New Product in Catalog</button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs btn-primary" id="mpHeaderMultiSearchBtn" style="font-size:12px;">🔍 Quick Search &amp; Multi-Select Products</button>
+              <button type="button" class="btn btn-xs btn-outline" id="mpAddQuickProdHeaderBtn" style="font-size:12px;">✨ + Create New Product in Catalog</button>
+            </div>
           </div>
 
           <style>
@@ -6146,19 +6741,19 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
           </style>
 
           <div class="table-container" id="mpTableContainer" style="max-height:400px;overflow-y:auto;overflow-x:auto;border:1px solid var(--border);border-radius:8px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.05);scroll-behavior:smooth;scroll-padding-bottom:60px;">
-            <table class="data-table mp-entry-table" style="font-size:12.5px;width:100%;min-width:1320px;border-collapse:collapse;">
+            <table class="data-table mp-entry-table" style="font-size:12.5px;width:100%;min-width:1360px;border-collapse:collapse;">
               <thead>
                 <tr style="background:var(--bg-secondary);">
                   <th style="width:36px;min-width:36px;text-align:center;">S.No</th>
-                  <th style="min-width:240px;">Product Name & Model</th>
-                  <th style="min-width:120px;">Serial No.</th>
-                  <th style="min-width:75px;text-align:center;">Qty</th>
-                  <th style="min-width:120px;text-align:right;" title="Purchase Unit Rate Excl. GST (₹)">Pur Rate (₹)</th>
-                  <th style="min-width:100px;text-align:right;" title="Line Discount (₹) deducted from taxable base">Discount (₹)</th>
-                  <th style="min-width:80px;text-align:center;">GST %</th>
-                  <th style="min-width:95px;text-align:right;" title="Packaging Charges (₹)">Packaging (₹)</th>
-                  <th style="min-width:95px;text-align:right;" title="Transport Expenses (₹)">Transport (₹)</th>
-                  <th style="min-width:125px;text-align:right;">Line Total (₹)</th>
+                  <th style="min-width:290px;">Product (SKU / Name / Stock) &amp; Model</th>
+                  <th style="min-width:115px;">Serial No.</th>
+                  <th style="min-width:70px;text-align:center;">Qty</th>
+                  <th style="min-width:115px;text-align:right;" title="Purchase Unit Rate Excl. GST (₹)">Pur Rate (₹)</th>
+                  <th style="min-width:130px;text-align:right;" title="Item Discount in ₹ or % deducted from taxable base">Discount (₹ / %)</th>
+                  <th style="min-width:75px;text-align:center;">GST %</th>
+                  <th style="min-width:90px;text-align:right;" title="Packaging Charges (₹)">Packaging (₹)</th>
+                  <th style="min-width:90px;text-align:right;" title="Transport Expenses (₹)">Transport (₹)</th>
+                  <th style="min-width:120px;text-align:right;">Line Total (₹)</th>
                   <th style="width:42px;min-width:42px;text-align:center;">Action</th>
                 </tr>
               </thead>
@@ -6169,7 +6764,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
                   <td colspan="3" style="text-align:right;padding:9px 12px;font-weight:800;color:var(--text1);letter-spacing:0.5px;">TOTALS:</td>
                   <td id="mpFootTotalQty" style="text-align:center;padding:9px 6px;font-weight:800;color:var(--text1);font-size:13px;white-space:nowrap;">0</td>
                   <td id="mpFootTotalRate" style="text-align:right;padding:9px 8px;font-weight:800;color:var(--text1);font-size:12px;white-space:nowrap;">₹0.00</td>
-                  <td id="mpFootTotalDisc" style="text-align:right;padding:9px 8px;font-weight:700;color:var(--text2);font-size:12px;white-space:nowrap;">₹0.00</td>
+                  <td id="mpFootTotalDisc" style="text-align:right;padding:9px 8px;font-weight:700;color:var(--warning);font-size:12px;white-space:nowrap;">₹0.00</td>
                   <td id="mpFootTotalGst" style="text-align:center;padding:7px 6px;">—</td>
                   <td id="mpFootTotalPkg" style="text-align:right;padding:9px 8px;font-weight:700;color:var(--text2);font-size:12px;white-space:nowrap;">₹0.00</td>
                   <td id="mpFootTotalTrp" style="text-align:right;padding:9px 8px;font-weight:700;color:var(--text2);font-size:12px;white-space:nowrap;">₹0.00</td>
@@ -6182,13 +6777,30 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
 
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
             <button type="button" class="btn btn-secondary btn-sm" id="mpAddRowBtn">+ Add Item Row</button>
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <!-- Overall Supplier Discount Box -->
+              <div style="display:inline-flex;align-items:center;gap:6px;background:var(--bg-primary);border:1px solid var(--border);padding:5px 10px;border-radius:6px;flex-wrap:wrap;" title="Apply extra overall bill/trade/cash discount given by supplier">
+                <label for="mpOverallDiscVal" style="font-size:12px;font-weight:700;color:var(--text2);margin:0;white-space:nowrap;">
+                  🏷️ Supplier Discount:
+                </label>
+                <input type="number" step="0.01" min="0" id="mpOverallDiscVal" class="form-input" placeholder="0.00" style="width:76px;padding:3px 6px;font-size:13px;font-weight:700;text-align:right;" value="${initialOvDiscVal > 0 ? initialOvDiscVal : ''}">
+                <select id="mpOverallDiscMode" class="form-select" style="width:52px;padding:3px 4px;font-size:12px;font-weight:700;">
+                  <option value="flat" ${initialOvDiscType !== 'percent' ? 'selected' : ''}>₹</option>
+                  <option value="percent" ${initialOvDiscType === 'percent' ? 'selected' : ''}>%</option>
+                </select>
+                <select id="mpOverallDiscScope" class="form-select" style="width:auto;padding:3px 6px;font-size:11.5px;font-weight:600;" title="Choose whether overall supplier discount applies before GST or after GST">
+                  <option value="before_gst" ${initialOvDiscScope !== 'after_gst' ? 'selected' : ''}>Before GST</option>
+                  <option value="after_gst" ${initialOvDiscScope === 'after_gst' ? 'selected' : ''}>After GST</option>
+                </select>
+                <span id="mpOverallDiscAppliedText" style="font-size:11.5px;font-weight:700;color:var(--warning);white-space:nowrap;">-₹0.00</span>
+              </div>
+
               <!-- Round-off input -->
               <div style="display:inline-flex;align-items:center;gap:6px;background:var(--bg-primary);border:1px solid var(--border);padding:5px 10px;border-radius:6px;">
                 <label for="mpRoundOffInp" style="font-size:12px;font-weight:600;color:var(--text2);margin:0;white-space:nowrap;" title="Supplier Rounding Difference">
-                  Supplier Round-off (₹):
+                  Round-off (₹):
                 </label>
-                <input type="number" step="0.01" id="mpRoundOffInp" class="form-input" placeholder="0.00" style="width:80px;padding:3px 6px;font-size:13px;font-weight:700;text-align:right;" value="${initialRoundOff !== 0 ? initialRoundOff.toFixed(2) : '0.00'}">
+                <input type="number" step="0.01" id="mpRoundOffInp" class="form-input" placeholder="0.00" style="width:74px;padding:3px 6px;font-size:13px;font-weight:700;text-align:right;" value="${initialRoundOff !== 0 ? initialRoundOff.toFixed(2) : '0.00'}">
                 <button type="button" id="mpAutoRoundBtn" class="btn btn-xs btn-outline" title="Auto-calculate round-off to nearest whole rupee" style="padding:2px 7px;font-size:11px;font-weight:600;">
                   ⚡ Auto
                 </button>
@@ -6200,7 +6812,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
                 <span style="color:var(--border);">|</span>
                 <div style="display:inline-flex;align-items:center;gap:6px;">
                   <span style="font-size:13px;font-weight:700;color:var(--text1);white-space:nowrap;">Grand Total Billed:</span>
-                  <input type="number" step="0.01" id="mpGrandTotalInp" class="form-input" placeholder="0.00" style="width:130px;padding:3px 8px;font-size:14px;font-weight:800;color:var(--primary);text-align:right;border:1.5px solid var(--primary);border-radius:6px;background:var(--bg-primary);" title="Enter physical invoice Grand Total to auto-calculate exact round-off difference">
+                  <input type="number" step="0.01" id="mpGrandTotalInp" class="form-input" placeholder="0.00" style="width:128px;padding:3px 8px;font-size:14px;font-weight:800;color:var(--primary);text-align:right;border:1.5px solid var(--primary);border-radius:6px;background:var(--bg-primary);" title="Enter physical invoice Grand Total to auto-calculate exact round-off difference">
                 </div>
                 <span id="mpGstTypeIndicator" style="font-size:11.5px;"></span>
               </div>
@@ -6219,12 +6831,19 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
   `;
 
   document.body.appendChild(overlay);
-  overlay.querySelectorAll(".closeMpModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+  const closeMpOverlay = () => {
+    closeActivePurchaseProductFloatingPicker();
+    overlay.remove();
+  };
+  overlay.querySelectorAll(".closeMpModal").forEach(b => b.addEventListener("click", closeMpOverlay));
 
   const supSel = overlay.querySelector("#mpSupplierId");
   const taxSel = overlay.querySelector("#mpTaxTypeSel");
   const roundOffInp = overlay.querySelector("#mpRoundOffInp");
   const grandTotalInp = overlay.querySelector("#mpGrandTotalInp");
+  const ovDiscValInp = overlay.querySelector("#mpOverallDiscVal");
+  const ovDiscModeSel = overlay.querySelector("#mpOverallDiscMode");
+  const ovDiscScopeSel = overlay.querySelector("#mpOverallDiscScope");
 
   function syncTaxTypeFromSupplier(force = false) {
     const selSupId = supSel?.value;
@@ -6274,6 +6893,13 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
 
   roundOffInp?.addEventListener("input", () => {
     calcGrandTotal(false);
+  });
+
+  ovDiscValInp?.addEventListener("input", () => calcGrandTotal(false));
+  ovDiscModeSel?.addEventListener("change", () => calcGrandTotal(false));
+  ovDiscScopeSel?.addEventListener("change", () => calcGrandTotal(false));
+  overlay.querySelector("#mpPaidAmt")?.addEventListener("input", (e) => {
+    e.target.dataset.autoupdated = "false";
   });
 
   grandTotalInp?.addEventListener("input", () => {
@@ -6331,10 +6957,11 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     let opts = `<option value="">-- Select Product --</option>`;
     let found = false;
     loadedProducts.forEach(p => {
+      const skuStr = (p.display_sku || p.sku) ? `[${p.display_sku || p.sku}] ` : '';
       const modelStr = p.model ? ` [${p.model}]` : '';
       const brandStr = p.brand ? ` (${p.brand})` : '';
       if (p.id == selectedProdId) found = true;
-      opts += `<option value="${p.id}" data-rate="${p.purchase_rate || 0}" data-gst="${p.gst_rate || 18}" data-pkg="${p.packaging_charges || 0}" data-transport="${p.transport_expenses || 0}" data-model="${esc(p.model || '')}" data-serial="${esc(p.serial_no || '')}" ${p.id == selectedProdId ? 'selected' : ''}>${esc(p.name)}${esc(modelStr)}${esc(brandStr)}</option>`;
+      opts += `<option value="${p.id}" data-rate="${p.purchase_rate || 0}" data-gst="${p.gst_rate || 18}" data-pkg="${p.packaging_charges || 0}" data-transport="${p.transport_expenses || 0}" data-model="${esc(p.model || '')}" data-serial="${esc(p.serial_no || '')}" ${p.id == selectedProdId ? 'selected' : ''}>${esc(skuStr)}${esc(p.name)}${esc(modelStr)}${esc(brandStr)} - Stock: ${p.current_stock || 0}</option>`;
     });
     if (selectedProdId && !found && isEdit && Array.isArray(editPurchase.items)) {
       const editIt = editPurchase.items.find(x => x.product_id == selectedProdId);
@@ -6352,50 +6979,154 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     const len = Math.max(val.length, ph.length, 1);
 
     if (inp.classList.contains("mpQty")) {
-      inp.style.width = `max(65px, ${Math.max(len + 2, 4)}ch)`;
+      inp.style.width = `max(62px, ${Math.max(len + 2, 4)}ch)`;
     } else if (inp.classList.contains("mpGst")) {
-      inp.style.width = `max(70px, ${Math.max(len + 2, 5)}ch)`;
+      inp.style.width = `max(66px, ${Math.max(len + 2, 5)}ch)`;
     } else if (inp.classList.contains("mpRate")) {
-      inp.style.width = `max(115px, ${Math.max(len + 3, 10)}ch)`;
-    } else if (inp.classList.contains("mpDiscount")) {
-      inp.style.width = `max(95px, ${Math.max(len + 3, 7)}ch)`;
+      inp.style.width = `max(108px, ${Math.max(len + 3, 10)}ch)`;
+    } else if (inp.classList.contains("mpDiscountVal")) {
+      inp.style.width = `max(66px, ${Math.max(len + 2, 6)}ch)`;
     } else if (inp.classList.contains("mpPackaging") || inp.classList.contains("mpTransport")) {
-      inp.style.width = `max(90px, ${Math.max(len + 2, 7)}ch)`;
+      inp.style.width = `max(82px, ${Math.max(len + 2, 7)}ch)`;
     } else if (inp.classList.contains("mpSerialNo")) {
-      inp.style.width = `max(120px, ${Math.max(len + 3, 11)}ch)`;
+      inp.style.width = `max(115px, ${Math.max(len + 3, 11)}ch)`;
     }
   }
 
-  function addRow(initialProdId = null, initialQty = 1, initialRate = '', initialGst = 18, initialSerial = '', initialModel = '', initialPkg = 0, initialTransport = 0, initialDiscount = 0, autoScroll = false) {
+  function resolveEditProductStub(prodId) {
+    const found = loadedProducts.find(p => String(p.id) === String(prodId));
+    if (found) return found;
+    if (isEdit && Array.isArray(editPurchase.items)) {
+      const it = editPurchase.items.find(x => String(x.product_id) === String(prodId));
+      if (it) {
+        return {
+          id: it.product_id,
+          sku: it.sku || '',
+          name: it.product_name || ('Product #' + it.product_id),
+          model: it.model || '',
+          current_stock: 0
+        };
+      }
+    }
+    return null;
+  }
+
+  function applyProductToRow(tr, prodObj) {
+    if (!tr || !prodObj) return;
+    const prodSel = tr.querySelector(".mpProdSel");
+    const pickerBtn = tr.querySelector(".mpProdPickerBtn");
+    const rateInp = tr.querySelector(".mpRate");
+    const gstInp = tr.querySelector(".mpGst");
+    const packagingInp = tr.querySelector(".mpPackaging");
+    const transportInp = tr.querySelector(".mpTransport");
+    const modelInp = tr.querySelector(".mpModelInp");
+
+    if (prodSel) prodSel.value = prodObj.id;
+    if (pickerBtn) pickerBtn.innerHTML = renderSelectedPurchaseProductTriggerHtml(prodObj);
+    if (rateInp && (!rateInp.value || parseFloat(rateInp.value) === 0) && parseFloat(prodObj.purchase_rate || 0) > 0) {
+      rateInp.value = prodObj.purchase_rate;
+    }
+    if (gstInp && prodObj.gst_rate !== undefined && prodObj.gst_rate !== null) {
+      gstInp.value = prodObj.gst_rate;
+    }
+    if (packagingInp && prodObj.packaging_charges && (!packagingInp.value || parseFloat(packagingInp.value) === 0)) {
+      packagingInp.value = prodObj.packaging_charges;
+    }
+    if (transportInp && prodObj.transport_expenses && (!transportInp.value || parseFloat(transportInp.value) === 0)) {
+      transportInp.value = prodObj.transport_expenses;
+    }
+    if (modelInp && prodObj.model) {
+      modelInp.value = prodObj.model;
+    }
+    prodSel?.dispatchEvent(new Event("change"));
+  }
+
+  function handleMultiAddProductsToTable(chosenProds = [], defaultQty = 1, targetTr = null) {
+    if (!Array.isArray(chosenProds) || chosenProds.length === 0) return;
+    let remaining = [...chosenProds];
+    if (targetTr) {
+      const curSel = targetTr.querySelector(".mpProdSel");
+      if (!curSel || !curSel.value) {
+        const firstP = remaining.shift();
+        const tQtyInp = targetTr.querySelector(".mpQty");
+        if (tQtyInp && defaultQty > 1) tQtyInp.value = defaultQty;
+        applyProductToRow(targetTr, firstP);
+      }
+    }
+    // Check if there is a single blank placeholder row in the table when triggered from header button
+    if (!targetTr && tbody.children.length === 1) {
+      const onlyTr = tbody.children[0];
+      const onlySel = onlyTr?.querySelector(".mpProdSel");
+      if (onlySel && !onlySel.value && remaining.length > 0) {
+        const firstP = remaining.shift();
+        const oQtyInp = onlyTr.querySelector(".mpQty");
+        if (oQtyInp && defaultQty > 1) oQtyInp.value = defaultQty;
+        applyProductToRow(onlyTr, firstP);
+      }
+    }
+    remaining.forEach((p, idx) => {
+      addRow(
+        p.id,
+        defaultQty,
+        parseFloat(p.purchase_rate || 0) > 0 ? p.purchase_rate : '',
+        p.gst_rate !== undefined && p.gst_rate !== null ? p.gst_rate : 18,
+        '',
+        p.model || '',
+        p.packaging_charges || 0,
+        p.transport_expenses || 0,
+        0,
+        idx === remaining.length - 1,
+        'flat',
+        0
+      );
+    });
+  }
+
+  function addRow(initialProdId = null, initialQty = 1, initialRate = '', initialGst = 18, initialSerial = '', initialModel = '', initialPkg = 0, initialTransport = 0, initialDiscount = 0, autoScroll = false, initialDiscMode = 'flat', initialDiscVal = null) {
     itemRowIndex++;
     const tr = document.createElement("tr");
     tr.id = `mpRow_${itemRowIndex}`;
-    const initProd = initialProdId ? loadedProducts.find(p => p.id == initialProdId) : null;
+    const initProd = initialProdId ? resolveEditProductStub(initialProdId) : null;
     const effectiveModel = initialModel || (initProd && initProd.model) || '';
     const effectivePkg = initialPkg !== undefined && initialPkg !== null ? initialPkg : ((initProd && initProd.packaging_charges) || 0);
     const effectiveTransport = initialTransport !== undefined && initialTransport !== null ? initialTransport : ((initProd && initProd.transport_expenses) || 0);
-    const effectiveDiscount = initialDiscount !== undefined && initialDiscount !== null ? initialDiscount : 0;
+    const effDiscMode = (initialDiscMode || 'flat') === 'percent' ? 'percent' : 'flat';
+    const effDiscInputVal = (initialDiscVal !== undefined && initialDiscVal !== null && (parseFloat(initialDiscVal) > 0 || effDiscMode === 'percent'))
+      ? (parseFloat(initialDiscVal) || 0)
+      : (parseFloat(initialDiscount || 0) || 0);
 
     tr.innerHTML = `
       <td style="text-align:center;font-weight:600;color:var(--text3);vertical-align:middle;">${tbody.children.length + 1}</td>
       <td style="vertical-align:middle;">
         <div style="display:flex;flex-direction:column;gap:4px;">
-          <div style="display:flex;gap:6px;align-items:center;">
-            <select class="form-select mpProdSel" style="padding:4px 8px;font-size:12px;flex:1;" required>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <select class="form-select mpProdSel" style="display:none;">
               ${renderProductOptionsHtml(initialProdId)}
             </select>
-            <button type="button" class="btn btn-xs btn-outline mpInlineAddProdBtn" title="Create New Product" style="padding:2px 6px;">+ New</button>
+            <button type="button" class="form-input mpProdPickerBtn" style="flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;min-height:31px;cursor:pointer;background:var(--bg-primary);text-align:left;" title="Click to search by SKU, Name, Brand, Model, HSN">
+              ${renderSelectedPurchaseProductTriggerHtml(initProd)}
+            </button>
+            <button type="button" class="btn btn-xs btn-outline mpInlineAddProdBtn" title="Create New Product" style="padding:2px 6px;flex-shrink:0;">+ New</button>
           </div>
           <input type="text" class="form-input mpModelInp" value="${esc(effectiveModel)}" placeholder="Model Name / Spec" style="padding:3px 6px;font-size:11.5px;background:var(--bg-secondary);border:1px solid var(--border);" title="Model Name / Spec">
         </div>
       </td>
-      <td style="vertical-align:middle;"><input type="text" class="form-input mpSerialNo" value="${esc(initialSerial)}" placeholder="Serial No" style="padding:4px 8px;font-size:12px;min-width:120px;box-sizing:border-box;"></td>
-      <td style="text-align:center;vertical-align:middle;"><input type="number" min="1" class="form-input mpQty" value="${initialQty}" required style="padding:4px 6px;font-size:12px;text-align:center;min-width:65px;box-sizing:border-box;"></td>
-      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpRate" value="${initialRate}" required placeholder="0.00" style="padding:4px 8px;font-size:12px;text-align:right;min-width:115px;box-sizing:border-box;" title="Purchase Unit Rate Excl. GST (₹)"></td>
-      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpDiscount" value="${effectiveDiscount !== 0 ? effectiveDiscount : ''}" placeholder="0.00" style="padding:4px 6px;font-size:12px;text-align:right;min-width:95px;box-sizing:border-box;" title="Line Discount (₹) deducted from taxable base"></td>
-      <td style="text-align:center;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpGst" value="${initialGst}" required style="padding:4px 6px;font-size:12px;text-align:center;min-width:70px;box-sizing:border-box;"></td>
-      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpPackaging" value="${effectivePkg}" placeholder="0.00" style="padding:4px 6px;font-size:12px;text-align:right;min-width:90px;box-sizing:border-box;" title="Packaging Charges (₹)"></td>
-      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpTransport" value="${effectiveTransport}" placeholder="0.00" style="padding:4px 6px;font-size:12px;text-align:right;min-width:90px;box-sizing:border-box;" title="Transport Expenses (₹)"></td>
+      <td style="vertical-align:middle;"><input type="text" class="form-input mpSerialNo" value="${esc(initialSerial)}" placeholder="Serial No" style="padding:4px 8px;font-size:12px;min-width:115px;box-sizing:border-box;"></td>
+      <td style="text-align:center;vertical-align:middle;"><input type="number" min="1" class="form-input mpQty" value="${initialQty}" required style="padding:4px 6px;font-size:12px;text-align:center;min-width:62px;box-sizing:border-box;"></td>
+      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpRate" value="${initialRate}" required placeholder="0.00" style="padding:4px 8px;font-size:12px;text-align:right;min-width:108px;box-sizing:border-box;" title="Purchase Unit Rate Excl. GST (₹)"></td>
+      <td style="text-align:right;vertical-align:middle;">
+        <div style="display:flex;align-items:center;gap:3px;justify-content:flex-end;">
+          <input type="number" step="0.01" min="0" class="form-input mpDiscountVal" value="${effDiscInputVal !== 0 ? effDiscInputVal : ''}" placeholder="0.00" style="padding:4px 5px;font-size:12px;text-align:right;min-width:66px;box-sizing:border-box;" title="Item Discount value deducted before GST">
+          <select class="form-select mpDiscountMode" style="width:46px;padding:3px 2px;font-size:11.5px;font-weight:700;flex-shrink:0;" title="Discount Type: ₹ (Rupees) or % (Percentage)">
+            <option value="flat" ${effDiscMode === 'flat' ? 'selected' : ''}>₹</option>
+            <option value="percent" ${effDiscMode === 'percent' ? 'selected' : ''}>%</option>
+          </select>
+        </div>
+        <div class="mpDiscountSub" style="font-size:10px;color:var(--warning);font-weight:700;text-align:right;margin-top:2px;min-height:12px;"></div>
+      </td>
+      <td style="text-align:center;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpGst" value="${initialGst}" required style="padding:4px 6px;font-size:12px;text-align:center;min-width:66px;box-sizing:border-box;"></td>
+      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpPackaging" value="${effectivePkg}" placeholder="0.00" style="padding:4px 6px;font-size:12px;text-align:right;min-width:82px;box-sizing:border-box;" title="Packaging Charges (₹)"></td>
+      <td style="text-align:right;vertical-align:middle;"><input type="number" step="0.01" class="form-input mpTransport" value="${effectiveTransport}" placeholder="0.00" style="padding:4px 6px;font-size:12px;text-align:right;min-width:82px;box-sizing:border-box;" title="Transport Expenses (₹)"></td>
       <td class="mpLineTotal" style="font-weight:700;color:var(--text1);vertical-align:middle;text-align:right;white-space:nowrap;">₹0.00</td>
       <td style="text-align:center;vertical-align:middle;"><button type="button" class="btn btn-xs btn-danger mpDelRowBtn" title="Remove row" style="padding:2px 6px;">&times;</button></td>
     `;
@@ -6427,20 +7158,18 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
               }
             }
           }
-          // Flash / highlight newly created row
           tr.style.transition = 'background-color 0.8s ease';
           tr.style.backgroundColor = 'rgba(59, 130, 246, 0.15)';
           setTimeout(() => {
             tr.style.backgroundColor = '';
           }, 1200);
 
-          // Focus product selector in new row
-          const pSel = tr.querySelector('.mpProdSel');
-          if (pSel) {
+          const pickerBtn = tr.querySelector('.mpProdPickerBtn');
+          if (pickerBtn && !initialProdId) {
             try {
-              pSel.focus({ preventScroll: true });
+              pickerBtn.focus({ preventScroll: true });
             } catch (_) {
-              pSel.focus();
+              pickerBtn.focus();
             }
           }
         }, 30);
@@ -6448,16 +7177,19 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     }
 
     const prodSel = tr.querySelector(".mpProdSel");
+    const pickerBtn = tr.querySelector(".mpProdPickerBtn");
     const serialInp = tr.querySelector(".mpSerialNo");
     const qtyInp = tr.querySelector(".mpQty");
     const rateInp = tr.querySelector(".mpRate");
-    const discInp = tr.querySelector(".mpDiscount");
+    const discValInp = tr.querySelector(".mpDiscountVal");
+    const discModeSel = tr.querySelector(".mpDiscountMode");
+    const discSubEl = tr.querySelector(".mpDiscountSub");
     const gstInp = tr.querySelector(".mpGst");
     const packagingInp = tr.querySelector(".mpPackaging");
     const transportInp = tr.querySelector(".mpTransport");
     const totalTd = tr.querySelector(".mpLineTotal");
 
-    const dynInputs = [serialInp, qtyInp, rateInp, discInp, gstInp, packagingInp, transportInp];
+    const dynInputs = [serialInp, qtyInp, rateInp, discValInp, gstInp, packagingInp, transportInp];
     dynInputs.forEach(inp => {
       adjustInputToValue(inp);
       inp.addEventListener("input", () => {
@@ -6465,11 +7197,29 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
         calcRowTotal();
       });
     });
+    discModeSel?.addEventListener("change", () => calcRowTotal());
 
     function calcRowTotal() {
       const q = parseFloat(qtyInp.value || 0);
       const r = parseFloat(rateInp.value || 0);
-      const disc = parseFloat(discInp?.value || 0) || 0;
+      const discMode = discModeSel?.value || 'flat';
+      const discVal = parseFloat(discValInp?.value || 0) || 0;
+      const disc = computePurchaseRowDiscountRupees(q, r, discMode, discVal);
+      if (discSubEl) {
+        const lineBase = q * r;
+        if (disc > 0) {
+          if (discMode === 'percent') {
+            discSubEl.textContent = `= -₹${disc.toFixed(2)}`;
+          } else if (lineBase > 0) {
+            discSubEl.textContent = `= ${((disc / lineBase) * 100).toFixed(1)}% off`;
+          } else {
+            discSubEl.textContent = `= -₹${disc.toFixed(2)}`;
+          }
+        } else {
+          discSubEl.textContent = "";
+        }
+      }
+
       const g = parseFloat(gstInp.value || 0);
       const pkg = parseFloat(packagingInp.value || 0);
       const t = parseFloat(transportInp.value || 0);
@@ -6490,8 +7240,22 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
       calcGrandTotal();
     }
 
+    pickerBtn?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openPurchaseProductFloatingPicker({
+        anchorEl: pickerBtn,
+        products: loadedProducts,
+        selectedProductId: prodSel?.value || null,
+        allowMultiAdd: true,
+        onSelectSingle: (prod) => applyProductToRow(tr, prod),
+        onMultiAdd: (chosen, qty) => handleMultiAddProductsToTable(chosen, qty, tr)
+      });
+    });
+
     prodSel.addEventListener("change", () => {
       const opt = prodSel.options[prodSel.selectedIndex];
+      const foundP = opt && opt.value ? resolveEditProductStub(opt.value) : null;
+      if (pickerBtn) pickerBtn.innerHTML = renderSelectedPurchaseProductTriggerHtml(foundP);
       if (opt && opt.value) {
         if (!rateInp.value || rateInp.value == 0) rateInp.value = opt.dataset.rate || 0;
         gstInp.value = opt.dataset.gst || 18;
@@ -6503,7 +7267,6 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
         }
         const modelInp = tr.querySelector(".mpModelInp");
         if (modelInp) {
-          const foundP = loadedProducts.find(x => x.id == opt.value);
           modelInp.value = (foundP && foundP.model) ? foundP.model : (opt.dataset.model || "");
         }
       }
@@ -6519,15 +7282,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
           const val = sel.value;
           sel.innerHTML = renderProductOptionsHtml(val);
         });
-        prodSel.value = newP.id;
-        rateInp.value = newP.purchase_rate || 0;
-        gstInp.value = newP.gst_rate || 18;
-        packagingInp.value = newP.packaging_charges || 0;
-        transportInp.value = newP.transport_expenses || 0;
-        const modelInp = tr.querySelector(".mpModelInp");
-        if (modelInp) modelInp.value = newP.model || "";
-        dynInputs.forEach(adjustInputToValue);
-        calcRowTotal();
+        applyProductToRow(tr, newP);
       }, curSupId);
     });
 
@@ -6545,61 +7300,45 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
 
   function calcGrandTotal(skipGrandInputSync = false) {
     const isIntra = (overlay.querySelector("#mpTaxTypeSel")?.value || 'intra') === 'intra';
-    let grand = 0;
-    let totalQty = 0;
-    let totalBase = 0;
-    let totalDiscount = 0;
-    let totalPackaging = 0;
-    let totalTransport = 0;
-    let totalGstAmount = 0;
-    let totalCgst = 0;
-    let totalSgst = 0;
+    const trList = Array.from(tbody.querySelectorAll("tr"));
+    const rowsData = trList.map(tr => ({
+      qty: tr.querySelector(".mpQty")?.value || 0,
+      rate: tr.querySelector(".mpRate")?.value || 0,
+      discMode: tr.querySelector(".mpDiscountMode")?.value || 'flat',
+      discVal: tr.querySelector(".mpDiscountVal")?.value || 0,
+      gstRate: tr.querySelector(".mpGst")?.value || 0,
+      pkg: tr.querySelector(".mpPackaging")?.value || 0,
+      trp: tr.querySelector(".mpTransport")?.value || 0
+    }));
 
-    tbody.querySelectorAll("tr").forEach(tr => {
-      const q = parseFloat(tr.querySelector(".mpQty")?.value || 0);
-      const r = parseFloat(tr.querySelector(".mpRate")?.value || 0);
-      const disc = parseFloat(tr.querySelector(".mpDiscount")?.value || 0) || 0;
-      const g = parseFloat(tr.querySelector(".mpGst")?.value || 0);
-      const pkg = parseFloat(tr.querySelector(".mpPackaging")?.value || 0);
-      const t = parseFloat(tr.querySelector(".mpTransport")?.value || 0);
-      const rowTaxable = Math.max(0, (q * r) - disc + pkg + t);
-
-      let rowGst = 0;
-      if (isIntra) {
-        const cgst = Math.round((rowTaxable * (g / 200)) * 100) / 100;
-        const sgst = Math.round((rowTaxable * (g / 200)) * 100) / 100;
-        rowGst = Math.round((cgst + sgst) * 100) / 100;
-        totalCgst += cgst;
-        totalSgst += sgst;
-      } else {
-        rowGst = Math.round((rowTaxable * (g / 100)) * 100) / 100;
-      }
-
-      const lineTot = Math.round((rowTaxable + rowGst) * 100) / 100;
-      const totalTd = tr.querySelector(".mpLineTotal");
-      if (totalTd) totalTd.textContent = `₹${lineTot.toFixed(2)}`;
-
-      totalQty += q;
-      totalBase += (q * r);
-      totalDiscount += disc;
-      totalPackaging += pkg;
-      totalTransport += t;
-      totalGstAmount += rowGst;
-      grand += lineTot;
-    });
-
-    grand = Math.round(grand * 100) / 100;
-    totalBase = Math.round(totalBase * 100) / 100;
-    totalDiscount = Math.round(totalDiscount * 100) / 100;
-    totalPackaging = Math.round(totalPackaging * 100) / 100;
-    totalTransport = Math.round(totalTransport * 100) / 100;
-    totalGstAmount = Math.round(totalGstAmount * 100) / 100;
-    totalCgst = Math.round(totalCgst * 100) / 100;
-    totalSgst = Math.round(totalSgst * 100) / 100;
-
-    const subtotal = grand;
+    const ovCfg = {
+      mode: ovDiscModeSel?.value || 'flat',
+      value: ovDiscValInp?.value || 0,
+      scope: ovDiscScopeSel?.value || 'before_gst'
+    };
     const roundOffVal = parseFloat(roundOffInp?.value || 0) || 0;
-    const finalGrand = Math.round((subtotal + roundOffVal) * 100) / 100;
+    const summary = calculatePurchaseOrderTotals(rowsData, ovCfg, roundOffVal, isIntra);
+
+    trList.forEach((tr, idx) => {
+      const resRow = summary.rowResults[idx];
+      if (!resRow) return;
+      const totalTd = tr.querySelector(".mpLineTotal");
+      if (totalTd) totalTd.textContent = `₹${resRow.lineTot.toFixed(2)}`;
+      const discSubEl = tr.querySelector(".mpDiscountSub");
+      if (discSubEl) {
+        if (resRow.discRupees > 0) {
+          if (resRow.discMode === 'percent') {
+            discSubEl.textContent = `= -₹${resRow.discRupees.toFixed(2)}`;
+          } else if (resRow.lineBase > 0) {
+            discSubEl.textContent = `= ${((resRow.discRupees / resRow.lineBase) * 100).toFixed(1)}% off`;
+          } else {
+            discSubEl.textContent = `= -₹${resRow.discRupees.toFixed(2)}`;
+          }
+        } else {
+          discSubEl.textContent = "";
+        }
+      }
+    });
 
     // Update Footer Totals
     const footQty = overlay.querySelector("#mpFootTotalQty");
@@ -6610,12 +7349,23 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     const footGst = overlay.querySelector("#mpFootTotalGst");
     const footGrand = overlay.querySelector("#mpFootGrandTotal");
 
-    if (footQty) footQty.innerHTML = `<span>${totalQty}</span> <span style="font-size:10px;font-weight:normal;color:var(--text3);">NOS</span>`;
-    if (footRate) footRate.textContent = `₹${totalBase.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
-    if (footDisc) footDisc.textContent = totalDiscount > 0 ? `₹${totalDiscount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}` : `₹0.00`;
-    if (footPkg) footPkg.textContent = totalPackaging > 0 ? `₹${totalPackaging.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}` : `₹0.00`;
-    if (footTrp) footTrp.textContent = totalTransport > 0 ? `₹${totalTransport.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}` : `₹0.00`;
-    if (footGrand) footGrand.textContent = `₹${subtotal.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+    if (footQty) footQty.innerHTML = `<span>${summary.totalQty}</span> <span style="font-size:10px;font-weight:normal;color:var(--text3);">NOS</span>`;
+    if (footRate) footRate.textContent = `₹${summary.totalBase.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+    if (footDisc) footDisc.textContent = summary.totalItemDiscount > 0 ? `-₹${summary.totalItemDiscount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}` : `₹0.00`;
+    if (footPkg) footPkg.textContent = summary.totalPackaging > 0 ? `₹${summary.totalPackaging.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}` : `₹0.00`;
+    if (footTrp) footTrp.textContent = summary.totalTransport > 0 ? `₹${summary.totalTransport.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}` : `₹0.00`;
+    if (footGrand) footGrand.textContent = `₹${summary.rawItemsTotal.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+
+    const ovAppliedEl = overlay.querySelector("#mpOverallDiscAppliedText");
+    if (ovAppliedEl) {
+      if (summary.overallDiscountAmount > 0) {
+        ovAppliedEl.textContent = summary.overallDiscountTaxAdj > 0
+          ? `-₹${summary.overallDiscountAmount.toFixed(2)} (Tax -₹${summary.overallDiscountTaxAdj.toFixed(2)})`
+          : `-₹${summary.overallDiscountAmount.toFixed(2)}`;
+      } else {
+        ovAppliedEl.textContent = `-₹0.00`;
+      }
+    }
 
     if (footGst) {
       if (!isIntra) {
@@ -6624,7 +7374,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
             <span class="badge" style="background:#2563eb;color:#fff;font-weight:700;font-size:10px;padding:2px 7px;border-radius:4px;letter-spacing:0.3px;">
               ⚡ IGST
             </span>
-            <span style="font-weight:800;font-size:12.5px;color:#1d4ed8;">₹${totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
+            <span style="font-weight:800;font-size:12.5px;color:#1d4ed8;">₹${summary.totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
             <span style="font-size:9.5px;color:var(--text3);font-weight:500;">(Inter-State)</span>
           </div>
         `;
@@ -6634,9 +7384,9 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
             <span class="badge" style="background:#16a34a;color:#fff;font-weight:700;font-size:10px;padding:2px 7px;border-radius:4px;letter-spacing:0.3px;">
               🌿 CGST + SGST
             </span>
-            <span style="font-weight:800;font-size:12.5px;color:#15803d;">₹${totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
+            <span style="font-weight:800;font-size:12.5px;color:#15803d;">₹${summary.totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>
             <span style="font-size:9.5px;color:var(--text3);font-weight:600;white-space:nowrap;">
-              CGST: ₹${totalCgst.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})} | SGST: ₹${totalSgst.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}
+              CGST: ₹${summary.totalCgst.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})} | SGST: ₹${summary.totalSgst.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}
             </span>
           </div>
         `;
@@ -6644,24 +7394,24 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     }
 
     const subtotalTextEl = overlay.querySelector("#mpItemsSubtotalText");
-    if (subtotalTextEl) subtotalTextEl.textContent = `₹${subtotal.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+    if (subtotalTextEl) subtotalTextEl.textContent = `₹${summary.netSubtotal.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
 
     if (grandTotalInp && !skipGrandInputSync) {
-      grandTotalInp.value = finalGrand.toFixed(2);
+      grandTotalInp.value = summary.finalGrand.toFixed(2);
     }
 
     const paidInp = overlay.querySelector("#mpPaidAmt");
     if (paidInp && (!paidInp.value || paidInp.dataset.autoupdated === "true")) {
-      paidInp.value = finalGrand.toFixed(2);
+      paidInp.value = summary.finalGrand.toFixed(2);
       paidInp.dataset.autoupdated = "true";
     }
 
     const taxInd = overlay.querySelector("#mpGstTypeIndicator");
     if (taxInd) {
       if (!isIntra) {
-        taxInd.innerHTML = `<span class="badge" style="background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;padding:3px 8px;border-radius:4px;font-weight:700;">⚡ IGST: ₹${totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>`;
+        taxInd.innerHTML = `<span class="badge" style="background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;padding:3px 8px;border-radius:4px;font-weight:700;">⚡ IGST: ₹${summary.totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>`;
       } else {
-        taxInd.innerHTML = `<span class="badge" style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:3px 8px;border-radius:4px;font-weight:700;">🌿 CGST: ₹${totalCgst.toFixed(2)} + SGST: ₹${totalSgst.toFixed(2)} = ₹${totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>`;
+        taxInd.innerHTML = `<span class="badge" style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:3px 8px;border-radius:4px;font-weight:700;">🌿 CGST: ₹${summary.totalCgst.toFixed(2)} + SGST: ₹${summary.totalSgst.toFixed(2)} = ₹${summary.totalGstAmount.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</span>`;
       }
     }
   }
@@ -6673,6 +7423,10 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
       const itQty = parseFloat(it.quantity) || 1;
       let itRate = parseFloat(it.rate) || 0;
       const itDisc = parseFloat(it.discount || 0);
+      const itDiscMode = it.discount_type || 'flat';
+      const itDiscVal = (itDiscMode === 'percent')
+        ? (parseFloat(it.discount_value || 0) || 0)
+        : ((parseFloat(it.discount_value || 0) > 0) ? parseFloat(it.discount_value) : itDisc);
       const itPkg = parseFloat(it.packaging_charges) || 0;
       const itTrp = parseFloat(it.transport_expenses) || 0;
       const itTaxable = Math.max(0, (itQty * itRate) - itDisc + itPkg + itTrp);
@@ -6687,7 +7441,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
         else if (Math.abs(ratio - 1.28) < 0.005) itemGst = 28;
         else if (Math.abs(ratio - 1.00) < 0.005) itemGst = 0;
       }
-      if (!itemGst || isNaN(itemGst)) itemGst = 18;
+      if (isNaN(itemGst)) itemGst = 18;
 
       addRow(
         it.product_id,
@@ -6698,7 +7452,10 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
         it.model || '',
         itPkg,
         itTrp,
-        itDisc
+        itDisc,
+        false,
+        itDiscMode,
+        itDiscVal
       );
     });
   } else {
@@ -6706,8 +7463,20 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     addRow();
   }
 
+  overlay.querySelector("#mpHeaderMultiSearchBtn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const headerSearchBtn = overlay.querySelector("#mpHeaderMultiSearchBtn");
+    openPurchaseProductFloatingPicker({
+      anchorEl: headerSearchBtn,
+      products: loadedProducts,
+      allowMultiAdd: true,
+      onSelectSingle: (prod) => handleMultiAddProductsToTable([prod], 1, null),
+      onMultiAdd: (chosen, qty) => handleMultiAddProductsToTable(chosen, qty, null)
+    });
+  });
+
   overlay.querySelector("#mpAddRowBtn").addEventListener("click", () => {
-    addRow(null, 1, '', 18, '', '', 0, 0, 0, true);
+    addRow(null, 1, '', 18, '', '', 0, 0, 0, true, 'flat', 0);
   });
   overlay.querySelector("#mpAddQuickProdHeaderBtn").addEventListener("click", () => {
     const curSupId = overlay.querySelector("#mpSupplierId")?.value || null;
@@ -6717,7 +7486,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
         const val = sel.value;
         sel.innerHTML = renderProductOptionsHtml(val);
       });
-      addRow(newP.id, 1, newP.purchase_rate || 0, newP.gst_rate || 18, '', newP.model || '', newP.packaging_charges || 0, newP.transport_expenses || 0, 0, true);
+      addRow(newP.id, 1, newP.purchase_rate || 0, newP.gst_rate || 18, '', newP.model || '', newP.packaging_charges || 0, newP.transport_expenses || 0, 0, true, 'flat', 0);
     }, curSupId);
   });
 
@@ -6734,15 +7503,22 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
     tbody.querySelectorAll("tr").forEach(tr => {
       const prodId = tr.querySelector(".mpProdSel").value;
       if (prodId) {
+        const q = tr.querySelector(".mpQty").value;
+        const r = tr.querySelector(".mpRate").value;
+        const dMode = tr.querySelector(".mpDiscountMode")?.value || 'flat';
+        const dVal = tr.querySelector(".mpDiscountVal")?.value || 0;
+        const discRupees = computePurchaseRowDiscountRupees(q, r, dMode, dVal);
         const totalTd = tr.querySelector(".mpLineTotal");
         const lineTotalNum = totalTd ? parseFloat(totalTd.textContent.replace(/[^\d.-]/g, '')) || 0 : 0;
         items.push({
           product_id: prodId,
           model: tr.querySelector(".mpModelInp") ? tr.querySelector(".mpModelInp").value.trim() : null,
           serial_no: tr.querySelector(".mpSerialNo") ? tr.querySelector(".mpSerialNo").value.trim() : null,
-          quantity: tr.querySelector(".mpQty").value,
-          rate: tr.querySelector(".mpRate").value,
-          discount: tr.querySelector(".mpDiscount") ? tr.querySelector(".mpDiscount").value : 0,
+          quantity: q,
+          rate: r,
+          discount: discRupees,
+          discount_type: dMode,
+          discount_value: parseFloat(dVal) || 0,
           gst_rate: tr.querySelector(".mpGst").value,
           packaging_charges: tr.querySelector(".mpPackaging") ? tr.querySelector(".mpPackaging").value : 0,
           transport_expenses: tr.querySelector(".mpTransport").value,
@@ -6766,6 +7542,9 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
       bill_no: overlay.querySelector("#mpBillNo").value.trim(),
       purchase_date: overlay.querySelector("#mpDate").value,
       subtotal: parseFloat(overlay.querySelector("#mpItemsSubtotalText")?.textContent.replace(/[^\d.-]/g, '') || 0),
+      overall_discount_type: ovDiscModeSel?.value || 'flat',
+      overall_discount_value: parseFloat(ovDiscValInp?.value || 0) || 0,
+      overall_discount_scope: ovDiscScopeSel?.value || 'before_gst',
       round_off: parseFloat(overlay.querySelector("#mpRoundOffInp")?.value || 0) || 0,
       grand_total: parseFloat(overlay.querySelector("#mpGrandTotalInp")?.value || 0) || 0,
       paid_amount: overlay.querySelector("#mpPaidAmt")?.value !== "" ? overlay.querySelector("#mpPaidAmt")?.value : null,
@@ -6787,7 +7566,7 @@ async function openMultiPurchaseEntryModal(onSuccessCallback, editPurchase = nul
       const d = await res.json();
       if (d.success) {
         showToast(d.message || (isEdit ? "Purchase entry updated successfully!" : "Multi-product purchase entry recorded!"), "success");
-        overlay.remove();
+        closeMpOverlay();
         if (onSuccessCallback) onSuccessCallback();
       } else {
         showToast(d.error || (isEdit ? "Purchase update failed" : "Purchase entry failed"), "error");

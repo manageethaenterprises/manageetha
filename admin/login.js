@@ -102,6 +102,10 @@ document.getElementById("loginForm").addEventListener("submit", async function (
   }
 
   errorEl.textContent = "";
+  errorEl.style.color = "";
+  errorEl.style.background = "";
+  errorEl.style.border = "";
+  errorEl.style.padding = "";
   btn.disabled = true;
   btnText.textContent = "Signing in...";
   btnLoader.style.display = "inline";
@@ -205,3 +209,241 @@ if (initDbBtn) {
     }
   });
 }
+
+// ═══════════════════════════════════════
+// FORGOT PASSWORD & EMAIL OTP RESET FLOW
+// ═══════════════════════════════════════
+(function initForgotPasswordFlow() {
+  const loginForm = document.getElementById("loginForm");
+  const fpPanel = document.getElementById("forgotPasswordPanel");
+  const forgotLink = document.getElementById("forgotPasswordLink");
+  const backLink = document.getElementById("backToLoginLink");
+
+  const fpIdentifyForm = document.getElementById("fpIdentifyForm");
+  const fpResetForm = document.getElementById("fpResetForm");
+  const fpIdentifierInp = document.getElementById("fpIdentifier");
+  const fpEmailGroup = document.getElementById("fpEmailGroup");
+  const fpEmailHint = document.getElementById("fpEmailHint");
+  const fpEmailInp = document.getElementById("fpEmail");
+  const fpSendOtpBtn = document.getElementById("fpSendOtpBtn");
+  const fpSentBanner = document.getElementById("fpSentBanner");
+  const fpOtpInp = document.getElementById("fpOtpCode");
+  const fpNewPassInp = document.getElementById("fpNewPassword");
+  const fpConfirmPassInp = document.getElementById("fpConfirmPassword");
+  const fpResetSubmitBtn = document.getElementById("fpResetSubmitBtn");
+  const fpResendOtpBtn = document.getElementById("fpResendOtpBtn");
+  const fpChangeAccountBtn = document.getElementById("fpChangeAccountBtn");
+  const fpMsgBox = document.getElementById("fpMessageBox");
+  const toggleFpNewPass = document.getElementById("toggleFpNewPass");
+
+  if (!loginForm || !fpPanel || !forgotLink) return;
+
+  let activeIdentifier = "";
+  let activeEmail = "";
+
+  function setFpMessage(msg, isSuccess = false) {
+    if (!fpMsgBox) return;
+    fpMsgBox.textContent = msg || "";
+    fpMsgBox.classList.toggle("is-success", Boolean(isSuccess));
+  }
+
+  function resetFpWizard() {
+    if (fpIdentifyForm) fpIdentifyForm.style.display = "block";
+    if (fpResetForm) fpResetForm.style.display = "none";
+    if (fpEmailGroup) fpEmailGroup.style.display = "none";
+    if (fpEmailInp) { fpEmailInp.value = ""; fpEmailInp.required = false; }
+    if (fpOtpInp) fpOtpInp.value = "";
+    if (fpNewPassInp) fpNewPassInp.value = "";
+    if (fpConfirmPassInp) fpConfirmPassInp.value = "";
+    if (fpSendOtpBtn) fpSendOtpBtn.textContent = "Continue & Send OTP";
+    activeEmail = "";
+    setFpMessage("");
+  }
+
+  forgotLink.addEventListener("click", () => {
+    const prefill = (document.getElementById("username")?.value || "").trim();
+    resetFpWizard();
+    if (fpIdentifierInp && prefill) fpIdentifierInp.value = prefill;
+    loginForm.style.display = "none";
+    fpPanel.style.display = "block";
+    fpIdentifierInp?.focus();
+  });
+
+  backLink?.addEventListener("click", () => {
+    fpPanel.style.display = "none";
+    loginForm.style.display = "block";
+    const errEl = document.getElementById("errorMessage");
+    if (errEl) errEl.textContent = "";
+    if (activeIdentifier && document.getElementById("username")) {
+      document.getElementById("username").value = activeIdentifier;
+    }
+    resetFpWizard();
+  });
+
+  fpIdentifierInp?.addEventListener("input", () => {
+    if (fpEmailGroup && fpEmailGroup.style.display !== "none") {
+      fpEmailGroup.style.display = "none";
+      if (fpEmailInp) { fpEmailInp.value = ""; fpEmailInp.required = false; }
+      if (fpSendOtpBtn) fpSendOtpBtn.textContent = "Continue & Send OTP";
+    }
+    setFpMessage("");
+  });
+
+  toggleFpNewPass?.addEventListener("click", function () {
+    if (!fpNewPassInp) return;
+    const isPw = fpNewPassInp.type === "password";
+    fpNewPassInp.type = isPw ? "text" : "password";
+    this.textContent = isPw ? "🙈" : "👁️";
+  });
+
+  fpChangeAccountBtn?.addEventListener("click", () => {
+    resetFpWizard();
+    fpIdentifierInp?.focus();
+  });
+
+  async function requestForgotOtp(useEmail = "") {
+    const identifier = (fpIdentifierInp?.value || "").trim();
+    if (!identifier) {
+      setFpMessage("Please enter your Username, Email, or Phone number.");
+      return;
+    }
+    activeIdentifier = identifier;
+    setFpMessage("");
+    fpSendOtpBtn.disabled = true;
+    const origText = fpSendOtpBtn.textContent;
+    fpSendOtpBtn.textContent = "Sending OTP...";
+
+    try {
+      const payload = { identifier };
+      if (useEmail) payload.email = useEmail;
+
+      const res = await fetch(`${API_BASE}/auth?action=forgot-password-init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Unable to initiate password reset.");
+      }
+
+      if (data.needs_email) {
+        fpEmailGroup.style.display = "block";
+        fpEmailInp.required = true;
+        fpEmailHint.textContent = data.is_superadmin
+          ? "No email is registered for this superadmin account. Enter an authorized Inspenox admin email (info@inspenox.in / inspenox@gmail.com) to receive the OTP:"
+          : "No email address is registered in DB for this username. Please enter your email address to receive the OTP:";
+        fpSendOtpBtn.textContent = "📧 Send OTP to Email";
+        fpEmailInp.focus();
+        return;
+      }
+
+      activeEmail = useEmail;
+      fpIdentifyForm.style.display = "none";
+      fpResetForm.style.display = "block";
+      fpSentBanner.textContent = `✅ ${data.message || `OTP sent to ${data.masked_email}`}`;
+      fpOtpInp?.focus();
+    } catch (err) {
+      setFpMessage(err.message || "Failed to send OTP.");
+      fpSendOtpBtn.textContent = origText;
+    } finally {
+      fpSendOtpBtn.disabled = false;
+    }
+  }
+
+  fpIdentifyForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const isAskingEmail = fpEmailGroup && fpEmailGroup.style.display !== "none";
+    const typedEmail = isAskingEmail ? (fpEmailInp?.value || "").trim() : "";
+    if (isAskingEmail && !typedEmail) {
+      setFpMessage("Please enter your email address.");
+      fpEmailInp?.focus();
+      return;
+    }
+    requestForgotOtp(typedEmail);
+  });
+
+  fpResendOtpBtn?.addEventListener("click", async () => {
+    if (!activeIdentifier) return;
+    fpResendOtpBtn.disabled = true;
+    setFpMessage("Resending OTP...", true);
+    try {
+      const res = await fetch(`${API_BASE}/auth?action=forgot-password-init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: activeIdentifier, ...(activeEmail ? { email: activeEmail } : {}) })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Resend failed");
+      fpSentBanner.textContent = `✅ Fresh OTP sent to ${data.masked_email || "your email"}!`;
+      setFpMessage("");
+    } catch (err) {
+      setFpMessage(err.message);
+    } finally {
+      fpResendOtpBtn.disabled = false;
+    }
+  });
+
+  fpResetForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const otpCode = (fpOtpInp?.value || "").trim();
+    const newPassword = fpNewPassInp?.value || "";
+    const confirmPassword = fpConfirmPassInp?.value || "";
+
+    if (!otpCode) {
+      setFpMessage("Please enter the 6-digit OTP sent to your email.");
+      return;
+    }
+    if (newPassword.length < 6) {
+      setFpMessage("New password must be at least 6 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setFpMessage("New password and confirm password do not match.");
+      return;
+    }
+
+    setFpMessage("");
+    fpResetSubmitBtn.disabled = true;
+    fpResetSubmitBtn.textContent = "Resetting...";
+
+    try {
+      const res = await fetch(`${API_BASE}/auth?action=forgot-password-reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identifier: activeIdentifier,
+          otp_code: otpCode,
+          new_password: newPassword,
+          confirm_password: confirmPassword
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to reset password.");
+      }
+
+      setFpMessage(data.message || "Password reset successfully! Redirecting to Sign In...", true);
+      setTimeout(() => {
+        fpPanel.style.display = "none";
+        loginForm.style.display = "block";
+        const uInp = document.getElementById("username");
+        const pInp = document.getElementById("password");
+        if (uInp && activeIdentifier) uInp.value = activeIdentifier;
+        if (pInp) { pInp.value = ""; pInp.focus(); }
+        const errEl = document.getElementById("errorMessage");
+        if (errEl) {
+          errEl.style.color = "#10b981";
+          errEl.textContent = "✅ Password reset! Sign in with your new password.";
+        }
+        resetFpWizard();
+      }, 1200);
+    } catch (err) {
+      setFpMessage(err.message || "Failed to reset password.");
+    } finally {
+      fpResetSubmitBtn.disabled = false;
+      fpResetSubmitBtn.textContent = "✅ Reset Password";
+    }
+  });
+})();

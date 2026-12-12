@@ -380,6 +380,108 @@ body {
   text-align: center;
   margin-top: 24px;
 }
+
+/* Forgot Password UI */
+.form-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.form-label-row label {
+  margin-bottom: 0;
+}
+.forgot-link {
+  background: none;
+  border: none;
+  color: var(--primary-light);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  font-family: inherit;
+  transition: color 0.15s ease;
+}
+.forgot-link:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+[data-theme="light"] .forgot-link {
+  color: var(--primary);
+}
+.fp-header {
+  margin-bottom: 16px;
+  text-align: center;
+}
+.fp-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text1);
+  margin-bottom: 4px;
+}
+.fp-subtitle {
+  font-size: 12.5px;
+  color: var(--text3);
+  line-height: 1.45;
+}
+.fp-hint {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #f59e0b;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  line-height: 1.45;
+}
+[data-theme="light"] .fp-hint {
+  color: #b45309;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.fp-banner {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #34d399;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 14px;
+  text-align: center;
+  line-height: 1.45;
+}
+[data-theme="light"] .fp-banner {
+  color: #047857;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+.fp-actions-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+}
+.fp-back-link {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text2);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: var(--transition);
+}
+.fp-back-link:hover {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+#fpMessageBox.is-success {
+  color: #10b981;
+}
 .login-footer p {
   font-size: 12px;
   color: var(--text3);

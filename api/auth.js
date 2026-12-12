@@ -1,9 +1,15 @@
 const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const { handleSettings } = require("../shared/settingsHandler");
+const {
+  handleSettings,
+  ensureSettingsTables,
+  maskEmail,
+  sendPasswordResetOtpMail
+} = require("../shared/settingsHandler");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 const {
+  ALLOWED_SECURITY_EMAILS,
   getClientIp,
   isAuthorizedSecuritySuperadmin,
   SECURITY_ONLY_MENU_KEYS,
@@ -517,6 +523,315 @@ function getISTTime(d = new Date()) {
       return res.status(200).json({ success: true, message: "Password changed successfully" });
     } catch (error) {
       return res.status(500).json({ error: "Failed to change password", details: error.message });
+    }
+  }
+
+  // ═══════════════ FORGOT PASSWORD: STEP 1 (CHECK USER / ASK EMAIL IF MISSING / SEND OTP) ═══════════════
+  else if (action === "forgot-password-init") {
+    if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+
+    try {
+      const identifier = String(req.body?.identifier || req.body?.username || "").trim();
+      const providedEmail = String(req.body?.email || "").trim().toLowerCase();
+      if (!identifier) {
+        return res.status(400).json({ error: "Please enter your Username, Email, or Phone number." });
+      }
+
+      const clientIp = getClientIp(req);
+      const userAgent = req.headers?.["user-agent"] || "";
+
+      const blockStatus = await checkLoginBlocked(sql, clientIp, identifier);
+      if (blockStatus.blocked) {
+        await logLoginAudit(sql, {
+          usernameAttempted: identifier,
+          eventType: "login_blocked",
+          ip: clientIp,
+          ua: userAgent,
+          reason: "Forgot password blocked due to IP lockout"
+        });
+        return res.status(429).json({
+          error: `Requests blocked for IP ${clientIp} due to repeated failed attempts. Contact your Superadmin to unblock.`,
+          blocked: true
+        });
+      }
+
+      const userRows = await sql`
+        SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id, u.employee_id,
+               e.email AS employee_email, c.name AS company_name
+        FROM users u
+        LEFT JOIN employees e ON u.employee_id = e.id
+        LEFT JOIN companies c ON u.company_id = c.id
+        WHERE (
+          LOWER(TRIM(u.username)) = LOWER(TRIM(${identifier}))
+          OR LOWER(TRIM(COALESCE(u.phone, ''))) = LOWER(TRIM(${identifier}))
+          OR LOWER(TRIM(COALESCE(u.email, ''))) = LOWER(TRIM(${identifier}))
+        )
+          AND u.is_active = true
+        LIMIT 1
+      `;
+
+      if (userRows.length === 0) {
+        const failRes = await recordLoginFailure(sql, {
+          ip: clientIp,
+          identifier,
+          reason: "Forgot password: account not found",
+          ua: userAgent
+        });
+        if (failRes.blockedNow) {
+          return res.status(429).json({
+            error: `Too many wrong attempts. IP ${clientIp} is now blocked.`,
+            blocked: true
+          });
+        }
+        return res.status(404).json({ error: "Account not found. Please verify your Username, Email, or Phone." });
+      }
+
+      const curUser = userRows[0];
+      const existingEmail = String(curUser.email || "").trim() || String(curUser.employee_email || "").trim();
+
+      let targetEmail = existingEmail;
+      let emailWasMissing = false;
+
+      if (!targetEmail) {
+        emailWasMissing = true;
+        if (!providedEmail) {
+          return res.status(200).json({
+            success: true,
+            needs_email: true,
+            username: curUser.username,
+            is_superadmin: String(curUser.role || "").toLowerCase() === "superadmin",
+            message: "No email address is saved on this account. Please enter your email address to receive the OTP."
+          });
+        }
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(providedEmail)) {
+          return res.status(400).json({ error: "Please enter a valid email address." });
+        }
+
+        // Prevent unauthenticated takeover of a blank-email superadmin account by arbitrary external emails
+        if (String(curUser.role || "").toLowerCase() === "superadmin" && !ALLOWED_SECURITY_EMAILS.includes(providedEmail)) {
+          return res.status(403).json({
+            error: "For security, superadmin accounts without a saved email can only verify via info@inspenox.in or inspenox@gmail.com."
+          });
+        }
+
+        const dupEmail = await sql`
+          SELECT id FROM users
+          WHERE LOWER(TRIM(email)) = LOWER(TRIM(${providedEmail})) AND id != ${curUser.id} AND is_active = true
+          LIMIT 1
+        `;
+        if (dupEmail.length > 0) {
+          return res.status(400).json({ error: "This email address is already registered to another user account." });
+        }
+
+        targetEmail = providedEmail;
+      }
+
+      await ensureSettingsTables(sql);
+
+      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+      await sql`UPDATE password_reset_otps SET is_used = true WHERE user_id = ${curUser.id} AND is_used = false`;
+      await sql`
+        INSERT INTO password_reset_otps (user_id, email, otp_code, attempts, expires_at, is_used)
+        VALUES (${curUser.id}, ${targetEmail}, ${otpCode}, 0, ${expiresAt}, false)
+      `;
+
+      await sendPasswordResetOtpMail(sql, {
+        companyId: curUser.company_id,
+        userId: curUser.id,
+        username: curUser.username,
+        fullName: curUser.full_name,
+        companyName: curUser.company_name,
+        targetEmail,
+        otpCode
+      });
+
+      await logLoginAudit(sql, {
+        userId: curUser.id,
+        usernameAttempted: curUser.username,
+        companyId: curUser.company_id,
+        role: curUser.role,
+        eventType: "otp_sent",
+        ip: clientIp,
+        ua: userAgent,
+        reason: `Forgot password OTP sent to ${maskEmail(targetEmail)}`
+      });
+
+      return res.status(200).json({
+        success: true,
+        needs_email: false,
+        username: curUser.username,
+        masked_email: maskEmail(targetEmail),
+        email_was_missing: emailWasMissing,
+        message: `OTP sent successfully to ${maskEmail(targetEmail)}. Check your inbox or spam folder.`
+      });
+    } catch (error) {
+      console.error("forgot-password-init error:", error);
+      return res.status(error.code === "SMTP_NOT_CONFIGURED" ? 400 : 500).json({
+        error: error.message || "Failed to send password reset OTP."
+      });
+    }
+  }
+
+  // ═══════════════ FORGOT PASSWORD: STEP 2 (VERIFY OTP & RESET PASSWORD) ═══════════════
+  else if (action === "forgot-password-reset") {
+    if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+
+    try {
+      const identifier = String(req.body?.identifier || req.body?.username || "").trim();
+      const cleanOtp = String(req.body?.otp_code || "").trim();
+      const newPassword = String(req.body?.new_password || "");
+      const confirmPassword = String(req.body?.confirm_password || "");
+
+      if (!identifier) return res.status(400).json({ error: "Username / Email / Phone is required." });
+      if (!cleanOtp) return res.status(400).json({ error: "Please enter the 6-digit OTP code." });
+      if (!newPassword || newPassword.length < 6) {
+        return res.status(400).json({ error: "New password must be at least 6 characters long." });
+      }
+      if (newPassword !== confirmPassword) {
+        return res.status(400).json({ error: "New password and Confirm password do not match." });
+      }
+
+      const clientIp = getClientIp(req);
+      const userAgent = req.headers?.["user-agent"] || "";
+
+      const blockStatus = await checkLoginBlocked(sql, clientIp, identifier);
+      if (blockStatus.blocked) {
+        return res.status(429).json({
+          error: `Requests blocked for IP ${clientIp} due to too many failed attempts. Contact your Superadmin to unblock.`,
+          blocked: true
+        });
+      }
+
+      const userRows = await sql`
+        SELECT u.*, e.email AS employee_email
+        FROM users u
+        LEFT JOIN employees e ON u.employee_id = e.id
+        WHERE (
+          LOWER(TRIM(u.username)) = LOWER(TRIM(${identifier}))
+          OR LOWER(TRIM(COALESCE(u.phone, ''))) = LOWER(TRIM(${identifier}))
+          OR LOWER(TRIM(COALESCE(u.email, ''))) = LOWER(TRIM(${identifier}))
+        )
+          AND u.is_active = true
+        LIMIT 1
+      `;
+      if (userRows.length === 0) {
+        return res.status(404).json({ error: "Account not found." });
+      }
+      const curUser = userRows[0];
+
+      await ensureSettingsTables(sql);
+      const otpRows = await sql`
+        SELECT * FROM password_reset_otps
+        WHERE user_id = ${curUser.id} AND is_used = false
+        ORDER BY id DESC
+        LIMIT 1
+      `;
+
+      if (otpRows.length === 0) {
+        return res.status(400).json({ error: "No active OTP request found. Please click 'Send OTP' again." });
+      }
+
+      const otpRecord = otpRows[0];
+      if (new Date(otpRecord.expires_at) <= new Date()) {
+        await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+        return res.status(400).json({ error: "OTP has expired. Please request a new OTP code." });
+      }
+
+      const curAttempts = parseInt(otpRecord.attempts, 10) || 0;
+      if (curAttempts >= 5) {
+        await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+        return res.status(429).json({ error: "Too many wrong OTP attempts. Please request a fresh OTP." });
+      }
+
+      if (otpRecord.otp_code !== cleanOtp) {
+        const nextAtt = curAttempts + 1;
+        await sql`
+          UPDATE password_reset_otps
+          SET attempts = ${nextAtt}, is_used = ${nextAtt >= 5}
+          WHERE id = ${otpRecord.id}
+        `;
+        const failRes = await recordLoginFailure(sql, {
+          ip: clientIp,
+          identifier: curUser.username,
+          userId: curUser.id,
+          companyId: curUser.company_id,
+          role: curUser.role,
+          reason: `Wrong Forgot-Password OTP (${nextAtt}/5)`,
+          ua: userAgent
+        });
+        if (failRes.blockedNow) {
+          return res.status(429).json({
+            error: `Too many failed attempts. IP ${clientIp} is now blocked.`,
+            blocked: true
+          });
+        }
+        return res.status(400).json({ error: `Invalid OTP code (${5 - nextAtt} attempt(s) remaining).` });
+      }
+
+      const hash = await bcrypt.hash(newPassword, 10);
+      const hadEmailInUsers = Boolean(curUser.email && String(curUser.email).trim() !== "");
+      let emailSaved = false;
+
+      if (!hadEmailInUsers && otpRecord.email) {
+        const dup = await sql`
+          SELECT id FROM users
+          WHERE LOWER(TRIM(email)) = LOWER(TRIM(${otpRecord.email})) AND id != ${curUser.id} AND is_active = true
+          LIMIT 1
+        `;
+        if (dup.length === 0) {
+          await sql`
+            UPDATE users SET password_hash = ${hash}, email = ${otpRecord.email}
+            WHERE id = ${curUser.id}
+          `;
+          emailSaved = true;
+          if (curUser.employee_id) {
+            try {
+              await sql`
+                UPDATE employees SET email = ${otpRecord.email}
+                WHERE id = ${curUser.employee_id} AND (email IS NULL OR TRIM(email) = '')
+              `;
+            } catch (_) {}
+          }
+        } else {
+          await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${curUser.id}`;
+        }
+      } else {
+        await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${curUser.id}`;
+      }
+
+      await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+
+      await logLoginAudit(sql, {
+        userId: curUser.id,
+        usernameAttempted: curUser.username,
+        companyId: curUser.company_id,
+        role: curUser.role,
+        eventType: "otp_verified",
+        ip: clientIp,
+        ua: userAgent,
+        reason: `Password reset via Forgot Password OTP (${maskEmail(otpRecord.email)})`
+      });
+
+      try {
+        await sql`
+          INSERT INTO audit_logs (company_id, user_id, action, module, entity, record_id, ip_address)
+          VALUES (${curUser.company_id}, ${curUser.id}, 'forgot_password_reset_otp', 'auth', 'users', ${curUser.id}, ${clientIp})
+        `;
+      } catch (_) {}
+
+      return res.status(200).json({
+        success: true,
+        email_saved: emailSaved,
+        message: emailSaved
+          ? `Password reset and email (${maskEmail(otpRecord.email)}) saved! You can now sign in.`
+          : "Password reset successfully! You can now sign in with your new password."
+      });
+    } catch (error) {
+      console.error("forgot-password-reset error:", error);
+      return res.status(500).json({ error: "Failed to reset password", details: error.message });
     }
   }
 

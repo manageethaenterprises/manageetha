@@ -1,5 +1,6 @@
 const { getSQL } = require("./db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
+const { getInspenoxGmailConfig } = require("./securityMonitor");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
@@ -33,11 +34,13 @@ async function ensureSettingsTables(sql) {
         user_id INT REFERENCES users(id) ON DELETE CASCADE,
         email VARCHAR(255) NOT NULL,
         otp_code VARCHAR(10) NOT NULL,
+        attempts INT DEFAULT 0,
         expires_at TIMESTAMP NOT NULL,
         is_used BOOLEAN DEFAULT false,
         created_at TIMESTAMP DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE password_reset_otps ADD COLUMN IF NOT EXISTS attempts INT DEFAULT 0;`;
     await sql`CREATE INDEX IF NOT EXISTS idx_reset_otps_user ON password_reset_otps(user_id, otp_code, is_used);`;
   } catch (_) {}
 }
@@ -623,6 +626,106 @@ async function handleSettings(req, res) {
   }
 }
 
+async function sendPasswordResetOtpMail(sql, { companyId, userId, username, fullName, companyName, targetEmail, otpCode }) {
+  const compName = companyName || "Business ERP Suite";
+  const displayName = fullName || username || "User";
+  const smtp = await getSmtpConfigForCompany(sql, companyId);
+
+  let transporter = null;
+  let fromAddr = "";
+  let smtpId = null;
+
+  if (smtp && smtp.smtp_host) {
+    transporter = createTransporter(smtp);
+    fromAddr = smtp.from_name ? `"${smtp.from_name}" <${smtp.from_email}>` : smtp.from_email;
+    smtpId = smtp.id || null;
+  } else {
+    const gmailCfg = await getInspenoxGmailConfig(sql);
+    if (gmailCfg && gmailCfg.pass) {
+      transporter = nodemailer.createTransport({
+        host: "smtp.gmail.com",
+        port: 465,
+        secure: true,
+        auth: { user: gmailCfg.user, pass: gmailCfg.pass },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000
+      });
+      fromAddr = `"${compName} Security" <${gmailCfg.user}>`;
+    }
+  }
+
+  if (!transporter) {
+    const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP or INSPENOX_GMAIL_APP_PASSWORD.");
+    err.code = "SMTP_NOT_CONFIGURED";
+    throw err;
+  }
+
+  const htmlBody = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #1e293b; }
+        .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
+        .header { background: linear-gradient(135deg, #1e3a8a, #2563eb); color: #ffffff; padding: 24px 28px; text-align: center; }
+        .content { padding: 28px; }
+        .otp-box { background: #f1f5f9; border: 2px dashed #93c5fd; border-radius: 8px; padding: 18px; text-align: center; margin: 22px 0; }
+        .otp-number { font-size: 34px; font-weight: 800; letter-spacing: 8px; color: #1d4ed8; font-family: monospace; }
+        .footer { background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px; text-align: center; font-size: 11px; color: #64748b; }
+      </style>
+    </head>
+    <body>
+      <div class="card">
+        <div class="header">
+          <h2 style="margin:0;font-size:20px;font-weight:700;">${compName}</h2>
+          <div style="font-size:12px;opacity:0.85;margin-top:4px;">Password Recovery &amp; Verification</div>
+        </div>
+        <div class="content">
+          <p style="font-size:15px;margin-top:0;">Hello <strong>${displayName}</strong>,</p>
+          <p style="font-size:13.5px;color:#475569;line-height:1.5;">
+            We received a request to reset the password for account (<strong>${username}</strong>). Use the verification code below:
+          </p>
+          <div class="otp-box">
+            <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Your One-Time Password (OTP)</div>
+            <div class="otp-number">${otpCode}</div>
+            <div style="font-size:11px;color:#dc2626;font-weight:600;margin-top:6px;">⏱️ Valid for 10 minutes only</div>
+          </div>
+          <p style="font-size:12.5px;color:#64748b;line-height:1.4;">
+            If you did not request a password reset, please ignore this email and contact your administrator.
+          </p>
+        </div>
+        <div class="footer">
+          <p style="margin:0 0 10px 0;">Automated security email from ${compName} ERP.</p>
+          <div style="padding-top:10px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;">
+            ⚡ Powered by <a href="https://inspenox.in/products/business-suite" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;font-weight:700;">inspenox Business Suite</a>
+          </div>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+
+  await transporter.sendMail({
+    from: fromAddr,
+    to: targetEmail,
+    subject: `🔐 Your Password Reset OTP: ${otpCode} — ${compName}`,
+    html: htmlBody,
+    text: `Your password reset OTP for ${username} is ${otpCode}. Valid for 10 minutes.`
+  });
+
+  try {
+    await sql`
+      INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status)
+      VALUES (${companyId || null}, ${userId || null}, ${smtpId}, ${fromAddr}, ${targetEmail}, 'Password Reset OTP', 'OTP Code Sent', 'sent')
+    `;
+  } catch (_) {}
+}
+
 module.exports = {
-  handleSettings
+  handleSettings,
+  ensureSettingsTables,
+  maskEmail,
+  sendPasswordResetOtpMail
 };

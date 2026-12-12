@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
   <link rel="shortcut icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/admin/login.css">
+  <link rel="stylesheet" href="/admin/login.css?v=20261212_v1">
 </head>
 <body>
   <div class="login-container">
@@ -45,7 +45,10 @@
         </div>
 
         <div class="form-group">
-          <label for="password">Password</label>
+          <div class="form-label-row">
+            <label for="password">Password</label>
+            <button type="button" class="forgot-link" id="forgotPasswordLink">Forgot Password?</button>
+          </div>
           <div class="input-wrapper">
             <span class="input-icon">🔒</span>
             <input type="password" id="password" name="password" placeholder="Enter your password" required autocomplete="current-password">
@@ -60,6 +63,79 @@
           <span class="btn-loader" style="display:none;">⏳</span>
         </button>
       </form>
+
+      <!-- FORGOT PASSWORD / OTP RESET PANEL -->
+      <div id="forgotPasswordPanel" style="display:none;">
+        <div class="fp-header">
+          <div class="fp-title">🔐 Reset Your Password</div>
+          <div class="fp-subtitle" id="fpStepSubtitle">Enter your Username, Email, or Phone to receive an OTP on email.</div>
+        </div>
+
+        <!-- Stage 1: Identify Account (+ ask email if missing in DB) -->
+        <form id="fpIdentifyForm" autocomplete="off">
+          <div class="form-group">
+            <label for="fpIdentifier">Username / Email / Phone</label>
+            <div class="input-wrapper">
+              <span class="input-icon">👤</span>
+              <input type="text" id="fpIdentifier" placeholder="Enter your username, email, or phone" required>
+            </div>
+          </div>
+
+          <div class="form-group" id="fpEmailGroup" style="display:none;">
+            <div class="fp-hint" id="fpEmailHint">No email found for this user. Enter your email to receive the OTP:</div>
+            <label for="fpEmail">Email Address</label>
+            <div class="input-wrapper">
+              <span class="input-icon">✉️</span>
+              <input type="email" id="fpEmail" placeholder="Enter your email address">
+            </div>
+          </div>
+
+          <button type="submit" class="login-btn" id="fpSendOtpBtn">Continue &amp; Send OTP</button>
+        </form>
+
+        <!-- Stage 2: Enter OTP & Set New Password -->
+        <form id="fpResetForm" style="display:none;" autocomplete="off">
+          <div class="fp-banner" id="fpSentBanner"></div>
+
+          <div class="form-group">
+            <label for="fpOtpCode">6-Digit Email OTP</label>
+            <div class="input-wrapper">
+              <span class="input-icon">🔑</span>
+              <input type="text" id="fpOtpCode" maxlength="8" inputmode="numeric" placeholder="Enter 6-digit OTP" required>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="fpNewPassword">New Password</label>
+            <div class="input-wrapper">
+              <span class="input-icon">🔒</span>
+              <input type="password" id="fpNewPassword" placeholder="Minimum 6 characters" required autocomplete="new-password">
+              <button type="button" class="toggle-password" id="toggleFpNewPass">👁️</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="fpConfirmPassword">Confirm New Password</label>
+            <div class="input-wrapper">
+              <span class="input-icon">🔒</span>
+              <input type="password" id="fpConfirmPassword" placeholder="Re-enter new password" required autocomplete="new-password">
+            </div>
+          </div>
+
+          <button type="submit" class="login-btn" id="fpResetSubmitBtn">✅ Reset Password</button>
+
+          <div class="fp-actions-row">
+            <button type="button" class="forgot-link" id="fpResendOtpBtn">🔄 Resend OTP</button>
+            <button type="button" class="forgot-link" id="fpChangeAccountBtn">✏️ Change Username</button>
+          </div>
+        </form>
+
+        <div class="error-message" id="fpMessageBox"></div>
+
+        <div style="text-align:center;margin-top:12px;">
+          <button type="button" class="fp-back-link" id="backToLoginLink">← Back to Sign In</button>
+        </div>
+      </div>
 
       <!-- <div class="divider">
         <span>OR</span>
@@ -84,6 +160,6 @@
     </div>
   </div>
 
-  <script src="/admin/login.js"></script>
+  <script src="/admin/login.js?v=20261212_v1"></script>
 </body>
 </html>

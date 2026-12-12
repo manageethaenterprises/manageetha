@@ -244,7 +244,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
             AND (
               ${searchPat === null}
               OR COALESCE(sj.job_number, '') ILIKE ${searchPat}
-              OR COALESCE(cust.name, sj.customer_name, '') ILIKE ${searchPat}
+              OR COALESCE(cust.name, '') ILIKE ${searchPat}
               OR COALESCE(sj.serial_number, '') ILIKE ${searchPat}
               OR COALESCE(p.name, '') ILIKE ${searchPat}
               OR COALESCE(m.name, '') ILIKE ${searchPat}
@@ -282,7 +282,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
           AND (
             ${searchPat === null}
             OR COALESCE(sj.job_number, '') ILIKE ${searchPat}
-            OR COALESCE(cust.name, sj.customer_name, '') ILIKE ${searchPat}
+            OR COALESCE(cust.name, '') ILIKE ${searchPat}
             OR COALESCE(sj.serial_number, '') ILIKE ${searchPat}
             OR COALESCE(p.name, '') ILIKE ${searchPat}
             OR COALESCE(m.name, '') ILIKE ${searchPat}

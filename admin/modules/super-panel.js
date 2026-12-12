@@ -4,6 +4,8 @@
 // Role & Menu Mappings, User Accounts, Work Management
 // ═══════════════════════════════════════════════════
 
+const SEC_OTP_STORAGE_KEY = "erp_sec_otp_token";
+
 window.renderSuperPanelModule = async function (tabKey, container) {
   if (tabKey === "dashboard" || tabKey === "sa_dashboard") {
     await renderSuperDashboard(container);
@@ -25,20 +27,6 @@ window.renderSuperPanelModule = async function (tabKey, container) {
     await renderSuperpanelUI(container, tabKey);
   }
 };
-
-if (window.registerModuleRoute) {
-  window.registerModuleRoute(
-    [
-      "dashboard", "superpanel", "companies", "work_management", "work_schedule",
-      "sa_dashboard", "sa_superpanel", "sa_companies", "sa_menu_mapping", "sa_users", "sa_controls",
-      "sa_work_mgmt", "sa_work_schedule", "sa_inventory_stock",
-      "sa_login_logs", "login_logs", "security_logs",
-      "sa_server_monitor", "server_monitor", "api_monitor",
-      "companiesTab", "menuMappingTab", "usersTab", "controlsTab"
-    ],
-    window.renderSuperPanelModule
-  );
-}
 
 // ═══════════════════════════════════════════════════
 // 1. SUPERADMIN DASHBOARD
@@ -3527,8 +3515,6 @@ async function renderWorkScheduleUI(container) {
 // Protected by Inspenox Email + One-Time Gmail OTP (info@inspenox.in / inspenox@gmail.com)
 // ═══════════════════════════════════════════════════════════════════════════
 
-const SEC_OTP_STORAGE_KEY = "erp_sec_otp_token";
-
 function getSecurityOtpToken() {
   return sessionStorage.getItem(SEC_OTP_STORAGE_KEY) || "";
 }
@@ -4664,4 +4650,18 @@ async function renderServerMonitorPage(container) {
       await reloadAllMonitor();
     }
   });
+}
+
+if (window.registerModuleRoute) {
+  window.registerModuleRoute(
+    [
+      "dashboard", "superpanel", "companies", "work_management", "work_schedule",
+      "sa_dashboard", "sa_superpanel", "sa_companies", "sa_menu_mapping", "sa_users", "sa_controls",
+      "sa_work_mgmt", "sa_work_schedule", "sa_inventory_stock",
+      "sa_login_logs", "login_logs", "security_logs",
+      "sa_server_monitor", "server_monitor", "api_monitor",
+      "companiesTab", "menuMappingTab", "usersTab", "controlsTab"
+    ],
+    window.renderSuperPanelModule
+  );
 }

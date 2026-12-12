@@ -168,12 +168,15 @@ async function sendSecurityOtpEmail(sql, targetEmail, otpCode, actorUsername = "
     throw err;
   }
 
+  // Security & Server Monitor OTP must always originate strictly from inspenox@gmail.com
+  const senderAddress = "inspenox@gmail.com";
+
   const transporter = nodemailer.createTransport({
     host: "smtp.gmail.com",
     port: 465,
     secure: true,
     auth: {
-      user: cfg.user,
+      user: senderAddress,
       pass: cfg.pass
     },
     connectionTimeout: 10000,
@@ -204,7 +207,7 @@ async function sendSecurityOtpEmail(sql, targetEmail, otpCode, actorUsername = "
   `;
 
   await transporter.sendMail({
-    from: `"Inspenox Security Guard" <${cfg.user}>`,
+    from: `"Inspenox Security Guard" <${senderAddress}>`,
     to: targetEmail,
     subject: `🔐 Inspenox Security Monitor OTP: ${otpCode}`,
     html: htmlBody,

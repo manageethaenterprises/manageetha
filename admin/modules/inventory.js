@@ -856,6 +856,7 @@ async function loadProductsSubTab() {
         <button class="btn btn-secondary" id="importExcelBtn">📥 Import Excel / CSV</button>
         <button class="btn btn-secondary" id="printBarcodeLabelsBtn" title="Print Barcode Stickers (Thermal & A4 Sheets)" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;">🏷️ Barcode Labels</button>
         <button class="btn btn-outline" id="syncProdSuppliersBranchesBtn" title="Sync shared assigned suppliers across all matching products in other branches of the same company" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">🔄 Sync Suppliers to Branches</button>
+        <button class="btn btn-secondary" id="deletedProdBtn" title="View & recover deleted inventory products with their original SKU codes" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">🗑️ Deleted Items</button>
         <button class="btn btn-primary" id="addProdBtn">+ Add New Product</button>
       </div>
     </div>
@@ -1508,7 +1509,7 @@ async function loadProductsSubTab() {
       tb.querySelectorAll(".deleteProdBtn").forEach(btn => {
         btn.addEventListener("click", async () => {
           const p = (pageItems || []).find(x => x.id == btn.dataset.id);
-          if (!confirm(`Are you sure you want to delete product '${p?.name || 'Item'}' from inventory catalog?`)) return;
+          if (!confirm(`Are you sure you want to delete product '${p?.name || 'Item'}' (${p?.sku || ''})?\nExisting SKU codes on all other products will NOT be shifted so printed barcodes stay intact.`)) return;
           if (btn.disabled) return;
           const origHtml = btn.innerHTML;
           btn.disabled = true;
@@ -1520,7 +1521,7 @@ async function loadProductsSubTab() {
             });
             const d = await r.json();
             if (d.success) {
-              showToast(d.message || "Product deleted", "success");
+              showToast(d.message || "Product deleted cleanly (SKU codes preserved)", "success");
               fetchProducts(false);
             } else {
               showToast(d.error || "Failed to delete product", "error");
@@ -1573,23 +1574,23 @@ async function loadProductsSubTab() {
     const btn = document.getElementById("realignSkuBtn");
     const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
     const compParam = (selComp && selComp !== 'all') ? `&company_id=${selComp}` : '';
-    setButtonLoading(btn, true, "Adjusting SKUs...");
+    setButtonLoading(btn, true, "Checking SKUs...");
     try {
-      const res = await fetch(`${API_BASE}/inventory?action=realign-skus${compParam}`, {
+      const res = await fetch(`${API_BASE}/inventory?action=repair-duplicate-skus${compParam}`, {
         method: "POST",
         headers: authHeaders()
       });
       const data = await res.json();
       if (data.success) {
-        showToast(data.message || "SKUs adjusted successfully!", "success");
+        showToast(data.message || "Duplicate SKUs checked successfully!", "success");
         await fetchProducts(false);
       } else {
-        showToast(data.error || "Failed to adjust SKUs", "error");
+        showToast(data.error || "Failed to repair SKUs", "error");
       }
     } catch (e) {
       showToast("Error: " + e.message, "error");
     } finally {
-      setButtonLoading(btn, false, "🔄 Adjust SKUs (From 1)");
+      setButtonLoading(btn, false, "🔧 Repair Duplicate SKUs");
     }
   });
 
@@ -1754,6 +1755,11 @@ async function loadProductsSubTab() {
     } finally {
       setButtonLoading(btn, false, "🔄 Sync Suppliers to Branches");
     }
+  });
+
+  on("deletedProdBtn", "click", () => {
+    const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
+    openDeletedProductsModal(selComp, () => fetchProducts(false));
   });
 
   on("addProdBtn", "click", function () {
@@ -11905,3 +11911,141 @@ function printEntityLedgerStatement(data) {
 window.openEntityLedgerModal = openEntityLedgerModal;
 window.openEntityLedgerEntryModal = openEntityLedgerEntryModal;
 window.printEntityLedgerStatement = printEntityLedgerStatement;
+
+function openDeletedProductsModal(companyId = "all", onRecovered = null) {
+  let overlay = document.getElementById("deletedProdModal");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "deletedProdModal";
+    overlay.className = "modal-overlay";
+    overlay.style.cssText = "display:none;z-index:1060;";
+    document.body.appendChild(overlay);
+  }
+
+  overlay.innerHTML = `
+    <div class="modal-box" style="max-width:960px;width:96%;">
+      <div class="modal-header">
+        <h3>🗑️ Deleted Inventory Items &amp; SKU Recovery</h3>
+        <button class="modal-close" id="deletedProdCloseBtn">&times;</button>
+      </div>
+      <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap;">
+          <div style="font-size:12px;color:var(--text2);">Recover deleted items with their original SKU codes so printed barcode stickers remain valid.</div>
+          <input type="text" id="deletedProdSearchInp" class="form-input" placeholder="🔍 Search deleted SKU, name, serial, brand..." style="width:270px;font-size:12.5px;padding:6px 10px;">
+        </div>
+        <div class="table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Original SKU</th>
+                <th>Product Name</th>
+                <th>Brand / Model</th>
+                <th>Serial No.</th>
+                <th>Branch</th>
+                <th>Stock</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="deletedProdTableBody">
+              <tr><td colspan="7" style="text-align:center;padding:20px;"><div class="spinner"></div> Loading deleted items...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px 0;flex-wrap:wrap;gap:8px;">
+          <div id="deletedProdInfo"></div>
+          <div id="deletedProdPagination" class="pagination"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="deletedProdDoneBtn">Close</button>
+      </div>
+    </div>
+  `;
+  overlay.style.display = "flex";
+
+  const closeModal = () => { overlay.style.display = "none"; };
+  overlay.querySelector("#deletedProdCloseBtn")?.addEventListener("click", closeModal);
+  overlay.querySelector("#deletedProdDoneBtn")?.addEventListener("click", closeModal);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) closeModal();
+  });
+
+  const compParam = (companyId && companyId !== "all") ? `&company_id=${encodeURIComponent(companyId)}` : "&company_id=all";
+  let searchTimer = null;
+
+  const deletedPager = window.createServerPagedTable({
+    tbody: "deletedProdTableBody",
+    paginationContainer: "deletedProdPagination",
+    infoContainer: "deletedProdInfo",
+    pageSize: 10,
+    emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text3);">No deleted inventory items found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const q = (document.getElementById("deletedProdSearchInp")?.value || "").trim();
+      const res = await fetch(`${API_BASE}/inventory?action=deleted-products-list${compParam}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, {
+        headers: authHeaders(),
+        signal
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to load deleted products");
+      return {
+        items: data.products || [],
+        total: data.pagination?.total ?? (data.products || []).length,
+        meta: data
+      };
+    },
+    renderRow: (p) => `
+      <tr>
+        <td><span class="badge badge-purple">${esc(p.original_sku || p.sku || ("SKU-" + p.id))}</span></td>
+        <td style="font-weight:600;color:var(--text1);">${esc(p.name || "")}</td>
+        <td><span style="font-size:12px;color:var(--text2);">${esc(p.brand || "—")}${p.model ? ` / ${esc(p.model)}` : ""}</span></td>
+        <td><span class="badge badge-neutral" style="font-family:monospace;">${esc(p.serial_no || "—")}</span></td>
+        <td><span class="badge badge-outline">${esc(p.company_name || "Main")}</span></td>
+        <td>${parseInt(p.current_stock || 0, 10)}</td>
+        <td>
+          <button type="button" class="btn btn-sm btn-success recoverProdBtn" data-id="${p.id}" data-name="${esc(p.name || "")}" data-sku="${esc(p.original_sku || p.sku || "")}" style="font-weight:600;">
+            ♻️ Recover
+          </button>
+        </td>
+      </tr>
+    `,
+    onRender: () => {
+      const tb = document.getElementById("deletedProdTableBody");
+      if (!tb) return;
+      tb.querySelectorAll(".recoverProdBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const pId = btn.dataset.id;
+          const pName = btn.dataset.name;
+          const pSku = btn.dataset.sku;
+          if (!pId || btn.disabled) return;
+          setButtonLoading(btn, true, "Recovering...");
+          try {
+            const res = await fetch(`${API_BASE}/inventory?action=product-recover&id=${pId}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const data = await res.json();
+            if (data.success) {
+              showToast(data.message || `Recovered ${pName} (${pSku})`, "success");
+              await deletedPager.reload(deletedPager.getCurrentPage());
+              if (typeof onRecovered === "function") onRecovered();
+            } else {
+              showToast(data.error || "Failed to recover product", "error");
+              setButtonLoading(btn, false, "♻️ Recover");
+            }
+          } catch (err) {
+            showToast("Recover error: " + err.message, "error");
+            setButtonLoading(btn, false, "♻️ Recover");
+          }
+        });
+      });
+    }
+  });
+
+  document.getElementById("deletedProdSearchInp")?.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => deletedPager.reload(1), 250);
+  });
+
+  deletedPager.reload(1);
+}
+window.openDeletedProductsModal = openDeletedProductsModal;

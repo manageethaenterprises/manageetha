@@ -16,7 +16,6 @@ const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
-const bootResequencedCompanies = new Set();
 
 function verifyToken(req) {
   let token = null;
@@ -415,84 +414,178 @@ async function syncTransferredProductSuppliers(sql, srcProdId, destCompId, destP
   }
 }
 
-async function resequenceCompanySkus(sql, compId) {
+function parseSkuNumber(sku) {
+  if (!sku) return null;
+  const unwrapped = sku.toString().trim().replace(/^(?:DEL-\d+-)+/i, '').trim();
+  const m = unwrapped.match(/^SKU-(\d+)$/i);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function unwrapDeletedSkuPrefix(sku) {
+  if (!sku) return '';
+  return sku.toString().trim().replace(/^(?:DEL-\d+-)+/i, '').trim();
+}
+
+/**
+ * Repairs duplicate, DEL-prefixed, TEMP-, or blank active SKUs for a company
+ * WITHOUT ever shifting clean SKUs across deleted-product gaps.
+ * Printed barcodes on existing products are preserved verbatim.
+ */
+async function repairDuplicateCompanySkus(sql, compId) {
   const cid = safeInt(compId);
-  if (!cid) return;
+  if (!cid) return { fixedCount: 0 };
   try {
     const products = await sql`
       SELECT id, sku, created_at FROM products
       WHERE company_id = ${cid} AND is_active = true
       ORDER BY id ASC
     `;
-    if (!products || products.length === 0) return;
+    if (!products || products.length === 0) return { fixedCount: 0 };
 
-    // Helper to extract numeric part from SKU-xxx
-    const parseNum = (sku) => {
-      if (!sku) return null;
-      const m = sku.toString().trim().match(/^SKU-(\d+)$/i);
-      return m ? parseInt(m[1], 10) : null;
-    };
+    const numericRows = [];
+    const customRows = [];
+    const missingRows = [];
 
-    // Sort products based on existing numeric SKU if present, else by created_at / id
-    products.sort((a, b) => {
-      const numA = parseNum(a.sku);
-      const numB = parseNum(b.sku);
-      if (numA !== null && numB !== null) return numA - numB;
-      if (numA !== null && numB === null) return -1;
-      if (numA === null && numB !== null) return 1;
-      return (new Date(a.created_at || 0) - new Date(b.created_at || 0)) || (a.id - b.id);
-    });
-
-    // Check if any product needs re-numbering
-    let needsUpdate = false;
-    for (let i = 0; i < products.length; i++) {
-      const expectedSku = `SKU-${String(i + 1).padStart(3, '0')}`;
-      if (products[i].sku !== expectedSku) {
-        needsUpdate = true;
-        break;
+    for (const p of products) {
+      const origSku = p.sku ? p.sku.toString().trim() : '';
+      const cleanSku = unwrapDeletedSkuPrefix(origSku);
+      if (!cleanSku || /^TEMP-SKU-/i.test(cleanSku)) {
+        missingRows.push({ id: p.id, origSku });
+        continue;
       }
-    }
-    if (!needsUpdate) return;
-
-    // Pass 1: Set temporary unique SKUs to prevent collision
-    for (let i = 0; i < products.length; i++) {
-      const p = products[i];
-      const expectedSku = `SKU-${String(i + 1).padStart(3, '0')}`;
-      if (p.sku !== expectedSku) {
-        await sql`UPDATE products SET sku = ${'TEMP-SKU-' + p.id} WHERE id = ${p.id}`;
+      const numMatch = cleanSku.match(/^SKU-(\d+)$/i);
+      if (numMatch) {
+        numericRows.push({
+          id: p.id,
+          origSku,
+          cleanSku,
+          num: parseInt(numMatch[1], 10)
+        });
+      } else {
+        customRows.push({ id: p.id, origSku, cleanSku });
       }
     }
 
-    // Pass 2: Set final sequential continuous SKUs starting from SKU-001
-    for (let i = 0; i < products.length; i++) {
-      const p = products[i];
-      const expectedSku = `SKU-${String(i + 1).padStart(3, '0')}`;
-      await sql`UPDATE products SET sku = ${expectedSku} WHERE id = ${p.id}`;
+    numericRows.sort((a, b) => (a.num - b.num) || (a.id - b.id));
+
+    const usedLowerSkus = new Set();
+    const changes = [];
+    let lastNum = 0;
+
+    for (const r of numericRows) {
+      let targetSku = r.cleanSku;
+      if (r.num > lastNum && !usedLowerSkus.has(r.cleanSku.toLowerCase())) {
+        lastNum = r.num;
+        usedLowerSkus.add(targetSku.toLowerCase());
+      } else {
+        let nextNum = Math.max(lastNum, r.num) + 1;
+        while (usedLowerSkus.has(`sku-${String(nextNum).padStart(3, '0')}`)) {
+          nextNum++;
+        }
+        targetSku = `SKU-${String(nextNum).padStart(3, '0')}`;
+        lastNum = nextNum;
+        usedLowerSkus.add(targetSku.toLowerCase());
+      }
+      if (targetSku !== r.origSku) {
+        changes.push({ id: r.id, nextSku: targetSku });
+      }
+    }
+
+    for (const r of customRows) {
+      let targetSku = r.cleanSku;
+      if (!usedLowerSkus.has(targetSku.toLowerCase())) {
+        usedLowerSkus.add(targetSku.toLowerCase());
+      } else {
+        let suffix = 2;
+        while (usedLowerSkus.has(`${r.cleanSku}-${suffix}`.toLowerCase())) {
+          suffix++;
+        }
+        targetSku = `${r.cleanSku}-${suffix}`;
+        usedLowerSkus.add(targetSku.toLowerCase());
+      }
+      if (targetSku !== r.origSku) {
+        changes.push({ id: r.id, nextSku: targetSku });
+      }
+    }
+
+    if (missingRows.length > 0) {
+      const allCompSkus = await sql`
+        SELECT sku FROM products WHERE company_id = ${cid} AND sku IS NOT NULL
+      `;
+      let baseMax = lastNum;
+      for (const row of (allCompSkus || [])) {
+        const n = parseSkuNumber(row.sku);
+        if (n !== null && n > baseMax) baseMax = n;
+      }
+      for (const m of missingRows) {
+        let nextNum = baseMax + 1;
+        while (usedLowerSkus.has(`sku-${String(nextNum).padStart(3, '0')}`)) {
+          nextNum++;
+        }
+        baseMax = nextNum;
+        const targetSku = `SKU-${String(nextNum).padStart(3, '0')}`;
+        usedLowerSkus.add(targetSku.toLowerCase());
+        changes.push({ id: m.id, nextSku: targetSku });
+      }
+    }
+
+    if (changes.length === 0) return { fixedCount: 0 };
+
+    // Pass 1: Temporary unique SKUs on changed rows only
+    for (const c of changes) {
+      await sql`UPDATE products SET sku = ${'TEMP-SKU-' + c.id} WHERE id = ${c.id}`;
+    }
+    // Pass 2: Assign final deduplicated SKUs
+    for (const c of changes) {
+      await sql`UPDATE products SET sku = ${c.nextSku} WHERE id = ${c.id}`;
+    }
+
+    return { fixedCount: changes.length };
+  } catch (err) {
+    console.error(`repairDuplicateCompanySkus error for company ${cid}:`, err.message);
+    return { fixedCount: 0 };
+  }
+}
+
+async function ensureCompanySkusUnique(sql, compId) {
+  const cid = safeInt(compId);
+  if (!cid) return;
+  try {
+    const chk = await sql`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM products
+          WHERE company_id = ${cid} AND is_active = true
+            AND sku IS NOT NULL AND TRIM(sku) != ''
+          GROUP BY LOWER(TRIM(sku)) HAVING COUNT(*) > 1
+        ) AS has_dups,
+        EXISTS (
+          SELECT 1 FROM products
+          WHERE company_id = ${cid} AND is_active = true
+            AND (sku IS NULL OR TRIM(sku) = '' OR sku ~* '^DEL-[0-9]+-' OR sku ~* '^TEMP-SKU-')
+        ) AS has_broken
+    `;
+    if (chk[0]?.has_dups || chk[0]?.has_broken) {
+      await repairDuplicateCompanySkus(sql, cid);
     }
   } catch (err) {
-    console.error(`resequenceCompanySkus error for company ${cid}:`, err.message);
+    console.error(`ensureCompanySkusUnique error for company ${cid}:`, err.message);
   }
 }
 
 async function getNextSkuNumber(sql, compId) {
   const cid = safeInt(compId) || 1;
   try {
-    await resequenceCompanySkus(sql, cid);
-
-    const activeProducts = await sql`
-      SELECT id, sku FROM products 
-      WHERE company_id = ${cid} AND is_active = true 
-      ORDER BY id ASC
+    // Check ALL rows (active + deleted) so deleted SKU numbers are never reused or shifted
+    const allProducts = await sql`
+      SELECT sku FROM products
+      WHERE company_id = ${cid} AND sku IS NOT NULL
     `;
 
     let maxNum = 0;
-    for (const p of activeProducts) {
-      const skuStr = p.sku ? p.sku.toString().trim() : '';
-      const m = skuStr.match(/^SKU-(\d+)$/i);
-      if (m) {
-        const num = parseInt(m[1], 10);
-        if (num > maxNum) maxNum = num;
-      }
+    for (const p of (allProducts || [])) {
+      const num = parseSkuNumber(p.sku);
+      if (num !== null && num > maxNum) maxNum = num;
     }
     return maxNum;
   } catch (err) {
@@ -2172,23 +2265,29 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      // Automatically re-sequence SKU numbers once per server boot per company (mutations maintain sequence live)
-      if (targetCompId) {
-        if (!bootResequencedCompanies.has(targetCompId)) {
-          await resequenceCompanySkus(sql, targetCompId);
-          bootResequencedCompanies.add(targetCompId);
-        }
-      } else {
-        const distinctComps = await sql`SELECT DISTINCT company_id FROM products WHERE is_active = true AND company_id IS NOT NULL`;
-        for (const dc of distinctComps) {
-          if (!bootResequencedCompanies.has(dc.company_id)) {
-            await resequenceCompanySkus(sql, dc.company_id);
-            bootResequencedCompanies.add(dc.company_id);
+      const pg = parsePaginationParams(req, 10);
+
+      // Only repair accidental duplicate/broken SKUs (e.g. after a direct DB row recovery); NEVER compact gaps!
+      if (!pg.isPaged || pg.page === 1) {
+        if (targetCompId) {
+          await ensureCompanySkusUnique(sql, targetCompId);
+        } else {
+          const affectedComps = await sql`
+            SELECT DISTINCT company_id FROM (
+              SELECT company_id FROM products
+              WHERE is_active = true AND company_id IS NOT NULL AND sku IS NOT NULL AND TRIM(sku) != ''
+              GROUP BY company_id, LOWER(TRIM(sku)) HAVING COUNT(*) > 1
+              UNION ALL
+              SELECT company_id FROM products
+              WHERE is_active = true AND company_id IS NOT NULL
+                AND (sku IS NULL OR TRIM(sku) = '' OR sku ~* '^DEL-[0-9]+-' OR sku ~* '^TEMP-SKU-')
+            ) t
+          `;
+          for (const ac of (affectedComps || [])) {
+            await repairDuplicateCompanySkus(sql, ac.company_id);
           }
         }
       }
-
-      const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
       const searchPat = searchQ ? `%${searchQ}%` : null;
       const sortKey = String(req.query.sort_key || '').trim();
@@ -2366,8 +2465,24 @@ module.exports = async function handler(req, res) {
         supId = safeInt(primaryItem?.supplier_id);
       }
 
-      let finalSku = (sku && sku.toString().trim() !== "" && sku.toString().trim().toLowerCase() !== "auto") ? sku.toString().trim() : (curProd[0]?.sku || null);
-      if (!finalSku) {
+      const explicitSku = (sku && sku.toString().trim() !== "" && sku.toString().trim().toLowerCase() !== "auto") ? sku.toString().trim() : null;
+      let finalSku = explicitSku || (curProd[0]?.sku || null);
+      if (finalSku) {
+        const dupSku = await sql`
+          SELECT id, name FROM products
+          WHERE company_id = ${targetCompId} AND is_active = true AND id != ${pId}
+            AND LOWER(TRIM(sku)) = LOWER(TRIM(${finalSku}))
+          LIMIT 1
+        `;
+        if (dupSku.length > 0) {
+          if (oldCompId && targetCompId !== oldCompId && !explicitSku) {
+            const maxNum = await getNextSkuNumber(sql, targetCompId);
+            finalSku = `SKU-${String(maxNum + 1).padStart(3, '0')}`;
+          } else {
+            return res.status(400).json({ error: `SKU '${finalSku}' is already assigned to another active product (${dupSku[0].name}). Please use a unique SKU.` });
+          }
+        }
+      } else {
         const maxNum = await getNextSkuNumber(sql, targetCompId);
         finalSku = `SKU-${String(maxNum + 1).padStart(3, '0')}`;
       }
@@ -2423,11 +2538,6 @@ module.exports = async function handler(req, res) {
         WHERE id = ${pId}
         RETURNING *
       `;
-
-      if (oldCompId && targetCompId !== oldCompId) {
-        await resequenceCompanySkus(sql, oldCompId);
-        await resequenceCompanySkus(sql, targetCompId);
-      }
 
       if (Array.isArray(suppliersArr)) {
         await syncProductSuppliers(sql, targetCompId, pId, suppliersArr, supId);
@@ -2485,34 +2595,131 @@ module.exports = async function handler(req, res) {
       });
     }
 
-        else if (action === "product-delete") {
+    else if (action === "product-delete") {
       const pId = safeInt(req.query.id || req.body?.id);
       if (!pId) return res.status(400).json({ error: "Product ID required" });
 
-      const prodRows = await sql`SELECT company_id, sku FROM products WHERE id = ${pId}`;
-      const compId = prodRows[0]?.company_id;
-      const oldSku = prodRows[0]?.sku || '';
+      const prodRows = await sql`SELECT id FROM products WHERE id = ${pId}`;
+      if (prodRows.length === 0) return res.status(404).json({ error: "Product not found" });
 
-      await sql`UPDATE products SET is_active = false, sku = ${'DEL-' + pId + '-' + oldSku} WHERE id = ${pId}`;
+      // Soft-delete only: keep this product's SKU intact and NEVER shift other products' printed SKUs!
+      await sql`UPDATE products SET is_active = false WHERE id = ${pId}`;
 
-      if (compId) {
-        await resequenceCompanySkus(sql, compId);
-      }
-
-      return res.status(200).json({ success: true, message: "Product deleted and SKU sequence adjusted successfully!" });
+      return res.status(200).json({
+        success: true,
+        message: "Product deleted cleanly. Existing SKU codes were preserved so printed barcodes remain unaffected."
+      });
     }
 
-    else if (action === "realign-skus" || action === "resequence-skus") {
+    else if (action === "deleted-products-list") {
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const filterCompId = isAll ? null : safeInt(compQuery);
+      const useAll = !filterCompId;
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int AS total
+          FROM products p
+          LEFT JOIN companies c ON p.company_id = c.id
+          WHERE p.is_active = false
+            AND (${useAll} OR p.company_id = ${filterCompId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(p.sku, '') ILIKE ${searchPat}
+              OR COALESCE(p.name, '') ILIKE ${searchPat}
+              OR COALESCE(p.brand, '') ILIKE ${searchPat}
+              OR COALESCE(p.model, '') ILIKE ${searchPat}
+              OR COALESCE(p.serial_no, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
+        `;
+        totalCount = cntRows[0]?.total || 0;
+      }
+
+      const rows = await sql`
+        SELECT p.id, p.company_id, p.sku, p.name, p.brand, p.model, p.serial_no, p.hsn_sac,
+               p.current_stock, p.selling_rate, p.mrp, p.created_at, c.name AS company_name
+        FROM products p
+        LEFT JOIN companies c ON p.company_id = c.id
+        WHERE p.is_active = false
+          AND (${useAll} OR p.company_id = ${filterCompId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(p.sku, '') ILIKE ${searchPat}
+            OR COALESCE(p.name, '') ILIKE ${searchPat}
+            OR COALESCE(p.brand, '') ILIKE ${searchPat}
+            OR COALESCE(p.model, '') ILIKE ${searchPat}
+            OR COALESCE(p.serial_no, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY p.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      for (const r of (rows || [])) {
+        r.original_sku = unwrapDeletedSkuPrefix(r.sku) || r.sku;
+      }
+
+      return res.status(200).json({
+        success: true,
+        products: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
+    }
+
+    else if (action === "product-recover" || action === "product-restore") {
+      const pId = safeInt(req.query.id || req.body?.id);
+      if (!pId) return res.status(400).json({ error: "Product ID required" });
+
+      const prodRows = await sql`SELECT id, company_id, name, sku, is_active FROM products WHERE id = ${pId}`;
+      if (prodRows.length === 0) return res.status(404).json({ error: "Product not found" });
+
+      const prod = prodRows[0];
+      const compId = prod.company_id || 1;
+      const restoredSku = unwrapDeletedSkuPrefix(prod.sku);
+
+      await sql`
+        UPDATE products
+        SET is_active = true, sku = ${restoredSku || prod.sku}
+        WHERE id = ${pId}
+      `;
+
+      const { fixedCount } = await repairDuplicateCompanySkus(sql, compId);
+
+      const finalRow = await sql`SELECT id, company_id, name, sku FROM products WHERE id = ${pId}`;
+      return res.status(200).json({
+        success: true,
+        product: finalRow[0] || prod,
+        repaired_duplicates: fixedCount,
+        message: fixedCount > 0
+          ? `Product '${prod.name}' recovered with ${finalRow[0]?.sku || restoredSku} and ${fixedCount} shifted SKU(s) restored cleanly!`
+          : `Product '${prod.name}' recovered successfully with SKU ${finalRow[0]?.sku || restoredSku}!`
+      });
+    }
+
+    else if (action === "realign-skus" || action === "resequence-skus" || action === "repair-duplicate-skus") {
       const compId = safeInt(req.query.company_id || req.body?.company_id);
+      let totalFixed = 0;
       if (compId) {
-        await resequenceCompanySkus(sql, compId);
+        const resFix = await repairDuplicateCompanySkus(sql, compId);
+        totalFixed += resFix.fixedCount || 0;
       } else {
         const distinctComps = await sql`SELECT DISTINCT company_id FROM products WHERE is_active = true AND company_id IS NOT NULL`;
         for (const dc of distinctComps) {
-          await resequenceCompanySkus(sql, dc.company_id);
+          const resFix = await repairDuplicateCompanySkus(sql, dc.company_id);
+          totalFixed += resFix.fixedCount || 0;
         }
       }
-      return res.status(200).json({ success: true, message: "SKU codes successfully aligned and sequenced from SKU-001!" });
+      return res.status(200).json({
+        success: true,
+        fixed_count: totalFixed,
+        message: totalFixed > 0
+          ? `Resolved ${totalFixed} duplicate or shifted SKU code(s) while preserving existing printed barcodes!`
+          : "All active SKU codes are already unique — existing printed barcodes preserved!"
+      });
     }
 
     else if (action === "product-create" || action === "add-product") {
@@ -2552,8 +2759,17 @@ module.exports = async function handler(req, res) {
         supId = safeInt(primaryItem?.supplier_id);
       }
 
-      let finalSku = (sku && sku.toString().trim() !== "") ? sku.toString().trim() : null;
-      if (!finalSku) {
+      let finalSku = (sku && sku.toString().trim() !== "" && sku.toString().trim().toLowerCase() !== "auto") ? sku.toString().trim() : null;
+      if (finalSku) {
+        const dupSku = await sql`
+          SELECT id, name FROM products
+          WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(sku)) = LOWER(TRIM(${finalSku}))
+          LIMIT 1
+        `;
+        if (dupSku.length > 0) {
+          return res.status(400).json({ error: `SKU '${finalSku}' is already assigned to active product '${dupSku[0].name}'. Please use a unique SKU or leave blank for auto-generation.` });
+        }
+      } else {
         const maxNum = await getNextSkuNumber(sql, compId);
         finalSku = `SKU-${String(maxNum + 1).padStart(3, '0')}`;
       }
@@ -2712,7 +2928,7 @@ module.exports = async function handler(req, res) {
       }
 
       for (const cid of touchedCompIds) {
-        await resequenceCompanySkus(sql, cid);
+        await repairDuplicateCompanySkus(sql, cid);
       }
 
       let msg = `Bulk inventory import completed! ${createdCount} new product(s) created, ${updatedCount} existing product(s) updated.`;
@@ -3587,11 +3803,11 @@ module.exports = async function handler(req, res) {
         const safeReceiptDoc = validatedBulkDocs[ri];
         let prodId = safeInt(r.product_id);
         if (!prodId && r.sku) {
-          const pBySku = await sql`SELECT id FROM products WHERE company_id = ${compId} AND LOWER(sku) = LOWER(${r.sku})`;
+          const pBySku = await sql`SELECT id FROM products WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(sku)) = LOWER(TRIM(${r.sku})) LIMIT 1`;
           if (pBySku.length > 0) prodId = pBySku[0].id;
         }
         if (!prodId && r.name) {
-          const pByName = await sql`SELECT id FROM products WHERE company_id = ${compId} AND LOWER(name) = LOWER(${r.name})`;
+          const pByName = await sql`SELECT id FROM products WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(name)) = LOWER(TRIM(${r.name})) LIMIT 1`;
           if (pByName.length > 0) prodId = pByName[0].id;
         }
         if (!prodId) continue;

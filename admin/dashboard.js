@@ -1134,6 +1134,8 @@ const ALIAS_TO_CANONICAL_MAP = {
   'sa_work_mgmt': 'sa_work_mgmt', 'work_management': 'sa_work_mgmt',
   'sa_work_schedule': 'sa_work_schedule', 'work_schedule': 'sa_work_schedule',
   'sa_inventory_stock': 'sa_inventory_stock',
+  'sa_login_logs': 'sa_login_logs', 'login_logs': 'sa_login_logs', 'security_logs': 'sa_login_logs',
+  'sa_server_monitor': 'sa_server_monitor', 'server_monitor': 'sa_server_monitor', 'api_monitor': 'sa_server_monitor',
 
   // General
   'gen_today_tasks': 'gen_today_tasks', 'today_tasks': 'gen_today_tasks',
@@ -1148,15 +1150,18 @@ window.hasMenuAccess = function (tabOrMenuKey) {
   if (!tabOrMenuKey) return false;
   const user = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
   if (!user) return false;
+  const clean = String(tabOrMenuKey).trim().toLowerCase();
+  const resolvedCanonical = ALIAS_TO_CANONICAL_MAP[clean] || clean;
+  if (['sa_login_logs', 'sa_server_monitor'].includes(resolvedCanonical)) {
+    const emailLower = String(user.email || '').trim().toLowerCase();
+    return user.role === 'superadmin' && (!emailLower || emailLower === 'info@inspenox.in' || emailLower === 'inspenox@gmail.com');
+  }
   if (user.role === 'superadmin') {
-    const clean = String(tabOrMenuKey).trim().toLowerCase();
     if (clean.includes('today_tasks') || clean === 'today_tasks') {
       return false;
     }
     return true;
   }
-
-  const clean = String(tabOrMenuKey).trim().toLowerCase();
 
   // My Profile Settings is always accessible to authenticated users
   if (['gen_settings', 'profile_settings', 'profile', 'profiletab'].includes(clean)) {
@@ -1404,7 +1409,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v9";
+const ERP_MODULE_VERSION = "20261210_v10";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

@@ -6,6 +6,7 @@ const {
   applyPagedSliceFallback
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
+const { withRequestMonitor } = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -31,7 +32,7 @@ function getISTTime(d = new Date()) {
   return d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false });
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("attendance", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const user = verifyToken(req);
@@ -799,4 +800,4 @@ module.exports = async function handler(req, res) {
     console.error(`api/attendance error [${action}]:`, error);
     return res.status(500).json({ error: "Server error", details: error.message });
   }
-};
+});

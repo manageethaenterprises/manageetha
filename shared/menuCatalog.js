@@ -1,4 +1,4 @@
-const CATALOG_VERSION = "20261210_v4";
+const CATALOG_VERSION = "20261212_v5";
 
 const MENU_CATEGORIES = [
   { key: "superadmin", label: "Superadmin Panel", icon: "🛡️", sort: 0 },
@@ -49,6 +49,8 @@ const MENU_ITEMS = [
   { cat: "superadmin", key: "sa_work_mgmt", label: "Work Management", icon: "👁️", sort: 5 },
   { cat: "superadmin", key: "sa_work_schedule", label: "Work Schedule", icon: "📅", sort: 6 },
   { cat: "superadmin", key: "sa_inventory_stock", label: "Inventory Stock", icon: "📦", sort: 7 },
+  { cat: "superadmin", key: "sa_login_logs", label: "Security & Login Logs", icon: "🔐", sort: 8, superadminOnly: true },
+  { cat: "superadmin", key: "sa_server_monitor", label: "Server & API Monitor", icon: "📡", sort: 9, superadminOnly: true },
 
   // Accountant Management
   { cat: "accountant", key: "acc_today_tasks", label: "Today Tasks", icon: "📋", sort: 0 },
@@ -279,7 +281,7 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
             }
           }
 
-          if (m.grantExistingRolesOnFirstSeed) {
+          if (m.grantExistingRolesOnFirstSeed && !m.superadminOnly) {
             await sql`
               INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
               SELECT DISTINCT rmm.company_id, rmm.role_name, ${m.key}, ${m.label}, ${m.icon}
@@ -331,6 +333,13 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
         await sql`DELETE FROM role_menu_mappings WHERE menu_key = 'sa_superpanel'`.catch(() => {});
         await sql`DELETE FROM menus WHERE menu_key = 'sa_superpanel'`.catch(() => {});
       }
+
+      // Never allow restricted superadmin security pages in non-superadmin role mappings
+      await sql`
+        DELETE FROM role_menu_mappings
+        WHERE menu_key IN ('sa_login_logs', 'sa_server_monitor')
+          AND LOWER(role_name) != 'superadmin'
+      `.catch(() => {});
 
       syncedVersion = CATALOG_VERSION;
     } finally {

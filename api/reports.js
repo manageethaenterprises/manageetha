@@ -2,6 +2,7 @@ const { getSQL } = require("../shared/db");
 const { getCompanyFamilyInfo } = require("../shared/companyFamily");
 const { parsePaginationParams, normalizeSearchQuery, applyPagedSliceFallback } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
+const { withRequestMonitor } = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -19,7 +20,7 @@ function verifyToken(req) {
   try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("reports", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const user = verifyToken(req);
@@ -1591,4 +1592,4 @@ module.exports = async function handler(req, res) {
     console.error(`api/reports error [${action}]:`, error);
     return res.status(500).json({ error: "Server error", details: error.message });
   }
-};
+});

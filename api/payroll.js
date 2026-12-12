@@ -7,6 +7,7 @@ const {
   applyPagedSliceFallback
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
+const { withRequestMonitor } = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -30,7 +31,7 @@ function safeInt(val, fallback = 1) {
   return isNaN(p) ? fallback : p;
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("payroll", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const user = verifyToken(req);
@@ -1450,4 +1451,4 @@ module.exports = async function handler(req, res) {
     console.error(`api/payroll error [${action}]:`, error);
     return res.status(500).json({ error: "Server error", details: error.message });
   }
-};
+});

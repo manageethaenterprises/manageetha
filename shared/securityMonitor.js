@@ -1,0 +1,691 @@
+const jwt = require("jsonwebtoken");
+const nodemailer = require("nodemailer");
+const { getSQL, requestMetricsStorage } = require("./db");
+
+const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
+const ALLOWED_SECURITY_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
+const SECURITY_ONLY_MENU_KEYS = ["sa_login_logs", "sa_server_monitor"];
+
+let securitySchemaEnsured = false;
+let securitySchemaPromise = null;
+
+function hasLiveDbEnv() {
+  return Boolean(
+    process.env.DATABASE_URL ||
+    process.env.NEON_DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_URL_NON_POOLING
+  );
+}
+
+function getClientIp(req) {
+  if (!req) return "unknown";
+  const headers = req.headers || {};
+  const candidates = [
+    headers["x-vercel-forwarded-for"],
+    headers["cf-connecting-ip"],
+    headers["x-real-ip"],
+    headers["x-forwarded-for"]
+  ];
+  let rawIp = "";
+  for (const c of candidates) {
+    if (c && typeof c === "string" && c.trim() !== "") {
+      rawIp = c.split(",")[0].trim();
+      break;
+    }
+  }
+  if (!rawIp) {
+    rawIp = req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || "";
+  }
+  rawIp = String(rawIp || "").trim();
+  if (rawIp.startsWith("::ffff:")) {
+    rawIp = rawIp.slice(7);
+  }
+  if (rawIp === "::1") rawIp = "127.0.0.1";
+  return rawIp ? rawIp.slice(0, 75) : "unknown";
+}
+
+function parseUserAgentSummary(uaRaw) {
+  const ua = String(uaRaw || "");
+  if (!ua) return "Unknown Device";
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = "Opera";
+  else if (/Chrome\//i.test(ua)) browser = "Chrome";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Safari\//i.test(ua)) browser = "Safari";
+  else if (/curl|wget|python|node|postman/i.test(ua)) browser = "API Client";
+
+  let os = "Unknown OS";
+  if (/Windows NT/i.test(ua)) os = "Windows";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = "iOS";
+  else if (/Mac OS X/i.test(ua)) os = "macOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+
+  return `${browser} / ${os}`.slice(0, 110);
+}
+
+function isAuthorizedSecuritySuperadmin(dbUser) {
+  if (!dbUser) return false;
+  if (String(dbUser.role || "").trim().toLowerCase() !== "superadmin") return false;
+  if (dbUser.is_active === false) return false;
+  const emailLower = String(dbUser.email || "").trim().toLowerCase();
+  if (!emailLower) return true; // Unconfigured superadmin must verify via Inspenox OTP emails
+  return ALLOWED_SECURITY_EMAILS.includes(emailLower);
+}
+
+function resolveSecurityOtpRecipient(dbUser, requestedEmail = "") {
+  if (!isAuthorizedSecuritySuperadmin(dbUser)) {
+    return { allowed: false, error: "Access restricted to authorized Inspenox Superadmin accounts only." };
+  }
+  const profileEmail = String(dbUser.email || "").trim().toLowerCase();
+  const reqLower = String(requestedEmail || "").trim().toLowerCase();
+
+  if (reqLower && !ALLOWED_SECURITY_EMAILS.includes(reqLower)) {
+    return { allowed: false, error: "OTP can only be sent to info@inspenox.in or inspenox@gmail.com." };
+  }
+
+  if (profileEmail && ALLOWED_SECURITY_EMAILS.includes(profileEmail)) {
+    return { allowed: true, email: reqLower || profileEmail };
+  }
+
+  return { allowed: true, email: reqLower || "inspenox@gmail.com" };
+}
+
+function signSecurityPageToken(user, email) {
+  return jwt.sign(
+    {
+      purpose: "superadmin_security_pages",
+      user_id: user.id,
+      username: user.username,
+      email
+    },
+    JWT_SECRET,
+    { expiresIn: "30m" }
+  );
+}
+
+function verifySecurityPageToken(req, expectedUserId) {
+  const token =
+    req.headers?.["x-security-token"] ||
+    req.headers?.["X-Security-Token"] ||
+    req.query?.security_token ||
+    req.body?.security_token ||
+    "";
+  if (!token || typeof token !== "string") return null;
+  try {
+    const decoded = jwt.verify(token.trim(), JWT_SECRET);
+    if (!decoded || decoded.purpose !== "superadmin_security_pages") return null;
+    if (expectedUserId && Number(decoded.user_id) !== Number(expectedUserId)) return null;
+    return decoded;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function getInspenoxGmailConfig(sql) {
+  const envUser = String(process.env.INSPENOX_GMAIL_USER || "inspenox@gmail.com").trim();
+  const envPass = String(
+    process.env.INSPENOX_GMAIL_APP_PASSWORD ||
+    process.env.GMAIL_APP_PASSWORD ||
+    process.env.INSPENOX_SMTP_APP_PASSWORD ||
+    "lhmppcxoboydqqjl"
+  ).replace(/\s+/g, "").trim();
+
+  if (envPass) {
+    return { user: envUser || "inspenox@gmail.com", pass: envPass, source: "env" };
+  }
+
+  try {
+    const rows = await sql`
+      SELECT smtp_user, from_email, smtp_password
+      FROM smtp_settings
+      WHERE LOWER(TRIM(COALESCE(smtp_user, ''))) = 'inspenox@gmail.com'
+         OR LOWER(TRIM(COALESCE(from_email, ''))) = 'inspenox@gmail.com'
+      ORDER BY is_default DESC, id ASC
+      LIMIT 1
+    `;
+    if (rows.length > 0 && rows[0].smtp_password) {
+      return {
+        user: (rows[0].smtp_user || rows[0].from_email || "inspenox@gmail.com").trim(),
+        pass: String(rows[0].smtp_password).replace(/\s+/g, "").trim(),
+        source: "smtp_settings"
+      };
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+async function sendSecurityOtpEmail(sql, targetEmail, otpCode, actorUsername = "superadmin", clientIp = "") {
+  const cfg = await getInspenoxGmailConfig(sql);
+  if (!cfg || !cfg.pass) {
+    const err = new Error(
+      "Gmail App Password for inspenox@gmail.com is not configured yet. Please set INSPENOX_GMAIL_APP_PASSWORD in Vercel Environment Variables (or .env.local)."
+    );
+    err.code = "GMAIL_APP_PASSWORD_MISSING";
+    throw err;
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: {
+      user: cfg.user,
+      pass: cfg.pass
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000
+  });
+
+  const htmlBody = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#ffffff;">
+      <div style="background:linear-gradient(135deg,#0f172a,#312e81);color:#fff;padding:22px 26px;">
+        <div style="font-size:11px;letter-spacing:1.2px;text-transform:uppercase;opacity:0.8;">Inspenox Platform Security</div>
+        <h2 style="margin:6px 0 0;font-size:20px;">Security &amp; Server Monitor OTP</h2>
+      </div>
+      <div style="padding:26px;color:#1e293b;">
+        <p style="margin-top:0;font-size:14px;">A request was made to unlock the restricted <strong>Login Logs</strong> &amp; <strong>Server Monitor</strong> pages.</p>
+        <div style="background:#f8fafc;border:2px dashed #6366f1;border-radius:10px;padding:18px;text-align:center;margin:20px 0;">
+          <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:1px;">One-Time Security Code</div>
+          <div style="font-size:34px;font-weight:800;letter-spacing:8px;color:#4f46e5;font-family:monospace;margin:6px 0;">${otpCode}</div>
+          <div style="font-size:11.5px;color:#dc2626;font-weight:600;">Valid for 10 minutes • Single use</div>
+        </div>
+        <div style="font-size:12.5px;color:#475569;line-height:1.6;background:#f1f5f9;padding:10px 14px;border-radius:8px;">
+          <div><strong>Account:</strong> ${actorUsername}</div>
+          <div><strong>Request IP:</strong> ${clientIp || "unknown"}</div>
+          <div><strong>Recipient:</strong> ${targetEmail}</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  await transporter.sendMail({
+    from: `"Inspenox Security Guard" <${cfg.user}>`,
+    to: targetEmail,
+    subject: `🔐 Inspenox Security Monitor OTP: ${otpCode}`,
+    html: htmlBody,
+    text: `Your Inspenox Security & Server Monitor OTP is ${otpCode} (valid 10 minutes). Requested by ${actorUsername} from IP ${clientIp || "unknown"}.`
+  });
+}
+
+async function ensureSecurityMonitorSchema(sql) {
+  if (securitySchemaEnsured) return;
+  if (securitySchemaPromise) return securitySchemaPromise;
+
+  securitySchemaPromise = (async () => {
+    try {
+      await sql`
+        CREATE TABLE IF NOT EXISTS security_settings (
+          id INT PRIMARY KEY DEFAULT 1,
+          login_protection_enabled BOOLEAN DEFAULT true,
+          max_wrong_attempts INT DEFAULT 5,
+          lockout_scope VARCHAR(30) DEFAULT 'ip_only',
+          auto_unlock_minutes INT DEFAULT 0,
+          updated_by INT,
+          updated_at TIMESTAMP DEFAULT NOW()
+        )
+      `;
+      await sql`
+        INSERT INTO security_settings (id, login_protection_enabled, max_wrong_attempts, lockout_scope, auto_unlock_minutes)
+        VALUES (1, true, 5, 'ip_only', 0)
+        ON CONFLICT (id) DO NOTHING
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS login_audit_logs (
+          id SERIAL PRIMARY KEY,
+          user_id INT,
+          username_attempted VARCHAR(255) NOT NULL,
+          company_id INT,
+          role VARCHAR(50),
+          event_type VARCHAR(40) NOT NULL,
+          ip_address VARCHAR(80),
+          user_agent VARCHAR(350),
+          device_summary VARCHAR(120),
+          failure_reason VARCHAR(255),
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS ip_login_blocks (
+          id SERIAL PRIMARY KEY,
+          block_key VARCHAR(320) UNIQUE NOT NULL,
+          ip_address VARCHAR(80) NOT NULL,
+          username_key VARCHAR(255) DEFAULT '__any__',
+          failed_attempts INT DEFAULT 0,
+          is_blocked BOOLEAN DEFAULT false,
+          block_reason VARCHAR(255),
+          last_username VARCHAR(255),
+          blocked_at TIMESTAMP,
+          blocked_until TIMESTAMP,
+          unblocked_at TIMESTAMP,
+          unblocked_by INT,
+          last_attempt_at TIMESTAMP DEFAULT NOW(),
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS security_page_otps (
+          id SERIAL PRIMARY KEY,
+          user_id INT,
+          target_email VARCHAR(255) NOT NULL,
+          otp_code VARCHAR(10) NOT NULL,
+          attempts INT DEFAULT 0,
+          ip_address VARCHAR(80),
+          expires_at TIMESTAMP NOT NULL,
+          is_used BOOLEAN DEFAULT false,
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS server_request_metrics (
+          id SERIAL PRIMARY KEY,
+          endpoint VARCHAR(80) NOT NULL,
+          action VARCHAR(80),
+          method VARCHAR(12) NOT NULL,
+          status_code INT NOT NULL,
+          duration_ms INT DEFAULT 0,
+          db_ms INT DEFAULT 0,
+          query_count INT DEFAULT 0,
+          response_bytes INT DEFAULT 0,
+          ip_address VARCHAR(80),
+          user_id INT,
+          username VARCHAR(120),
+          user_role VARCHAR(40),
+          error_message VARCHAR(255),
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `;
+
+      const indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_login_audit_created ON login_audit_logs(created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_login_audit_ip ON login_audit_logs(ip_address, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_login_audit_event ON login_audit_logs(event_type, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_ip_blocks_active ON ip_login_blocks(is_blocked, ip_address)",
+        "CREATE INDEX IF NOT EXISTS idx_sec_otps_user ON security_page_otps(user_id, is_used, expires_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_srv_metrics_created ON server_request_metrics(created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_srv_metrics_ep ON server_request_metrics(endpoint, action, created_at DESC)"
+      ];
+      for (const idx of indexes) {
+        try { await sql.unsafe(idx); } catch (_) {}
+      }
+
+      securitySchemaEnsured = true;
+    } catch (err) {
+      console.warn("ensureSecurityMonitorSchema warning:", err.message);
+    } finally {
+      securitySchemaPromise = null;
+    }
+  })();
+
+  return securitySchemaPromise;
+}
+
+async function getSecurityPolicy(sql) {
+  await ensureSecurityMonitorSchema(sql);
+  try {
+    const rows = await sql`SELECT * FROM security_settings WHERE id = 1 LIMIT 1`;
+    if (rows.length > 0) {
+      return {
+        login_protection_enabled: rows[0].login_protection_enabled !== false,
+        max_wrong_attempts: Math.max(2, parseInt(rows[0].max_wrong_attempts, 10) || 5),
+        lockout_scope: rows[0].lockout_scope === "ip_and_user" ? "ip_and_user" : "ip_only",
+        auto_unlock_minutes: Math.max(0, parseInt(rows[0].auto_unlock_minutes, 10) || 0),
+        updated_at: rows[0].updated_at
+      };
+    }
+  } catch (_) {}
+  return {
+    login_protection_enabled: true,
+    max_wrong_attempts: 5,
+    lockout_scope: "ip_only",
+    auto_unlock_minutes: 0
+  };
+}
+
+function makeBlockKey(ip, identifier, scope) {
+  const cleanIp = String(ip || "unknown").trim();
+  if (scope === "ip_and_user" && identifier) {
+    return `${cleanIp}::${String(identifier).trim().toLowerCase()}`.slice(0, 310);
+  }
+  return `${cleanIp}::__any__`.slice(0, 310);
+}
+
+async function checkLoginBlocked(sql, ip, identifier) {
+  const policy = await getSecurityPolicy(sql);
+  if (!policy.login_protection_enabled) {
+    // Still honor explicit manual IP-wide blocks by superadmin even if auto-lockout is toggled off
+    try {
+      const manualIpKey = `${ip}::__any__`;
+      const rows = await sql`
+        SELECT * FROM ip_login_blocks
+        WHERE is_blocked = true AND (block_key = ${manualIpKey} OR ip_address = ${ip} AND username_key = '__any__')
+          AND (blocked_until IS NULL OR blocked_until > NOW())
+        LIMIT 1
+      `;
+      if (rows.length > 0) {
+        return { blocked: true, policy, blockRecord: rows[0] };
+      }
+    } catch (_) {}
+    return { blocked: false, policy };
+  }
+
+  try {
+    const ipWideKey = makeBlockKey(ip, "", "ip_only");
+    const userScopedKey = makeBlockKey(ip, identifier, "ip_and_user");
+    const keysToCheck = policy.lockout_scope === "ip_and_user"
+      ? [ipWideKey, userScopedKey]
+      : [ipWideKey];
+
+    const activeBlocks = await sql`
+      SELECT * FROM ip_login_blocks
+      WHERE block_key = ANY(${keysToCheck}) AND is_blocked = true
+      ORDER BY id ASC
+    `;
+
+    for (const blk of activeBlocks) {
+      if (blk.blocked_until && new Date(blk.blocked_until) <= new Date()) {
+        // Auto-expired block -> reset counter cleanly
+        await sql`
+          UPDATE ip_login_blocks
+          SET is_blocked = false, failed_attempts = 0, unblocked_at = NOW()
+          WHERE id = ${blk.id}
+        `;
+      } else {
+        return { blocked: true, policy, blockRecord: blk };
+      }
+    }
+  } catch (err) {
+    console.warn("checkLoginBlocked warning:", err.message);
+  }
+  return { blocked: false, policy };
+}
+
+async function logLoginAudit(sql, entry) {
+  await ensureSecurityMonitorSchema(sql);
+  try {
+    await sql`
+      INSERT INTO login_audit_logs (
+        user_id, username_attempted, company_id, role, event_type,
+        ip_address, user_agent, device_summary, failure_reason
+      ) VALUES (
+        ${entry.userId || null},
+        ${String(entry.usernameAttempted || "unknown").slice(0, 250)},
+        ${entry.companyId || null},
+        ${entry.role ? String(entry.role).slice(0, 50) : null},
+        ${String(entry.eventType || "info").slice(0, 40)},
+        ${String(entry.ip || "unknown").slice(0, 75)},
+        ${entry.ua ? String(entry.ua).slice(0, 340) : null},
+        ${parseUserAgentSummary(entry.ua)},
+        ${entry.reason ? String(entry.reason).slice(0, 250) : null}
+      )
+    `;
+  } catch (err) {
+    console.warn("logLoginAudit error:", err.message);
+  }
+}
+
+async function recordLoginFailure(sql, { ip, identifier, userId = null, companyId = null, role = null, reason = "Invalid credentials", ua = "" }) {
+  const policy = await getSecurityPolicy(sql);
+  await logLoginAudit(sql, {
+    userId,
+    usernameAttempted: identifier,
+    companyId,
+    role,
+    eventType: "login_failed",
+    ip,
+    ua,
+    reason
+  });
+
+  if (!policy.login_protection_enabled) {
+    return { blockedNow: false, attempts: 0, remaining: null, policy };
+  }
+
+  const scope = policy.lockout_scope;
+  const blockKey = makeBlockKey(ip, identifier, scope);
+  const usernameKey = (scope === "ip_and_user" && identifier) ? String(identifier).trim().toLowerCase() : "__any__";
+
+  try {
+    const existing = await sql`SELECT * FROM ip_login_blocks WHERE block_key = ${blockKey} LIMIT 1`;
+    const prevAttempts = existing[0] ? (parseInt(existing[0].failed_attempts, 10) || 0) : 0;
+    const nextAttempts = prevAttempts + 1;
+    const shouldBlock = nextAttempts >= policy.max_wrong_attempts;
+    const autoMins = policy.auto_unlock_minutes;
+    const blockedUntil = (shouldBlock && autoMins > 0)
+      ? new Date(Date.now() + autoMins * 60 * 1000).toISOString()
+      : null;
+    const blockReason = shouldBlock
+      ? `Blocked automatically after ${nextAttempts} wrong login attempts (${scope === "ip_only" ? "IP" : "IP + Account"})`
+      : reason;
+
+    await sql`
+      INSERT INTO ip_login_blocks (
+        block_key, ip_address, username_key, failed_attempts, is_blocked,
+        block_reason, last_username, blocked_at, blocked_until, last_attempt_at
+      ) VALUES (
+        ${blockKey}, ${ip}, ${usernameKey}, ${nextAttempts}, ${shouldBlock},
+        ${blockReason}, ${String(identifier || "").slice(0, 250)},
+        ${shouldBlock ? new Date().toISOString() : null}, ${blockedUntil}, NOW()
+      )
+      ON CONFLICT (block_key) DO UPDATE SET
+        failed_attempts = ${nextAttempts},
+        is_blocked = ${shouldBlock},
+        block_reason = ${blockReason},
+        last_username = ${String(identifier || "").slice(0, 250)},
+        blocked_at = CASE WHEN ${shouldBlock} THEN NOW() ELSE ip_login_blocks.blocked_at END,
+        blocked_until = ${blockedUntil},
+        last_attempt_at = NOW()
+    `;
+
+    if (shouldBlock) {
+      await logLoginAudit(sql, {
+        userId,
+        usernameAttempted: identifier,
+        companyId,
+        role,
+        eventType: "ip_blocked",
+        ip,
+        ua,
+        reason: blockReason
+      });
+    }
+
+    return {
+      blockedNow: shouldBlock,
+      attempts: nextAttempts,
+      remaining: Math.max(0, policy.max_wrong_attempts - nextAttempts),
+      policy
+    };
+  } catch (err) {
+    console.warn("recordLoginFailure error:", err.message);
+    return { blockedNow: false, attempts: 0, remaining: null, policy };
+  }
+}
+
+async function recordLoginSuccess(sql, { ip, identifier, user, ua = "" }) {
+  await logLoginAudit(sql, {
+    userId: user?.id || null,
+    usernameAttempted: user?.username || identifier,
+    companyId: user?.company_id || null,
+    role: user?.role || null,
+    eventType: "login_success",
+    ip,
+    ua
+  });
+
+  try {
+    const ipWideKey = makeBlockKey(ip, "", "ip_only");
+    const userKey = makeBlockKey(ip, identifier, "ip_and_user");
+    const keys = [ipWideKey, userKey];
+    await sql`
+      UPDATE ip_login_blocks
+      SET failed_attempts = 0, last_attempt_at = NOW()
+      WHERE block_key = ANY(${keys}) AND is_blocked = false
+    `;
+  } catch (_) {}
+}
+
+function parseBearerPayload(req) {
+  try {
+    const authHeader = req?.headers?.authorization || req?.headers?.Authorization;
+    if (!authHeader || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) return null;
+    const token = authHeader.split(" ")[1];
+    if (!token || token === "null" || token === "undefined") return null;
+    return jwt.verify(token, JWT_SECRET);
+  } catch (_) {
+    return null;
+  }
+}
+
+function getEndpointPath(req, serviceName) {
+  const raw = String(req?.url || "");
+  if (raw) {
+    const clean = raw.split("?")[0];
+    if (clean && clean !== "/api/test") return clean.slice(0, 75);
+  }
+  return `/api/${serviceName}`.slice(0, 75);
+}
+
+function measurePayloadBytes(payload) {
+  if (payload === undefined || payload === null) return 0;
+  try {
+    if (Buffer.isBuffer(payload)) return payload.length;
+    if (typeof payload === "string") return Buffer.byteLength(payload, "utf8");
+    return Buffer.byteLength(JSON.stringify(payload), "utf8");
+  } catch (_) {
+    return 0;
+  }
+}
+
+function withRequestMonitor(serviceName, handler) {
+  return function monitoredHandler(req, res) {
+    const startMs = Date.now();
+    const store = { queryCount: 0, dbMs: 0 };
+
+    const runWithStore = (requestMetricsStorage && typeof requestMetricsStorage.run === "function")
+      ? (fn) => requestMetricsStorage.run(store, fn)
+      : (fn) => fn();
+
+    return runWithStore(async () => {
+      let trackedStatus = (res && typeof res.statusCode === "number") ? res.statusCode : 200;
+      let flushed = false;
+      let pendingMetricPromise = null;
+
+      const recordMetric = (bytes, errorMsg) => {
+        if (flushed) return;
+        flushed = true;
+        try {
+          if (!req || req.method === "OPTIONS") return;
+          if (!hasLiveDbEnv() || process.env.DISABLE_REQUEST_METRICS === "1") return;
+          const actionVal = String(req.query?.action || req.body?.action || "").trim().slice(0, 75);
+          if (actionVal === "heartbeat") return;
+
+          const durationMs = Math.max(0, Date.now() - startMs);
+          const dbMs = Math.max(0, store.dbMs || 0);
+          const queryCount = store.queryCount || 0;
+          const ip = getClientIp(req);
+          const user = parseBearerPayload(req);
+          const endpoint = getEndpointPath(req, serviceName);
+          const method = String(req.method || "GET").slice(0, 12);
+
+          const sql = getSQL();
+          pendingMetricPromise = Promise.resolve(ensureSecurityMonitorSchema(sql))
+            .then(() => sql`
+              INSERT INTO server_request_metrics (
+                endpoint, action, method, status_code, duration_ms, db_ms,
+                query_count, response_bytes, ip_address, user_id, username, user_role, error_message
+              ) VALUES (
+                ${endpoint}, ${actionVal || null}, ${method}, ${trackedStatus}, ${durationMs}, ${dbMs},
+                ${queryCount}, ${bytes}, ${ip}, ${user?.id || null},
+                ${user?.username ? String(user.username).slice(0, 110) : null},
+                ${user?.role ? String(user.role).slice(0, 35) : null},
+                ${errorMsg ? String(errorMsg).slice(0, 240) : null}
+              )
+            `)
+            .then(() => {
+              // Keep metrics table compact automatically (~1% of requests prune > 30 days)
+              if (Math.random() < 0.01) {
+                return sql`DELETE FROM server_request_metrics WHERE created_at < NOW() - INTERVAL '30 days'`;
+              }
+            })
+            .catch(() => {});
+        } catch (_) {}
+      };
+
+      if (res && typeof res === "object") {
+        if (typeof res.status === "function") {
+          const origStatus = res.status.bind(res);
+          res.status = function (code) {
+            trackedStatus = Number(code) || 200;
+            return origStatus(code);
+          };
+        }
+        if (typeof res.json === "function") {
+          const origJson = res.json.bind(res);
+          res.json = function (body) {
+            const bytes = measurePayloadBytes(body);
+            const errMsg = (trackedStatus >= 400 && body && typeof body === "object")
+              ? (body.error || body.message || "")
+              : "";
+            recordMetric(bytes, errMsg);
+            return origJson(body);
+          };
+        }
+        if (typeof res.send === "function") {
+          const origSend = res.send.bind(res);
+          res.send = function (body) {
+            const bytes = measurePayloadBytes(body);
+            recordMetric(bytes, trackedStatus >= 400 && typeof body === "string" ? body : "");
+            return origSend(body);
+          };
+        }
+        if (typeof res.end === "function") {
+          const origEnd = res.end.bind(res);
+          res.end = function (chunk, ...rest) {
+            recordMetric(measurePayloadBytes(chunk), "");
+            return origEnd(chunk, ...rest);
+          };
+        }
+      }
+
+      try {
+        return await handler(req, res);
+      } finally {
+        if (pendingMetricPromise && process.env.VERCEL) {
+          await Promise.race([
+            pendingMetricPromise,
+            new Promise((r) => setTimeout(r, 800))
+          ]).catch(() => {});
+        }
+      }
+    });
+  };
+}
+
+module.exports = {
+  ALLOWED_SECURITY_EMAILS,
+  SECURITY_ONLY_MENU_KEYS,
+  getClientIp,
+  parseUserAgentSummary,
+  isAuthorizedSecuritySuperadmin,
+  resolveSecurityOtpRecipient,
+  signSecurityPageToken,
+  verifySecurityPageToken,
+  getInspenoxGmailConfig,
+  sendSecurityOtpEmail,
+  ensureSecurityMonitorSchema,
+  getSecurityPolicy,
+  checkLoginBlocked,
+  logLoginAudit,
+  recordLoginFailure,
+  recordLoginSuccess,
+  withRequestMonitor
+};

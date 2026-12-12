@@ -12,6 +12,7 @@ const {
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
+const { withRequestMonitor } = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -104,7 +105,7 @@ async function backfillEmployeeCodes(sql) {
   }
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("employees", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const user = verifyToken(req);
@@ -1021,4 +1022,4 @@ module.exports = async function handler(req, res) {
     console.error(`api/employees error [${action}]:`, error);
     return res.status(500).json({ error: "Server error", details: error.message });
   }
-};
+});

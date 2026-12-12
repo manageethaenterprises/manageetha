@@ -11,6 +11,10 @@ window.renderSuperPanelModule = async function (tabKey, container) {
     await renderWorkManagementUI(container);
   } else if (tabKey === "work_schedule" || tabKey === "sa_work_schedule") {
     await renderWorkScheduleUI(container);
+  } else if (tabKey === "sa_login_logs" || tabKey === "login_logs" || tabKey === "security_logs") {
+    await renderSecurityLoginLogsPage(container);
+  } else if (tabKey === "sa_server_monitor" || tabKey === "server_monitor" || tabKey === "api_monitor") {
+    await renderServerMonitorPage(container);
   } else if (tabKey === "sa_inventory_stock") {
     if (window.renderInventoryModule) {
       await window.renderInventoryModule("inventory", container);
@@ -28,6 +32,8 @@ if (window.registerModuleRoute) {
       "dashboard", "superpanel", "companies", "work_management", "work_schedule",
       "sa_dashboard", "sa_superpanel", "sa_companies", "sa_menu_mapping", "sa_users", "sa_controls",
       "sa_work_mgmt", "sa_work_schedule", "sa_inventory_stock",
+      "sa_login_logs", "login_logs", "security_logs",
+      "sa_server_monitor", "server_monitor", "api_monitor",
       "companiesTab", "menuMappingTab", "usersTab", "controlsTab"
     ],
     window.renderSuperPanelModule
@@ -3512,4 +3518,1150 @@ async function renderWorkScheduleUI(container) {
   if (schedStatusEl) schedStatusEl.addEventListener("change", fetchTasks);
 
   fetchTasks();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// RESTRICTED INSPENOX SUPERADMIN PAGES:
+//   1. Security & Login Logs (sa_login_logs)
+//   2. Server & API Monitor (sa_server_monitor)
+// Protected by Inspenox Email + One-Time Gmail OTP (info@inspenox.in / inspenox@gmail.com)
+// ═══════════════════════════════════════════════════════════════════════════
+
+const SEC_OTP_STORAGE_KEY = "erp_sec_otp_token";
+
+function getSecurityOtpToken() {
+  return sessionStorage.getItem(SEC_OTP_STORAGE_KEY) || "";
+}
+
+function setSecurityOtpToken(tok) {
+  if (tok) sessionStorage.setItem(SEC_OTP_STORAGE_KEY, tok);
+  else sessionStorage.removeItem(SEC_OTP_STORAGE_KEY);
+}
+
+function securityAuthHeaders(extra = {}) {
+  const tok = getSecurityOtpToken();
+  return {
+    ...authHeaders(),
+    ...(tok ? { "X-Security-Token": tok } : {}),
+    ...extra
+  };
+}
+
+function formatMonitorBytes(bytesNum) {
+  const b = Math.max(0, Number(bytesNum) || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatSecDateTime(ts) {
+  if (!ts) return "—";
+  try {
+    return new Date(ts).toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit", month: "short", year: "numeric",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true
+    });
+  } catch (_) {
+    return String(ts);
+  }
+}
+
+async function fetchSecApi(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    headers: securityAuthHeaders(options.headers || {})
+  });
+  const data = await res.json();
+  if (res.status === 403 && data?.security_otp_required) {
+    setSecurityOtpToken("");
+    const err = new Error(data.error || "Security OTP session expired");
+    err.security_otp_required = true;
+    throw err;
+  }
+  return { res, data };
+}
+
+async function withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlocked }) {
+  container.innerHTML = `<div class="card" style="padding:36px;text-align:center;"><div class="spinner" style="margin:0 auto 12px;"></div><div style="color:var(--text2);font-size:13px;">Verifying Inspenox Security Clearance...</div></div>`;
+
+  try {
+    const res = await fetch(`${API_BASE}/super?action=security-access-status`, {
+      headers: securityAuthHeaders()
+    });
+    const status = await res.json();
+
+    if (!res.ok || !status.success || !status.eligible) {
+      container.innerHTML = `
+        <div class="card" style="max-width:560px;margin:28px auto;padding:34px;text-align:center;border:1.5px solid rgba(239,68,68,0.35);">
+          <div style="font-size:44px;margin-bottom:10px;">⛔</div>
+          <h3 style="margin:0 0 8px;color:var(--danger);font-size:18px;">Restricted Superadmin Access</h3>
+          <p style="font-size:13.5px;color:var(--text2);line-height:1.6;">
+            ${esc(status.reason || "These pages are restricted exclusively to Inspenox Superadmins (info@inspenox.in / inspenox@gmail.com).")}
+          </p>
+        </div>
+      `;
+      return;
+    }
+
+    if (status.verified) {
+      await onUnlocked(status);
+      return;
+    }
+
+    const allowedEmails = Array.isArray(status.allowed_emails) && status.allowed_emails.length
+      ? status.allowed_emails
+      : ["inspenox@gmail.com", "info@inspenox.in"];
+    const defaultEmail = status.default_email || allowedEmails[0];
+
+    container.innerHTML = `
+      <div class="card" style="max-width:540px;margin:26px auto;padding:28px;border:1.5px solid rgba(99,102,241,0.35);border-radius:14px;">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
+          <div style="width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,#4f46e5,#7c3aed);display:flex;align-items:center;justify-content:center;font-size:22px;color:#fff;">🔐</div>
+          <div>
+            <h3 style="margin:0;font-size:17px;font-weight:700;color:var(--text1);">Inspenox OTP Verification Required</h3>
+            <div style="font-size:12px;color:var(--text3);margin-top:2px;">Unlocking: <strong>${esc(pageTitle)}</strong></div>
+          </div>
+        </div>
+        <p style="font-size:12.5px;color:var(--text2);line-height:1.55;margin:0 0 16px;">
+          ${esc(pageDesc)} Verification sends a single-use 6-digit OTP via <code>inspenox@gmail.com</code> to an authorized Inspenox inbox.
+        </p>
+
+        ${!status.gmail_configured ? `
+          <div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#d97706;border-radius:8px;padding:10px 12px;font-size:12px;margin-bottom:14px;">
+            ⚠️ <strong>Gmail App Password not configured yet:</strong> Set <code>INSPENOX_GMAIL_APP_PASSWORD</code> in Vercel Environment Variables (or <code>.env.local</code>) for <code>inspenox@gmail.com</code>.
+          </div>
+        ` : ""}
+
+        <div class="form-group" style="margin-bottom:14px;">
+          <label class="form-label" style="font-weight:600;font-size:12.5px;">Authorized OTP Recipient Email</label>
+          <select id="secOtpEmailSelect" class="form-select" style="font-weight:600;">
+            ${allowedEmails.map(em => `<option value="${esc(em)}" ${em === defaultEmail ? "selected" : ""}>${esc(em)}</option>`).join("")}
+          </select>
+        </div>
+
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap;">
+          <button type="button" id="secSendOtpBtn" class="btn btn-primary" style="font-weight:700;">📧 Send OTP Code</button>
+          <span id="secOtpSendStatus" style="font-size:12px;color:var(--text3);"></span>
+        </div>
+
+        <div id="secOtpVerifyBox" style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:10px;padding:14px;">
+          <label for="secOtpCodeInp" class="form-label" style="font-weight:600;font-size:12.5px;display:block;margin-bottom:6px;">Enter 6-Digit Security OTP</label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <input type="text" id="secOtpCodeInp" class="form-input" maxlength="8" inputmode="numeric" placeholder="e.g. 482910" style="flex:1;min-width:160px;font-family:monospace;font-size:18px;font-weight:700;letter-spacing:4px;text-align:center;">
+            <button type="button" id="secVerifyOtpBtn" class="btn btn-success" style="font-weight:700;">🔓 Verify &amp; Unlock</button>
+          </div>
+          <div id="secOtpErrBox" style="color:var(--danger);font-size:12px;margin-top:8px;min-height:16px;"></div>
+        </div>
+      </div>
+    `;
+
+    const sendBtn = document.getElementById("secSendOtpBtn");
+    const statusLbl = document.getElementById("secOtpSendStatus");
+    const errBox = document.getElementById("secOtpErrBox");
+    const codeInp = document.getElementById("secOtpCodeInp");
+    const verifyBtn = document.getElementById("secVerifyOtpBtn");
+
+    sendBtn?.addEventListener("click", async () => {
+      const targetEmail = document.getElementById("secOtpEmailSelect")?.value || defaultEmail;
+      errBox.textContent = "";
+      setButtonLoading(sendBtn, true, "Sending OTP...");
+      try {
+        const resOtp = await fetch(`${API_BASE}/super?action=security-otp-send`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ target_email: targetEmail })
+        });
+        const d = await resOtp.json();
+        if (!resOtp.ok || !d.success) {
+          errBox.textContent = d.error || "Failed to send OTP.";
+          showToast(d.error || "Failed to send OTP", "error");
+        } else {
+          statusLbl.textContent = `Sent to ${d.sent_to} (valid 10m)`;
+          statusLbl.style.color = "var(--success)";
+          showToast(d.message || `OTP sent to ${d.sent_to}`, "success");
+          codeInp?.focus();
+        }
+      } catch (err) {
+        errBox.textContent = err.message;
+      } finally {
+        setButtonLoading(sendBtn, false, "📧 Resend OTP");
+      }
+    });
+
+    const submitOtp = async () => {
+      const code = (codeInp?.value || "").trim();
+      if (!code) {
+        errBox.textContent = "Please enter the OTP sent to Inspenox email.";
+        return;
+      }
+      errBox.textContent = "";
+      setButtonLoading(verifyBtn, true, "Verifying...");
+      try {
+        const resVer = await fetch(`${API_BASE}/super?action=security-otp-verify`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ otp_code: code })
+        });
+        const d = await resVer.json();
+        if (!resVer.ok || !d.success || !d.security_token) {
+          errBox.textContent = d.error || "Invalid or expired OTP.";
+          showToast(d.error || "OTP verification failed", "error");
+          return;
+        }
+        setSecurityOtpToken(d.security_token);
+        showToast("Security pages unlocked!", "success");
+        await withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlocked });
+      } catch (err) {
+        errBox.textContent = err.message;
+      } finally {
+        setButtonLoading(verifyBtn, false, "🔓 Verify & Unlock");
+      }
+    };
+
+    verifyBtn?.addEventListener("click", submitOtp);
+    codeInp?.addEventListener("keyup", (e) => { if (e.key === "Enter") submitOtp(); });
+  } catch (err) {
+    container.innerHTML = `<div class="card" style="padding:28px;color:var(--danger);">Security check failed: ${esc(err.message)}</div>`;
+  }
+}
+
+function renderSecuritySessionBanner(verifiedEmail, expiresAt, lockCallback) {
+  const minsLeft = expiresAt ? Math.max(1, Math.round((expiresAt - Date.now()) / 60000)) : 30;
+  return `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span class="badge badge-success" style="font-size:11.5px;padding:4px 10px;">
+        🔓 Inspenox Verified (${esc(verifiedEmail || "OTP")}) • ~${minsLeft}m left
+      </span>
+      <button type="button" class="btn btn-sm btn-secondary lockSecPagesBtn" style="font-weight:600;">🔒 Lock Security Pages</button>
+    </div>
+  `;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE 1: SECURITY & LOGIN LOGS (IP TRACKING, 5-ATTEMPT LOCKOUT, UNBLOCK)
+// ═══════════════════════════════════════════════════════════════════════════
+async function renderSecurityLoginLogsPage(container) {
+  await withInspenoxSecurityGate(container, {
+    pageTitle: "Security, Login Logs & IP Lock Control",
+    pageDesc: "View login IP addresses, failed-attempt lockouts, and unblock IPs/accounts.",
+    onUnlocked: async (status) => {
+      container.innerHTML = `
+        <div class="card" style="margin-bottom:18px;padding:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+            <div>
+              <h2 style="margin:0;font-size:18px;font-weight:700;color:var(--text1);">🔐 Security, Login Logs &amp; IP Protection</h2>
+              <div style="font-size:12px;color:var(--text3);margin-top:2px;">Track login &amp; failed-attempt IP addresses, configure automatic lockout, and unblock restricted IPs.</div>
+            </div>
+            ${renderSecuritySessionBanner(status.verified_email, status.expires_at)}
+          </div>
+
+          <!-- KPI CARDS -->
+          <div class="stats-grid" id="secLoginStatsGrid" style="margin-bottom:18px;">
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="secKpiLogins24">—</div><div class="stat-label">Logins (24h)</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="secKpiFailed24" style="color:var(--warning);">—</div><div class="stat-label">Wrong Attempts (24h)</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="secKpiBlockedActive" style="color:var(--danger);">—</div><div class="stat-label">Currently Blocked IPs</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="secKpiUniqueIps">—</div><div class="stat-label">Unique IPs (24h)</div></div></div>
+          </div>
+
+          <!-- POLICY SETTINGS BAR -->
+          <div style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:10px;padding:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+              <div style="font-weight:700;font-size:14px;color:var(--text1);">🛡️ Failed-Login Lockout Flexibility</div>
+              <span class="badge badge-info" id="secPolicyStatusBadge">Loading policy...</span>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;">
+              <div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;padding:8px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;">
+                  <input type="checkbox" id="secProtEnabledChk" checked style="width:16px;height:16px;accent-color:#4f46e5;">
+                  <span>Prevent login on wrong attempts</span>
+                </label>
+              </div>
+              <div>
+                <label class="form-label" style="font-size:11.5px;font-weight:700;">Max Wrong Attempts</label>
+                <input type="number" id="secMaxAttemptsInp" class="form-input" min="2" max="50" value="5">
+              </div>
+              <div>
+                <label class="form-label" style="font-size:11.5px;font-weight:700;">Lockout Scope</label>
+                <select id="secLockScopeSel" class="form-select">
+                  <option value="ip_only">Per IP Address (All Users)</option>
+                  <option value="ip_and_user">Per IP + Username</option>
+                </select>
+              </div>
+              <div>
+                <label class="form-label" style="font-size:11.5px;font-weight:700;">Auto-Unlock After</label>
+                <select id="secAutoUnlockSel" class="form-select">
+                  <option value="0">Stay Blocked Until Manual Unblock</option>
+                  <option value="15">15 Minutes</option>
+                  <option value="30">30 Minutes</option>
+                  <option value="60">1 Hour</option>
+                  <option value="1440">24 Hours</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" id="secSavePolicyBtn" class="btn btn-primary" style="font-weight:700;width:100%;">💾 Save Policy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCKED IPs & ACCOUNTS -->
+        <div class="card" style="margin-bottom:18px;padding:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <div>
+              <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">🚫 Blocked IPs &amp; Failed-Attempt Trackers</h3>
+              <div style="font-size:12px;color:var(--text3);">Unblock locked IPs/accounts immediately or manually block suspicious IPs.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" id="secOnlyBlockedChk" checked> Only Currently Blocked
+              </label>
+              <input type="text" id="secBlockedSearchInp" class="form-input" placeholder="🔍 Search IP / Username..." style="width:200px;font-size:12.5px;padding:6px 10px;">
+              <input type="text" id="secManualBlockIpInp" class="form-input" placeholder="IP to block (e.g. 1.2.3.4)" style="width:165px;font-size:12.5px;padding:6px 10px;">
+              <button type="button" id="secManualBlockBtn" class="btn btn-sm btn-danger" style="font-weight:600;">🚫 Block IP</button>
+            </div>
+          </div>
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>IP Address</th>
+                  <th>Scope / Account</th>
+                  <th>Wrong Attempts</th>
+                  <th>Status</th>
+                  <th>Reason</th>
+                  <th>Last Attempt / Blocked At</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="secBlockedTableBody">
+                <tr><td colspan="7" style="text-align:center;padding:18px;"><div class="spinner"></div> Loading blocked IPs...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px 0;flex-wrap:wrap;gap:8px;">
+            <div id="secBlockedInfo"></div>
+            <div id="secBlockedPagination" class="pagination"></div>
+          </div>
+        </div>
+
+        <!-- FULL LOGIN AUDIT LOGS -->
+        <div class="card" style="padding:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">📜 Complete Login &amp; Security Audit Logs</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="secLogsEventSel" class="form-select" style="width:170px;font-size:12.5px;padding:6px 10px;">
+                <option value="all">All Events</option>
+                <option value="login_success">✅ Login Success</option>
+                <option value="login_failed">❌ Login Failed</option>
+                <option value="login_blocked">🚫 Login Blocked</option>
+                <option value="ip_blocked">🛑 IP Locked / Banned</option>
+                <option value="unblocked">🔓 IP Unblocked</option>
+                <option value="otp_sent">📧 Security OTP Sent</option>
+                <option value="otp_verified">🔐 Security OTP Verified</option>
+                <option value="otp_failed">⚠️ Wrong Security OTP</option>
+                <option value="logout">🚪 Logout</option>
+              </select>
+              <input type="date" id="secLogsFromDate" class="form-input" style="font-size:12.5px;padding:6px 8px;" title="From Date">
+              <input type="date" id="secLogsToDate" class="form-input" style="font-size:12.5px;padding:6px 8px;" title="To Date">
+              <input type="text" id="secLogsSearchInp" class="form-input" placeholder="🔍 IP, username, browser..." style="width:210px;font-size:12.5px;padding:6px 10px;">
+              <button type="button" id="secLogsExportCsvBtn" class="btn btn-sm btn-secondary" style="font-weight:600;">📥 Export CSV</button>
+            </div>
+          </div>
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time (IST)</th>
+                  <th>Event</th>
+                  <th>Username Attempted</th>
+                  <th>Role / Company</th>
+                  <th>IP Address</th>
+                  <th>Device / Browser</th>
+                  <th>Details / Reason</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="secLogsTableBody">
+                <tr><td colspan="8" style="text-align:center;padding:20px;"><div class="spinner"></div> Loading login audit logs...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px 0;flex-wrap:wrap;gap:8px;">
+            <div id="secLogsInfo"></div>
+            <div id="secLogsPagination" class="pagination"></div>
+          </div>
+        </div>
+      `;
+
+      container.querySelector(".lockSecPagesBtn")?.addEventListener("click", () => {
+        setSecurityOtpToken("");
+        showToast("Security pages locked cleanly.", "info");
+        renderSecurityLoginLogsPage(container);
+      });
+
+      const handleOtpExpired = (err) => {
+        if (err && err.security_otp_required) {
+          renderSecurityLoginLogsPage(container);
+          return true;
+        }
+        return false;
+      };
+
+      async function loadSummaryAndPolicy() {
+        try {
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-logs-summary`);
+          if (!res.ok || !data.success) return;
+          const s = data.summary || {};
+          const p = data.policy || {};
+          document.getElementById("secKpiLogins24").textContent = s.success_24h ?? 0;
+          document.getElementById("secKpiFailed24").textContent = s.failed_24h ?? 0;
+          document.getElementById("secKpiBlockedActive").textContent = s.active_blocked_count ?? 0;
+          document.getElementById("secKpiUniqueIps").textContent = s.unique_ips_24h ?? 0;
+
+          document.getElementById("secProtEnabledChk").checked = p.login_protection_enabled !== false;
+          document.getElementById("secMaxAttemptsInp").value = p.max_wrong_attempts || 5;
+          document.getElementById("secLockScopeSel").value = p.lockout_scope || "ip_only";
+          document.getElementById("secAutoUnlockSel").value = String(p.auto_unlock_minutes || 0);
+          const badge = document.getElementById("secPolicyStatusBadge");
+          if (badge) {
+            badge.className = `badge ${p.login_protection_enabled ? "badge-success" : "badge-warning"}`;
+            badge.textContent = p.login_protection_enabled
+              ? `ACTIVE (${p.max_wrong_attempts} wrong attempts • ${p.lockout_scope === "ip_only" ? "IP" : "IP+User"})`
+              : "AUTO-LOCK DISABLED";
+          }
+        } catch (err) {
+          handleOtpExpired(err);
+        }
+      }
+
+      const blockedPager = window.createServerPagedTable({
+        tbody: "secBlockedTableBody",
+        paginationContainer: "secBlockedPagination",
+        infoContainer: "secBlockedInfo",
+        pageSize: 10,
+        emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text3);">No blocked IPs or active wrong-attempt records found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const q = (document.getElementById("secBlockedSearchInp")?.value || "").trim();
+          const onlyBlk = document.getElementById("secOnlyBlockedChk")?.checked ? "1" : "0";
+          const { res, data } = await fetchSecApi(
+            `${API_BASE}/super?action=security-blocked-list&page=${page}&limit=${limit}&only_blocked=${onlyBlk}&search=${encodeURIComponent(q)}`,
+            { signal }
+          );
+          if (!res.ok || !data.success) throw new Error(data.error || "Failed to fetch blocked list");
+          return { items: data.blocks || [], total: data.pagination?.total ?? (data.blocks || []).length };
+        },
+        renderRow: (b) => {
+          const isBlk = Boolean(b.is_blocked);
+          return `
+            <tr>
+              <td style="font-family:monospace;font-weight:700;">${esc(b.ip_address)}</td>
+              <td>${b.username_key === "__any__" ? `<span class="badge badge-outline">Entire IP</span>` : `<span class="badge badge-info">${esc(b.username_key)}</span>`}${b.last_username ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">Last: ${esc(b.last_username)}</div>` : ""}</td>
+              <td><span class="badge ${b.failed_attempts >= 5 ? "badge-danger" : "badge-warning"}">${b.failed_attempts || 0}</span></td>
+              <td>${isBlk ? `<span class="badge badge-danger">🚫 BLOCKED</span>` : `<span class="badge badge-outline">Tracked (${b.failed_attempts})</span>`}</td>
+              <td style="font-size:12px;max-width:260px;">${esc(b.block_reason || "—")}</td>
+              <td style="font-size:11.5px;">
+                <div>${formatSecDateTime(b.last_attempt_at || b.blocked_at)}</div>
+                ${b.blocked_until ? `<div style="color:var(--warning);font-size:11px;">Until: ${formatSecDateTime(b.blocked_until)}</div>` : (isBlk ? `<div style="color:var(--danger);font-size:11px;">Manual Unblock Required</div>` : "")}
+              </td>
+              <td>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${isBlk || b.failed_attempts > 0 ? `<button class="btn btn-sm btn-success secUnblockRowBtn" data-id="${b.id}" data-ip="${esc(b.ip_address)}">🔓 Unblock / Reset</button>` : ""}
+                  ${!isBlk ? `<button class="btn btn-sm btn-danger secBlockIpRowBtn" data-ip="${esc(b.ip_address)}">🚫 Block IP</button>` : ""}
+                </div>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tb = document.getElementById("secBlockedTableBody");
+          if (!tb) return;
+          tb.querySelectorAll(".secUnblockRowBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              setButtonLoading(btn, true, "Unblocking...");
+              try {
+                const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-ip-unblock`, {
+                  method: "POST",
+                  body: JSON.stringify({ id: btn.dataset.id, ip_address: btn.dataset.ip })
+                });
+                if (!res.ok || !data.success) throw new Error(data.error || "Unblock failed");
+                showToast(data.message || "Unblocked!", "success");
+                await Promise.all([loadSummaryAndPolicy(), blockedPager.reload(blockedPager.getCurrentPage()), logsPager.reload(logsPager.getCurrentPage())]);
+              } catch (err) {
+                if (!handleOtpExpired(err)) showToast(err.message, "error");
+              }
+            });
+          });
+          tb.querySelectorAll(".secBlockIpRowBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              setButtonLoading(btn, true, "Blocking...");
+              try {
+                const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-ip-block`, {
+                  method: "POST",
+                  body: JSON.stringify({ ip_address: btn.dataset.ip, reason: "Blocked manually from Security Logs" })
+                });
+                if (!res.ok || !data.success) throw new Error(data.error || "Block failed");
+                showToast(data.message || "IP Blocked", "success");
+                await Promise.all([loadSummaryAndPolicy(), blockedPager.reload(1), logsPager.reload(1)]);
+              } catch (err) {
+                if (!handleOtpExpired(err)) showToast(err.message, "error");
+              }
+            });
+          });
+        }
+      });
+
+      const logsPager = window.createServerPagedTable({
+        tbody: "secLogsTableBody",
+        paginationContainer: "secLogsPagination",
+        infoContainer: "secLogsInfo",
+        pageSize: 10,
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No login or security events found matching filters.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const q = (document.getElementById("secLogsSearchInp")?.value || "").trim();
+          const ev = document.getElementById("secLogsEventSel")?.value || "all";
+          const fd = document.getElementById("secLogsFromDate")?.value || "";
+          const td = document.getElementById("secLogsToDate")?.value || "";
+          const params = new URLSearchParams({ action: "security-logs-list", page: String(page), limit: String(limit), event_type: ev });
+          if (q) params.set("search", q);
+          if (fd) params.set("from_date", fd);
+          if (td) params.set("to_date", td);
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?${params.toString()}`, { signal });
+          if (!res.ok || !data.success) throw new Error(data.error || "Failed to load login logs");
+          return { items: data.logs || [], total: data.pagination?.total ?? (data.logs || []).length };
+        },
+        renderRow: (l) => {
+          const evMap = {
+            login_success: `<span class="badge badge-success">✅ Login OK</span>`,
+            login_failed: `<span class="badge badge-warning">❌ Failed</span>`,
+            login_blocked: `<span class="badge badge-danger">🚫 Blocked Login</span>`,
+            ip_blocked: `<span class="badge badge-danger">🛑 IP Banned</span>`,
+            unblocked: `<span class="badge badge-info">🔓 Unblocked</span>`,
+            otp_sent: `<span class="badge badge-purple">📧 OTP Sent</span>`,
+            otp_verified: `<span class="badge badge-success">🔐 OTP OK</span>`,
+            otp_failed: `<span class="badge badge-danger">⚠️ Bad OTP</span>`,
+            policy_updated: `<span class="badge badge-info">🛡️ Policy Saved</span>`,
+            logout: `<span class="badge badge-outline">🚪 Logout</span>`
+          };
+          const evBadge = evMap[l.event_type] || `<span class="badge badge-outline">${esc(l.event_type)}</span>`;
+          const canBlock = l.ip_address && l.ip_address !== "unknown";
+          return `
+            <tr>
+              <td style="font-size:11.5px;white-space:nowrap;">${formatSecDateTime(l.created_at)}</td>
+              <td>${evBadge}</td>
+              <td style="font-weight:600;">${esc(l.username_attempted || "—")}</td>
+              <td style="font-size:12px;">${esc(l.role || "—")}${l.company_name ? `<div style="font-size:11px;color:var(--text3);">${esc(l.company_name)}</div>` : ""}</td>
+              <td style="font-family:monospace;font-weight:700;">
+                ${esc(l.ip_address || "unknown")}
+                ${l.ip_currently_blocked ? `<span class="badge badge-danger" style="font-size:10px;margin-left:4px;">LOCKED</span>` : ""}
+              </td>
+              <td style="font-size:11.5px;" title="${esc(l.user_agent || "")}">${esc(l.device_summary || "—")}</td>
+              <td style="font-size:12px;max-width:240px;">${esc(l.failure_reason || "—")}</td>
+              <td>
+                ${canBlock ? (
+                  l.ip_currently_blocked
+                    ? `<button class="btn btn-sm btn-success secLogUnblockBtn" data-ip="${esc(l.ip_address)}">🔓 Unblock IP</button>`
+                    : `<button class="btn btn-sm btn-outline-danger secLogBlockBtn" data-ip="${esc(l.ip_address)}">🚫 Block IP</button>`
+                ) : "—"}
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tb = document.getElementById("secLogsTableBody");
+          if (!tb) return;
+          tb.querySelectorAll(".secLogUnblockBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              setButtonLoading(btn, true, "Unblocking...");
+              try {
+                const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-ip-unblock`, {
+                  method: "POST",
+                  body: JSON.stringify({ ip_address: btn.dataset.ip })
+                });
+                if (!res.ok || !data.success) throw new Error(data.error || "Unblock failed");
+                showToast(data.message || "IP Unblocked!", "success");
+                await Promise.all([loadSummaryAndPolicy(), blockedPager.reload(1), logsPager.reload(logsPager.getCurrentPage())]);
+              } catch (err) {
+                if (!handleOtpExpired(err)) showToast(err.message, "error");
+              }
+            });
+          });
+          tb.querySelectorAll(".secLogBlockBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              if (!confirm(`Block all logins from IP ${btn.dataset.ip}?`)) return;
+              setButtonLoading(btn, true, "Blocking...");
+              try {
+                const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-ip-block`, {
+                  method: "POST",
+                  body: JSON.stringify({ ip_address: btn.dataset.ip, reason: "Blocked manually from Login Audit Log" })
+                });
+                if (!res.ok || !data.success) throw new Error(data.error || "Block failed");
+                showToast(data.message || "IP Blocked!", "success");
+                await Promise.all([loadSummaryAndPolicy(), blockedPager.reload(1), logsPager.reload(logsPager.getCurrentPage())]);
+              } catch (err) {
+                if (!handleOtpExpired(err)) showToast(err.message, "error");
+              }
+            });
+          });
+        }
+      });
+
+      document.getElementById("secSavePolicyBtn")?.addEventListener("click", async function () {
+        const btn = this;
+        setButtonLoading(btn, true, "Saving...");
+        try {
+          const payload = {
+            login_protection_enabled: document.getElementById("secProtEnabledChk")?.checked ?? true,
+            max_wrong_attempts: parseInt(document.getElementById("secMaxAttemptsInp")?.value || "5", 10),
+            lockout_scope: document.getElementById("secLockScopeSel")?.value || "ip_only",
+            auto_unlock_minutes: parseInt(document.getElementById("secAutoUnlockSel")?.value || "0", 10)
+          };
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-policy-save`, {
+            method: "POST",
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok || !data.success) throw new Error(data.error || "Save failed");
+          showToast(data.message || "Policy saved", "success");
+          await Promise.all([loadSummaryAndPolicy(), logsPager.reload(1)]);
+        } catch (err) {
+          if (!handleOtpExpired(err)) showToast(err.message, "error");
+        } finally {
+          setButtonLoading(btn, false, "💾 Save Policy");
+        }
+      });
+
+      document.getElementById("secManualBlockBtn")?.addEventListener("click", async function () {
+        const btn = this;
+        const ip = (document.getElementById("secManualBlockIpInp")?.value || "").trim();
+        if (!ip) return showToast("Enter an IP address to block", "warning");
+        setButtonLoading(btn, true, "Blocking...");
+        try {
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-ip-block`, {
+            method: "POST",
+            body: JSON.stringify({ ip_address: ip, reason: "Manually blocked by Superadmin" })
+          });
+          if (!res.ok || !data.success) throw new Error(data.error || "Block failed");
+          document.getElementById("secManualBlockIpInp").value = "";
+          showToast(data.message, "success");
+          await Promise.all([loadSummaryAndPolicy(), blockedPager.reload(1), logsPager.reload(1)]);
+        } catch (err) {
+          if (!handleOtpExpired(err)) showToast(err.message, "error");
+        } finally {
+          setButtonLoading(btn, false, "🚫 Block IP");
+        }
+      });
+
+      let blkSearchT = null;
+      document.getElementById("secBlockedSearchInp")?.addEventListener("input", () => {
+        clearTimeout(blkSearchT);
+        blkSearchT = setTimeout(() => blockedPager.reload(1), 250);
+      });
+      document.getElementById("secOnlyBlockedChk")?.addEventListener("change", () => blockedPager.reload(1));
+
+      let logsSearchT = null;
+      document.getElementById("secLogsSearchInp")?.addEventListener("input", () => {
+        clearTimeout(logsSearchT);
+        logsSearchT = setTimeout(() => logsPager.reload(1), 250);
+      });
+      document.getElementById("secLogsEventSel")?.addEventListener("change", () => logsPager.reload(1));
+      document.getElementById("secLogsFromDate")?.addEventListener("change", () => logsPager.reload(1));
+      document.getElementById("secLogsToDate")?.addEventListener("change", () => logsPager.reload(1));
+
+      document.getElementById("secLogsExportCsvBtn")?.addEventListener("click", async function () {
+        const btn = this;
+        setButtonLoading(btn, true, "Exporting...");
+        try {
+          const q = (document.getElementById("secLogsSearchInp")?.value || "").trim();
+          const ev = document.getElementById("secLogsEventSel")?.value || "all";
+          const fd = document.getElementById("secLogsFromDate")?.value || "";
+          const td = document.getElementById("secLogsToDate")?.value || "";
+          const params = new URLSearchParams({ action: "security-logs-list", limit: "all", event_type: ev });
+          if (q) params.set("search", q);
+          if (fd) params.set("from_date", fd);
+          if (td) params.set("to_date", td);
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?${params.toString()}`);
+          if (!res.ok || !data.success) throw new Error(data.error || "Export failed");
+          const rows = (data.logs || []).map(l => ({
+            "Timestamp (IST)": formatSecDateTime(l.created_at),
+            "Event": l.event_type || "",
+            "Username Attempted": l.username_attempted || "",
+            "Role": l.role || "",
+            "Company": l.company_name || "",
+            "IP Address": l.ip_address || "",
+            "Device": l.device_summary || "",
+            "Details": l.failure_reason || ""
+          }));
+          if (window.XLSX && rows.length > 0) {
+            const ws = XLSX.utils.json_to_sheet(rows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Login Security Logs");
+            XLSX.writeFile(wb, `Inspenox_Login_Logs_${new Date().toISOString().slice(0, 10)}.xlsx`);
+          } else {
+            showToast(rows.length === 0 ? "No log rows to export" : "XLSX exporter not loaded", "warning");
+          }
+        } catch (err) {
+          if (!handleOtpExpired(err)) showToast(err.message, "error");
+        } finally {
+          setButtonLoading(btn, false, "📥 Export CSV");
+        }
+      });
+
+      await Promise.allSettled([loadSummaryAndPolicy(), blockedPager.reload(1), logsPager.reload(1)]);
+    }
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PAGE 2: SERVER REQUEST MONITOR & SYSTEM OPTIMIZATION METRICS
+// ═══════════════════════════════════════════════════════════════════════════
+async function renderServerMonitorPage(container) {
+  let autoTimer = null;
+  await withInspenoxSecurityGate(container, {
+    pageTitle: "Server Request, Bandwidth & Security Monitor",
+    pageDesc: "Monitor live API requests, response sizes, Neon DB query counts, slow endpoints, and security traffic.",
+    onUnlocked: async (status) => {
+      container.innerHTML = `
+        <div class="card" style="margin-bottom:18px;padding:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+            <div>
+              <h2 style="margin:0;font-size:18px;font-weight:700;color:var(--text1);">📡 Server Request, Optimization &amp; Security Monitor</h2>
+              <div style="font-size:12px;color:var(--text3);margin-top:2px;">Inspect endpoint latency, payload network transfer, SQL query density, DB table sizes, and anomalous IP traffic.</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="srvMonWindowSel" class="form-select" style="width:130px;font-size:12.5px;padding:6px 10px;font-weight:600;">
+                <option value="1h">Last 1 Hour</option>
+                <option value="24h" selected>Last 24 Hours</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+              </select>
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
+                <input type="checkbox" id="srvMonAutoRefreshChk"> Auto 30s
+              </label>
+              <button type="button" id="srvMonRefreshBtn" class="btn btn-sm btn-primary" style="font-weight:600;">🔄 Refresh</button>
+              <button type="button" id="srvMonPruneBtn" class="btn btn-sm btn-warning" style="font-weight:600;" title="Delete request metrics older than 7 days to save Postgres storage">🧹 Prune &gt;7d</button>
+              ${renderSecuritySessionBanner(status.verified_email, status.expires_at)}
+            </div>
+          </div>
+
+          <div class="stats-grid" id="srvMonKpiGrid" style="margin-bottom:14px;">
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="srvKpiTotalReq">—</div><div class="stat-label" id="srvKpiReqSub">Total Requests</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="srvKpiLatency">—</div><div class="stat-label" id="srvKpiLatencySub">Avg / P95 Latency</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="srvKpiBytes" style="color:var(--primary);">—</div><div class="stat-label" id="srvKpiBytesSub">API Egress Transferred</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="srvKpiQueries">—</div><div class="stat-label" id="srvKpiQueriesSub">DB Queries / Avg DB ms</div></div></div>
+            <div class="stat-card"><div class="stat-info"><div class="stat-value" id="srvKpiSecAlerts" style="color:var(--danger);">—</div><div class="stat-label" id="srvKpiSecSub">401/403/429 &amp; Errors</div></div></div>
+          </div>
+
+          <div id="srvRuntimeBar" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--text2);background:var(--bg-secondary);padding:10px 14px;border-radius:8px;border:1px solid var(--border);">
+            Loading runtime telemetry...
+          </div>
+        </div>
+
+        <!-- ENDPOINT OPTIMIZATION LEADERBOARD -->
+        <div class="card" style="margin-bottom:18px;padding:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <div>
+              <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">⚡ Endpoint Optimization Leaderboard</h3>
+              <div style="font-size:12px;color:var(--text3);">Pinpoint the heaviest network-transfer endpoints, slowest handlers, and N+1 SQL hotspots.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="srvEpSortSel" class="form-select" style="width:190px;font-size:12.5px;padding:6px 10px;">
+                <option value="total_bytes">Sort: Highest Network Egress</option>
+                <option value="avg_ms">Sort: Slowest Avg Latency</option>
+                <option value="avg_queries">Sort: Most DB Queries / Req</option>
+                <option value="hits">Sort: Highest Hit Count</option>
+                <option value="errors">Sort: Most 4xx/5xx Errors</option>
+              </select>
+              <input type="text" id="srvEpSearchInp" class="form-input" placeholder="🔍 Filter endpoint/action..." style="width:200px;font-size:12.5px;padding:6px 10px;">
+            </div>
+          </div>
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Endpoint / Action</th>
+                  <th>Hits</th>
+                  <th>Avg Latency</th>
+                  <th>Max Latency</th>
+                  <th>Avg Queries / DB ms</th>
+                  <th>Total Egress</th>
+                  <th>Avg Payload</th>
+                  <th>Errors (4xx/5xx)</th>
+                </tr>
+              </thead>
+              <tbody id="srvEpTableBody">
+                <tr><td colspan="8" style="text-align:center;padding:18px;"><div class="spinner"></div> Aggregating endpoints...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px 0;flex-wrap:wrap;gap:8px;">
+            <div id="srvEpInfo"></div>
+            <div id="srvEpPagination" class="pagination"></div>
+          </div>
+        </div>
+
+        <!-- DB TABLES & SUSPICIOUS IP SUMMARY -->
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:18px;margin-bottom:18px;">
+          <div class="card" style="padding:18px;">
+            <h3 style="margin:0 0 4px;font-size:15px;font-weight:700;color:var(--text1);">🗄️ Postgres Storage &amp; Index Health (Top 15 Tables)</h3>
+            <div style="font-size:12px;color:var(--text3);margin-bottom:10px;">Review table size, live row count, and sequential vs index scans to optimize Neon compute &amp; storage.</div>
+            <div class="table-container" style="max-height:360px;overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Table</th>
+                    <th>Live Rows</th>
+                    <th>Disk Size</th>
+                    <th>Seq Scans</th>
+                    <th>Index Scans</th>
+                  </tr>
+                </thead>
+                <tbody id="srvDbTablesBody">
+                  <tr><td colspan="5" style="text-align:center;padding:16px;"><div class="spinner"></div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="padding:18px;">
+            <h3 style="margin:0 0 4px;font-size:15px;font-weight:700;color:var(--text1);">🛡️ Top Active &amp; Flagged IPs</h3>
+            <div style="font-size:12px;color:var(--text3);margin-bottom:10px;">Monitor IPs hitting 401/403/429 rejections or heavy request traffic and block/unblock directly.</div>
+            <div class="table-container" style="max-height:360px;overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>IP Address</th>
+                    <th>Requests</th>
+                    <th>401/403/429</th>
+                    <th>Egress</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="srvTopIpsBody">
+                  <tr><td colspan="5" style="text-align:center;padding:16px;"><div class="spinner"></div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- LIVE REQUEST STREAM -->
+        <div class="card" style="padding:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">📋 Server Request Stream</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="srvReqFilterSel" class="form-select" style="width:190px;font-size:12.5px;padding:6px 10px;">
+                <option value="all">All Requests</option>
+                <option value="slow">🐢 Slow Requests (&ge; 500ms)</option>
+                <option value="heavy">📦 Heavy Payloads (&ge; 50KB)</option>
+                <option value="security">🛡️ Security Rejects (401/403/429)</option>
+                <option value="errors">❌ All Errors (4xx / 5xx)</option>
+              </select>
+              <input type="text" id="srvReqSearchInp" class="form-input" placeholder="🔍 Endpoint, action, IP, user, error..." style="width:230px;font-size:12.5px;padding:6px 10px;">
+              <button type="button" id="srvReqExportBtn" class="btn btn-sm btn-secondary" style="font-weight:600;">📥 Export CSV</button>
+            </div>
+          </div>
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time (IST)</th>
+                  <th>Method &amp; Endpoint</th>
+                  <th>Status</th>
+                  <th>Latency / DB ms</th>
+                  <th>SQL Queries</th>
+                  <th>Payload Size</th>
+                  <th>IP &amp; User</th>
+                  <th>Error Note</th>
+                </tr>
+              </thead>
+              <tbody id="srvReqTableBody">
+                <tr><td colspan="8" style="text-align:center;padding:18px;"><div class="spinner"></div> Loading server request logs...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px 0;flex-wrap:wrap;gap:8px;">
+            <div id="srvReqInfo"></div>
+            <div id="srvReqPagination" class="pagination"></div>
+          </div>
+        </div>
+      `;
+
+      const cleanupTimer = () => { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } };
+
+      container.querySelector(".lockSecPagesBtn")?.addEventListener("click", () => {
+        cleanupTimer();
+        setSecurityOtpToken("");
+        showToast("Security pages locked cleanly.", "info");
+        renderServerMonitorPage(container);
+      });
+
+      const handleOtpExpired = (err) => {
+        if (err && err.security_otp_required) {
+          cleanupTimer();
+          renderServerMonitorPage(container);
+          return true;
+        }
+        return false;
+      };
+
+      const getWindow = () => document.getElementById("srvMonWindowSel")?.value || "24h";
+
+      async function loadServerSummary() {
+        try {
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-server-summary&window=${encodeURIComponent(getWindow())}`);
+          if (!res.ok || !data.success) return;
+          const k = data.kpis || {};
+          const rt = data.runtime || {};
+
+          document.getElementById("srvKpiTotalReq").textContent = (k.total_requests || 0).toLocaleString();
+          document.getElementById("srvKpiReqSub").textContent = `Total Requests (${k.success_count || 0} OK)`;
+          document.getElementById("srvKpiLatency").textContent = `${k.avg_duration_ms || 0} ms`;
+          document.getElementById("srvKpiLatencySub").textContent = `P95: ${k.p95_duration_ms || 0} ms • Max: ${k.max_duration_ms || 0} ms`;
+          document.getElementById("srvKpiBytes").textContent = formatMonitorBytes(k.total_response_bytes || 0);
+          document.getElementById("srvKpiBytesSub").textContent = `Avg Payload: ${formatMonitorBytes(k.avg_response_bytes || 0)}/req`;
+          document.getElementById("srvKpiQueries").textContent = `${k.avg_queries_per_req || 0} q/req`;
+          document.getElementById("srvKpiQueriesSub").textContent = `Total SQL: ${Number(k.total_queries || 0).toLocaleString()} • DB: ${k.avg_db_ms || 0} ms`;
+          document.getElementById("srvKpiSecAlerts").textContent = (k.security_reject_count || 0) + (k.server_5xx_count || 0);
+          document.getElementById("srvKpiSecSub").textContent = `4xx: ${k.client_4xx_count || 0} • 5xx: ${k.server_5xx_count || 0} • Bad Logins: ${k.failed_logins_window || 0}`;
+
+          document.getElementById("srvRuntimeBar").innerHTML = `
+            <span>🟢 <strong>Node:</strong> ${esc(rt.node_version || "—")}</span>
+            <span>📍 <strong>Region:</strong> ${esc(rt.region || "local")}</span>
+            <span>🧠 <strong>Memory:</strong> ${rt.heap_used_mb || 0} MB Heap / ${rt.rss_mb || 0} MB RSS</span>
+            <span>⏱️ <strong>Process Uptime:</strong> ${Math.floor((rt.uptime_seconds || 0) / 60)}m ${(rt.uptime_seconds || 0) % 60}s</span>
+          `;
+
+          const dbBody = document.getElementById("srvDbTablesBody");
+          const tbls = data.db_tables || [];
+          dbBody.innerHTML = tbls.length === 0
+            ? `<tr><td colspan="5" style="text-align:center;padding:14px;color:var(--text3);">No table statistics available.</td></tr>`
+            : tbls.map(t => `
+              <tr>
+                <td style="font-family:monospace;font-weight:600;">${esc(t.table_name)}</td>
+                <td>${Number(t.live_rows || 0).toLocaleString()}</td>
+                <td style="font-weight:600;">${formatMonitorBytes(t.total_bytes || 0)}</td>
+                <td style="${Number(t.seq_scan) > 5000 && Number(t.seq_scan) > Number(t.idx_scan || 0) * 5 ? "color:var(--warning);font-weight:700;" : ""}">${Number(t.seq_scan || 0).toLocaleString()}</td>
+                <td>${Number(t.idx_scan || 0).toLocaleString()}</td>
+              </tr>
+            `).join("");
+
+          const ipsBody = document.getElementById("srvTopIpsBody");
+          const topIps = data.top_ips || [];
+          ipsBody.innerHTML = topIps.length === 0
+            ? `<tr><td colspan="5" style="text-align:center;padding:14px;color:var(--text3);">No IP traffic recorded in this window yet.</td></tr>`
+            : topIps.map(ip => `
+              <tr>
+                <td style="font-family:monospace;font-weight:700;">
+                  ${esc(ip.ip_address)}
+                  ${ip.is_blocked ? `<span class="badge badge-danger" style="font-size:10px;margin-left:4px;">BLOCKED</span>` : ""}
+                </td>
+                <td>${ip.request_count || 0}</td>
+                <td><span class="badge ${(ip.security_hits || 0) > 0 ? "badge-danger" : "badge-outline"}">${ip.security_hits || 0}</span></td>
+                <td>${formatMonitorBytes(ip.total_bytes || 0)}</td>
+                <td>
+                  ${ip.is_blocked
+                    ? `<button class="btn btn-sm btn-success srvUnblockIpBtn" data-ip="${esc(ip.ip_address)}">🔓 Unblock</button>`
+                    : `<button class="btn btn-sm btn-outline-danger srvBlockIpBtn" data-ip="${esc(ip.ip_address)}">🚫 Block</button>`
+                  }
+                </td>
+              </tr>
+            `).join("");
+
+          ipsBody.querySelectorAll(".srvBlockIpBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              if (!confirm(`Block IP ${btn.dataset.ip} from logging in?`)) return;
+              setButtonLoading(btn, true, "...");
+              try {
+                const { res: br, data: bd } = await fetchSecApi(`${API_BASE}/super?action=security-ip-block`, {
+                  method: "POST",
+                  body: JSON.stringify({ ip_address: btn.dataset.ip, reason: "Flagged in Server Monitor" })
+                });
+                if (!br.ok || !bd.success) throw new Error(bd.error || "Block failed");
+                showToast(bd.message, "success");
+                loadServerSummary();
+              } catch (err) {
+                if (!handleOtpExpired(err)) showToast(err.message, "error");
+              }
+            });
+          });
+          ipsBody.querySelectorAll(".srvUnblockIpBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              setButtonLoading(btn, true, "...");
+              try {
+                const { res: ur, data: ud } = await fetchSecApi(`${API_BASE}/super?action=security-ip-unblock`, {
+                  method: "POST",
+                  body: JSON.stringify({ ip_address: btn.dataset.ip })
+                });
+                if (!ur.ok || !ud.success) throw new Error(ud.error || "Unblock failed");
+                showToast(ud.message, "success");
+                loadServerSummary();
+              } catch (err) {
+                if (!handleOtpExpired(err)) showToast(err.message, "error");
+              }
+            });
+          });
+        } catch (err) {
+          handleOtpExpired(err);
+        }
+      }
+
+      const epPager = window.createServerPagedTable({
+        tbody: "srvEpTableBody",
+        paginationContainer: "srvEpPagination",
+        infoContainer: "srvEpInfo",
+        pageSize: 10,
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:18px;color:var(--text3);">No endpoint metrics captured in this window yet.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const q = (document.getElementById("srvEpSearchInp")?.value || "").trim();
+          const sortBy = document.getElementById("srvEpSortSel")?.value || "total_bytes";
+          const params = new URLSearchParams({ action: "security-endpoint-stats", window: getWindow(), page: String(page), limit: String(limit), sort_by: sortBy });
+          if (q) params.set("search", q);
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?${params.toString()}`, { signal });
+          if (!res.ok || !data.success) throw new Error(data.error || "Failed to load endpoint stats");
+          return { items: data.endpoints || [], total: data.pagination?.total ?? (data.endpoints || []).length };
+        },
+        renderRow: (e) => `
+          <tr>
+            <td>
+              <div style="font-family:monospace;font-weight:700;font-size:12.5px;">${esc(e.endpoint)}</div>
+              ${e.action ? `<div style="font-size:11px;color:var(--primary);">action=${esc(e.action)}</div>` : ""}
+            </td>
+            <td style="font-weight:700;">${Number(e.hits || 0).toLocaleString()}</td>
+            <td style="${(e.avg_ms || 0) >= 500 ? "color:var(--warning);font-weight:700;" : ""}">${e.avg_ms || 0} ms</td>
+            <td>${e.max_ms || 0} ms</td>
+            <td><strong>${e.avg_queries || 0}</strong> q (${e.avg_db_ms || 0} ms)</td>
+            <td style="font-weight:700;color:var(--primary);">${formatMonitorBytes(e.total_bytes || 0)}</td>
+            <td>${formatMonitorBytes(e.avg_bytes || 0)}</td>
+            <td>${(e.error_count || 0) > 0 ? `<span class="badge badge-danger">${e.error_count}</span>` : `<span class="badge badge-success">0</span>`}</td>
+          </tr>
+        `
+      });
+
+      const reqPager = window.createServerPagedTable({
+        tbody: "srvReqTableBody",
+        paginationContainer: "srvReqPagination",
+        infoContainer: "srvReqInfo",
+        pageSize: 10,
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:18px;color:var(--text3);">No requests found matching filters.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const q = (document.getElementById("srvReqSearchInp")?.value || "").trim();
+          const f = document.getElementById("srvReqFilterSel")?.value || "all";
+          const params = new URLSearchParams({ action: "security-request-logs", window: getWindow(), page: String(page), limit: String(limit), filter: f });
+          if (q) params.set("search", q);
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?${params.toString()}`, { signal });
+          if (!res.ok || !data.success) throw new Error(data.error || "Failed to load request stream");
+          return { items: data.requests || [], total: data.pagination?.total ?? (data.requests || []).length };
+        },
+        renderRow: (r) => {
+          const st = Number(r.status_code || 200);
+          const stClass = st >= 500 ? "badge-danger" : (st >= 400 ? "badge-warning" : "badge-success");
+          return `
+            <tr>
+              <td style="font-size:11.5px;white-space:nowrap;">${formatSecDateTime(r.created_at)}</td>
+              <td>
+                <span class="badge badge-outline" style="font-size:10.5px;">${esc(r.method || "GET")}</span>
+                <span style="font-family:monospace;font-weight:600;margin-left:4px;">${esc(r.endpoint)}</span>
+                ${r.action ? `<div style="font-size:11px;color:var(--primary);">action=${esc(r.action)}</div>` : ""}
+              </td>
+              <td><span class="badge ${stClass}">${st}</span></td>
+              <td style="${(r.duration_ms || 0) >= 500 ? "color:var(--warning);font-weight:700;" : ""}">${r.duration_ms || 0} ms <span style="color:var(--text3);font-size:11px;">(${r.db_ms || 0}db)</span></td>
+              <td>${r.query_count || 0}</td>
+              <td style="${(r.response_bytes || 0) >= 51200 ? "color:var(--warning);font-weight:700;" : ""}">${formatMonitorBytes(r.response_bytes || 0)}</td>
+              <td style="font-size:11.5px;">
+                <div style="font-family:monospace;font-weight:600;">${esc(r.ip_address || "unknown")}</div>
+                <div style="color:var(--text3);">${esc(r.username || "guest")}${r.user_role ? ` (${esc(r.user_role)})` : ""}</div>
+              </td>
+              <td style="font-size:11.5px;max-width:200px;color:var(--danger);">${esc(r.error_message || "—")}</td>
+            </tr>
+          `;
+        }
+      });
+
+      const reloadAllMonitor = () => Promise.allSettled([loadServerSummary(), epPager.reload(1), reqPager.reload(1)]);
+
+      document.getElementById("srvMonWindowSel")?.addEventListener("change", reloadAllMonitor);
+      document.getElementById("srvMonRefreshBtn")?.addEventListener("click", reloadAllMonitor);
+
+      document.getElementById("srvMonAutoRefreshChk")?.addEventListener("change", (e) => {
+        cleanupTimer();
+        if (e.target.checked) {
+          autoTimer = setInterval(() => {
+            if (!document.getElementById("srvMonAutoRefreshChk")) { cleanupTimer(); return; }
+            loadServerSummary();
+            epPager.reload(epPager.getCurrentPage());
+            reqPager.reload(reqPager.getCurrentPage());
+          }, 30000);
+        }
+      });
+
+      document.getElementById("srvMonPruneBtn")?.addEventListener("click", async function () {
+        if (!confirm("Delete server request metrics older than 7 days to reclaim Postgres storage?")) return;
+        const btn = this;
+        setButtonLoading(btn, true, "Pruning...");
+        try {
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?action=security-metrics-prune`, {
+            method: "POST",
+            body: JSON.stringify({ keep_days: 7 })
+          });
+          if (!res.ok || !data.success) throw new Error(data.error || "Prune failed");
+          showToast(data.message, "success");
+          reloadAllMonitor();
+        } catch (err) {
+          if (!handleOtpExpired(err)) showToast(err.message, "error");
+        } finally {
+          setButtonLoading(btn, false, "🧹 Prune >7d");
+        }
+      });
+
+      let epT = null;
+      document.getElementById("srvEpSearchInp")?.addEventListener("input", () => { clearTimeout(epT); epT = setTimeout(() => epPager.reload(1), 250); });
+      document.getElementById("srvEpSortSel")?.addEventListener("change", () => epPager.reload(1));
+
+      let reqT = null;
+      document.getElementById("srvReqSearchInp")?.addEventListener("input", () => { clearTimeout(reqT); reqT = setTimeout(() => reqPager.reload(1), 250); });
+      document.getElementById("srvReqFilterSel")?.addEventListener("change", () => reqPager.reload(1));
+
+      document.getElementById("srvReqExportBtn")?.addEventListener("click", async function () {
+        const btn = this;
+        setButtonLoading(btn, true, "Exporting...");
+        try {
+          const q = (document.getElementById("srvReqSearchInp")?.value || "").trim();
+          const f = document.getElementById("srvReqFilterSel")?.value || "all";
+          const params = new URLSearchParams({ action: "security-request-logs", window: getWindow(), limit: "all", filter: f });
+          if (q) params.set("search", q);
+          const { res, data } = await fetchSecApi(`${API_BASE}/super?${params.toString()}`);
+          if (!res.ok || !data.success) throw new Error(data.error || "Export failed");
+          const rows = (data.requests || []).map(r => ({
+            "Timestamp (IST)": formatSecDateTime(r.created_at),
+            "Method": r.method || "",
+            "Endpoint": r.endpoint || "",
+            "Action": r.action || "",
+            "Status": r.status_code || 200,
+            "Duration (ms)": r.duration_ms || 0,
+            "DB Time (ms)": r.db_ms || 0,
+            "SQL Queries": r.query_count || 0,
+            "Payload Bytes": r.response_bytes || 0,
+            "IP Address": r.ip_address || "",
+            "Username": r.username || "",
+            "Error": r.error_message || ""
+          }));
+          if (window.XLSX && rows.length > 0) {
+            const ws = XLSX.utils.json_to_sheet(rows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Server Request Metrics");
+            XLSX.writeFile(wb, `Inspenox_Server_Metrics_${getWindow()}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+          } else {
+            showToast(rows.length === 0 ? "No metrics rows to export" : "XLSX exporter not loaded", "warning");
+          }
+        } catch (err) {
+          if (!handleOtpExpired(err)) showToast(err.message, "error");
+        } finally {
+          setButtonLoading(btn, false, "📥 Export CSV");
+        }
+      });
+
+      await reloadAllMonitor();
+    }
+  });
 }

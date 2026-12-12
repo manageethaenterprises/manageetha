@@ -17,6 +17,8 @@ const {
 const { ensureMenuCatalogSynced } = require('../shared/menuCatalog');
 const { validateAndNormalizeUpload } = require('../shared/uploadSecurity');
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery, applyPagedSliceFallback } = require('../shared/pagination');
+const { handleSecurityAdminAction } = require('../shared/securityAdminHandler');
+const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMonitor } = require('../shared/securityMonitor');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
@@ -92,7 +94,7 @@ async function generateNextEmpCode(sql, companyId) {
   return `${fullPrefix}${paddedNum}`;
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor('super', async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   const user = verifyToken(req);
@@ -105,6 +107,10 @@ module.exports = async function handler(req, res) {
     if (!global.__usersCustomMenusMigrated) {
       await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_menus_json TEXT`.catch(() => {});
       global.__usersCustomMenusMigrated = true;
+    }
+
+    if (action && String(action).startsWith('security-')) {
+      return await handleSecurityAdminAction(sql, req, res, String(action), user);
     }
 
     // ═══════════════ 1. DASHBOARD STATS ═══════════════
@@ -1150,7 +1156,7 @@ module.exports = async function handler(req, res) {
                    'menu_label', m.menu_label,
                    'icon', m.icon,
                    'sort_order', m.sort_order
-                 ) ORDER BY m.sort_order) FILTER (WHERE m.id IS NOT NULL),
+                 ) ORDER BY m.sort_order) FILTER (WHERE m.id IS NOT NULL AND NOT (m.menu_key = ANY(${SECURITY_ONLY_MENU_KEYS}))),
                  '[]'::json
                ) as menus
         FROM menu_categories mc
@@ -1179,7 +1185,7 @@ module.exports = async function handler(req, res) {
       if (!user_id) return res.status(400).json({ error: 'user_id required' });
 
       const uRows = await sql`
-        SELECT u.id, u.username, u.role, u.company_id, u.custom_menus_json, c.name as company_name
+        SELECT u.id, u.username, u.email, u.role, u.company_id, u.custom_menus_json, c.name as company_name
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
         WHERE u.id = ${parseInt(user_id)}
@@ -1200,6 +1206,9 @@ module.exports = async function handler(req, res) {
       } else if (targetUser.role === 'superadmin') {
         const allM = await sql`SELECT menu_key FROM menus`;
         mappedKeys = allM.map(m => m.menu_key);
+        if (!isAuthorizedSecuritySuperadmin({ ...targetUser, is_active: true })) {
+          mappedKeys = mappedKeys.filter(k => !SECURITY_ONLY_MENU_KEYS.includes(k));
+        }
         isCustom = false;
       } else if (targetUser.company_id && targetUser.role) {
         const roleMappings = await sql`
@@ -1233,10 +1242,11 @@ module.exports = async function handler(req, res) {
       if (!user_id || !Array.isArray(menu_keys)) {
         return res.status(400).json({ error: 'user_id and menu_keys array required' });
       }
+      const sanitizedKeys = menu_keys.filter(k => !SECURITY_ONLY_MENU_KEYS.includes(k));
 
       await sql`
         UPDATE users
-        SET custom_menus_json = ${JSON.stringify(menu_keys)}
+        SET custom_menus_json = ${JSON.stringify(sanitizedKeys)}
         WHERE id = ${parseInt(user_id)}
       `;
 
@@ -1267,6 +1277,7 @@ module.exports = async function handler(req, res) {
       if (!company_id || !role_name || !Array.isArray(menu_keys)) {
         return res.status(400).json({ error: 'company_id, role_name, and menu_keys array required' });
       }
+      const sanitizedKeys = menu_keys.filter(k => !SECURITY_ONLY_MENU_KEYS.includes(k));
 
       // Delete existing mappings for this role & company
       await sql`
@@ -1275,9 +1286,9 @@ module.exports = async function handler(req, res) {
       `;
 
       // Get metadata for requested menu_keys
-      if (menu_keys.length > 0) {
+      if (sanitizedKeys.length > 0) {
         const menuRows = await sql`
-          SELECT menu_key, menu_label, icon FROM menus WHERE menu_key = ANY(${menu_keys})
+          SELECT menu_key, menu_label, icon FROM menus WHERE menu_key = ANY(${sanitizedKeys})
         `;
 
         for (const m of menuRows) {
@@ -1828,4 +1839,4 @@ module.exports = async function handler(req, res) {
     console.error(`api/super error [${action}]:`, error);
     return res.status(500).json({ error: 'Server error', details: error.message });
   }
-};
+});

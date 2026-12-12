@@ -13,6 +13,7 @@ const {
   applyPagedSliceFallback
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
+const { withRequestMonitor } = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -1175,7 +1176,7 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
   return { product: targetProduct, isCreated: !existingProd, isUpdated: !!existingProd, warning: null };
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("inventory", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const user = verifyToken(req);
@@ -5348,4 +5349,4 @@ module.exports = async function handler(req, res) {
     const isUserErr = msg.includes("HSN GST Rate Mismatch") || msg.includes("blocked") || msg.includes("required") || msg.includes("invalid");
     return res.status(isUserErr ? 400 : 500).json({ error: msg, details: msg });
   }
-};
+});

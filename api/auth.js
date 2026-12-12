@@ -3,6 +3,16 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { handleSettings } = require("../shared/settingsHandler");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
+const {
+  getClientIp,
+  isAuthorizedSecuritySuperadmin,
+  SECURITY_ONLY_MENU_KEYS,
+  checkLoginBlocked,
+  logLoginAudit,
+  recordLoginFailure,
+  recordLoginSuccess,
+  withRequestMonitor
+} = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let usersLogoutColChecked = false;
@@ -12,7 +22,7 @@ async function ensureUsersLogoutCol(sql) {
   usersLogoutColChecked = true;
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("auth", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const action =
@@ -57,6 +67,28 @@ module.exports = async function handler(req, res) {
       }
 
       const identifier = username.trim();
+      const clientIp = getClientIp(req);
+      const userAgent = req.headers?.["user-agent"] || "";
+
+      const blockStatus = await checkLoginBlocked(sql, clientIp, identifier);
+      if (blockStatus.blocked) {
+        await logLoginAudit(sql, {
+          usernameAttempted: identifier,
+          eventType: "login_blocked",
+          ip: clientIp,
+          ua: userAgent,
+          reason: blockStatus.blockRecord?.block_reason || "IP or account blocked"
+        });
+        const untilStr = blockStatus.blockRecord?.blocked_until
+          ? ` Retry after ${new Date(blockStatus.blockRecord.blocked_until).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}.`
+          : " Please contact your Superadmin to unblock this IP.";
+        return res.status(429).json({
+          error: `Login blocked for IP ${clientIp} due to too many failed attempts.${untilStr}`,
+          blocked: true,
+          ip_address: clientIp
+        });
+      }
+
       const rows = await sql`
         SELECT u.*, c.name as company_name, c.logo_data as company_logo,
                c.gstin as company_gstin, c.state as company_state,
@@ -68,14 +100,51 @@ module.exports = async function handler(req, res) {
       `;
 
       if (rows.length === 0) {
-        return res.status(401).json({ error: "Invalid credentials" });
+        const failRes = await recordLoginFailure(sql, {
+          ip: clientIp,
+          identifier,
+          reason: "Unknown username or inactive account",
+          ua: userAgent
+        });
+        if (failRes.blockedNow) {
+          return res.status(429).json({
+            error: `Too many wrong login attempts (${failRes.policy.max_wrong_attempts}). IP ${clientIp} is now blocked. Contact your Superadmin to unblock.`,
+            blocked: true,
+            ip_address: clientIp
+          });
+        }
+        const remMsg = failRes.remaining !== null
+          ? ` (${failRes.remaining} attempt${failRes.remaining === 1 ? "" : "s"} remaining before lock)`
+          : "";
+        return res.status(401).json({ error: `Invalid credentials${remMsg}` });
       }
 
       const user = rows[0];
       const valid = await bcrypt.compare(password, user.password_hash);
       if (!valid) {
-        return res.status(401).json({ error: "Invalid credentials" });
+        const failRes = await recordLoginFailure(sql, {
+          ip: clientIp,
+          identifier,
+          userId: user.id,
+          companyId: user.company_id,
+          role: user.role,
+          reason: "Wrong password",
+          ua: userAgent
+        });
+        if (failRes.blockedNow) {
+          return res.status(429).json({
+            error: `Too many wrong login attempts (${failRes.policy.max_wrong_attempts}). IP ${clientIp} is now blocked. Contact your Superadmin to unblock.`,
+            blocked: true,
+            ip_address: clientIp
+          });
+        }
+        const remMsg = failRes.remaining !== null
+          ? ` (${failRes.remaining} attempt${failRes.remaining === 1 ? "" : "s"} remaining before lock)`
+          : "";
+        return res.status(401).json({ error: `Invalid credentials${remMsg}` });
       }
+
+      await recordLoginSuccess(sql, { ip: clientIp, identifier, user, ua: userAgent });
 
       // Update last login
       await ensureUsersLogoutCol(sql);
@@ -185,6 +254,7 @@ function getISTTime(d = new Date()) {
         user: {
           id: user.id,
           username: user.username,
+          email: user.email || "",
           role: user.role,
           company_id: user.company_id,
           employee_id: user.employee_id,
@@ -221,25 +291,35 @@ function getISTTime(d = new Date()) {
   else if (action === "logout") {
     try {
       let userId = null;
+      let decodedLogout = null;
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith("Bearer ")) {
         const token = authHeader.split(" ")[1];
         try {
-          const decoded = jwt.verify(token, JWT_SECRET);
-          userId = decoded.id;
+          decodedLogout = jwt.verify(token, JWT_SECRET);
+          userId = decodedLogout.id;
         } catch (e) {}
       }
       if (!userId && (req.query.token || (req.body && req.body.token))) {
         const token = req.query.token || req.body.token;
         try {
-          const decoded = jwt.verify(token, JWT_SECRET);
-          userId = decoded.id;
+          decodedLogout = jwt.verify(token, JWT_SECRET);
+          userId = decodedLogout.id;
         } catch (e) {}
       }
 
       if (userId) {
         await ensureUsersLogoutCol(sql);
         await sql`UPDATE users SET last_logout_at = NOW() WHERE id = ${userId}`;
+        await logLoginAudit(sql, {
+          userId,
+          usernameAttempted: decodedLogout?.username || `user_${userId}`,
+          companyId: decodedLogout?.company_id || null,
+          role: decodedLogout?.role || null,
+          eventType: "logout",
+          ip: getClientIp(req),
+          ua: req.headers?.["user-agent"] || ""
+        });
       }
       return res.status(200).json({ success: true, message: "Logged out successfully" });
     } catch (err) {
@@ -281,7 +361,9 @@ function getISTTime(d = new Date()) {
       // Get mapped menus for this user (supports custom per-user menu configuration or role defaults)
       let mappedMenus = [];
       if (user.role === "superadmin") {
-        // Superadmin gets all superadmin menus (excluding module-level Today Tasks)
+        // Superadmin gets all superadmin menus (excluding module-level Today Tasks),
+        // restricting Security Logs & Server Monitor solely to Inspenox-authorized superadmins
+        const allowSecurityPages = isAuthorizedSecuritySuperadmin(user);
         mappedMenus = await sql`
           SELECT m.menu_key, m.menu_label, m.icon, mc.category_key, mc.category_label, mc.icon as category_icon
           FROM menus m
@@ -289,6 +371,9 @@ function getISTTime(d = new Date()) {
           WHERE m.menu_key NOT ILIKE '%today_tasks%' AND m.menu_label NOT ILIKE '%today task%'
           ORDER BY mc.sort_order, m.sort_order
         `;
+        if (!allowSecurityPages) {
+          mappedMenus = mappedMenus.filter(m => !SECURITY_ONLY_MENU_KEYS.includes(m.menu_key));
+        }
       } else if (user.custom_menus_json && typeof user.custom_menus_json === "string" && user.custom_menus_json.trim() !== "") {
         // Individual custom menu override for this specific user
         let customKeys = [];
@@ -375,6 +460,7 @@ function getISTTime(d = new Date()) {
         user: {
           id: user.id,
           username: user.username,
+          email: user.email || "",
           role: user.role,
           company_id: user.company_id,
           employee_id: user.employee_id,
@@ -437,4 +523,4 @@ function getISTTime(d = new Date()) {
   else {
     return res.status(404).json({ error: "Endpoint action not found" });
   }
-};
+});

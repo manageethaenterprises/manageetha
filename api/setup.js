@@ -1,8 +1,9 @@
 const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
+const { ensureSecurityMonitorSchema, withRequestMonitor } = require("../shared/securityMonitor");
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("setup", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST" && req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -1582,6 +1583,11 @@ module.exports = async function handler(req, res) {
     }
 
     // ═══════════════════════════════════════════════════════════
+    // SECURITY AUDIT, LOGIN GUARD & REQUEST TELEMETRY SCHEMA
+    // ═══════════════════════════════════════════════════════════
+    await ensureSecurityMonitorSchema(sql);
+
+    // ═══════════════════════════════════════════════════════════
     // SEED: DEFAULT MENU CATEGORIES & MENUS
     // ═══════════════════════════════════════════════════════════
     await ensureMenuCatalogSynced(sql, { force: true, resetSortOrder: true });
@@ -1609,4 +1615,4 @@ module.exports = async function handler(req, res) {
     console.error("Setup error:", error);
     return res.status(500).json({ error: "Database setup failed", details: error.message });
   }
-};
+});

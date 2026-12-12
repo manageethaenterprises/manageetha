@@ -11,6 +11,7 @@ const {
   normalizeSearchQuery
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
+const { withRequestMonitor } = require("../shared/securityMonitor");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let capitalColEnsured = false;
@@ -32,7 +33,7 @@ function verifyToken(req) {
   try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
 }
 
-module.exports = async function handler(req, res) {
+module.exports = withRequestMonitor("accountant", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
   const user = verifyToken(req);
@@ -1467,4 +1468,4 @@ module.exports = async function handler(req, res) {
     console.error(`api/accountant error [${action}]:`, error);
     return res.status(500).json({ error: "Server error", details: error.message });
   }
-};
+});

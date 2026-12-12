@@ -3625,7 +3625,7 @@ async function withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlo
           </div>
         </div>
         <p style="font-size:12.5px;color:var(--text2);line-height:1.55;margin:0 0 16px;">
-          ${esc(pageDesc)} Verification sends a single-use 6-digit OTP via <code>inspenox@gmail.com</code> to an authorized Inspenox inbox.
+          ${esc(pageDesc)}
         </p>
 
         ${!status.gmail_configured ? `

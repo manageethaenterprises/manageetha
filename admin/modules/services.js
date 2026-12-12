@@ -255,19 +255,26 @@ async function loadJobsSubTab(activeTabKey = "svc_get_details") {
 
   on("addJobBtn", "click", () => openBookJobModal());
 
-  async function fetchJobs() {
-    try {
-      const res = await fetch(`${API_BASE}/services?action=job-list&company_id=${compId}&type=${filterType}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.jobs) return;
+  let jobsTableLoader = null;
 
-      window.renderPaginatedTable({
-        data: data.jobs,
+  async function fetchJobs() {
+    if (!jobsTableLoader) {
+      jobsTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "jobsTableBody",
         paginationContainer: "jobsPagination",
         infoContainer: "jobsInfo",
+        emptyHtml: `<tr><td colspan="11" style="text-align:center;padding:24px;color:var(--text3);">No service jobs found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/services?action=job-list&company_id=${compId}&type=${filterType}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load service jobs");
+          const rows = data.jobs || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
         renderRow: (j) => {
           const isWarranty = j.service_type === 'warranty' || j.warranty_eligible;
           const statusColors = {
@@ -339,9 +346,8 @@ async function loadJobsSubTab(activeTabKey = "svc_get_details") {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch jobs error: " + err.message, "error");
+    } else {
+      jobsTableLoader.reload(1);
     }
   }
 
@@ -423,43 +429,36 @@ async function loadPaymentsSubTab() {
 
   on("addJobBtnPayments", "click", () => openBookJobModal());
 
+  let paymentsJobsLoader = null;
+
   async function fetchPaymentsJobs() {
-    try {
-      const res = await fetch(`${API_BASE}/services?action=job-list&company_id=${compId}&type=all`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.jobs) return;
-
-      // Calculate overall GST reconciliation metrics
-      let sumPartsBase = 0;
-      let sumPartsGst = 0;
-      let sumLabor = 0;
-      let sumGrand = 0;
-      let sumPaid = 0;
-      let sumPending = 0;
-
-      data.jobs.forEach(j => {
-        sumPartsBase += parseFloat(j.total_parts_cost || 0);
-        sumPartsGst += parseFloat(j.gst_amount || 0);
-        sumLabor += parseFloat(j.labor_charge || 0);
-        sumGrand += parseFloat(j.grand_total || 0);
-        sumPaid += parseFloat(j.paid_amount || 0);
-        sumPending += Math.max(0, parseFloat(j.grand_total || 0) - parseFloat(j.paid_amount || 0));
-      });
-
-      document.getElementById("totPartsBase").innerText = `₹${sumPartsBase.toFixed(2)}`;
-      document.getElementById("totPartsGst").innerText = `₹${sumPartsGst.toFixed(2)}`;
-      document.getElementById("totLabor").innerText = `₹${sumLabor.toFixed(2)}`;
-      document.getElementById("totGrand").innerText = `₹${sumGrand.toFixed(2)}`;
-      document.getElementById("totPaid").innerText = `₹${sumPaid.toFixed(2)}`;
-      document.getElementById("totPending").innerText = `₹${sumPending.toFixed(2)}`;
-
-      window.renderPaginatedTable({
-        data: data.jobs,
+    if (!paymentsJobsLoader) {
+      paymentsJobsLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "paymentsTableBody",
         paginationContainer: "paymentsPagination",
         infoContainer: "paymentsInfo",
+        emptyHtml: `<tr><td colspan="12" style="text-align:center;padding:24px;color:var(--text3);">No service job payments found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/services?action=job-list&company_id=${compId}&type=all&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load payments");
+          const rows = data.jobs || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            summary: data.summary || null
+          };
+        },
+        onDataLoaded: (meta) => {
+          const s = meta?.summary || {};
+          if (document.getElementById("totPartsBase")) document.getElementById("totPartsBase").innerText = `₹${parseFloat(s.sum_parts_base || 0).toFixed(2)}`;
+          if (document.getElementById("totPartsGst")) document.getElementById("totPartsGst").innerText = `₹${parseFloat(s.sum_parts_gst || 0).toFixed(2)}`;
+          if (document.getElementById("totLabor")) document.getElementById("totLabor").innerText = `₹${parseFloat(s.sum_labor || 0).toFixed(2)}`;
+          if (document.getElementById("totGrand")) document.getElementById("totGrand").innerText = `₹${parseFloat(s.sum_grand || 0).toFixed(2)}`;
+          if (document.getElementById("totPaid")) document.getElementById("totPaid").innerText = `₹${parseFloat(s.sum_paid || 0).toFixed(2)}`;
+          if (document.getElementById("totPending")) document.getElementById("totPending").innerText = `₹${parseFloat(s.sum_pending || 0).toFixed(2)}`;
+        },
         renderRow: (j) => {
           const isWarranty = j.service_type === 'warranty' || j.warranty_eligible;
           const paidAmt = parseFloat(j.paid_amount || 0);
@@ -530,9 +529,8 @@ async function loadPaymentsSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch payments jobs error: " + err.message, "error");
+    } else {
+      paymentsJobsLoader.reload(1);
     }
   }
 
@@ -744,19 +742,26 @@ async function loadServiceReceiptsSubTab() {
     </div>
   `;
 
-  async function fetchReceipts() {
-    try {
-      const res = await fetch(`${API_BASE}/services?action=service-payments-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.payments) return;
+  let receiptsLoader = null;
 
-      window.renderPaginatedTable({
-        data: data.payments,
+  async function fetchReceipts() {
+    if (!receiptsLoader) {
+      receiptsLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "receiptsTableBody",
         paginationContainer: "receiptsPagination",
         infoContainer: "receiptsInfo",
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No service payment receipts found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/services?action=service-payments-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load service receipts");
+          const rows = data.payments || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
         renderRow: (r) => `
           <tr>
             <td><span class="badge badge-purple" style="font-family:monospace;font-weight:700;">${esc(r.receipt_number || 'RCP-SVC')}</span></td>
@@ -790,9 +795,8 @@ async function loadServiceReceiptsSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch receipts error: " + err.message, "error");
+    } else {
+      receiptsLoader.reload(1);
     }
   }
 
@@ -1716,19 +1720,26 @@ async function loadMechanicsSubTab() {
     </div>
   `;
 
-  async function fetchMechanics() {
-    try {
-      const res = await fetch(`${API_BASE}/services?action=mechanics-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.mechanics) return;
+  let mechLoader = null;
 
-      window.renderPaginatedTable({
-        data: data.mechanics,
+  async function fetchMechanics() {
+    if (!mechLoader) {
+      mechLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "mechTableBody",
         paginationContainer: "mechPagination",
         infoContainer: "mechInfo",
+        emptyHtml: `<tr><td colspan="${isSuperAdmin ? 6 : 5}" style="text-align:center;padding:24px;color:var(--text3);">No mechanics found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/services?action=mechanics-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load mechanics");
+          const rows = data.mechanics || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
         renderRow: (m) => `
           <tr>
             <td style="font-weight:600;color:var(--text1);">${esc(m.name)}</td>
@@ -1752,9 +1763,8 @@ async function loadMechanicsSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch mechanics error: " + err.message, "error");
+    } else {
+      mechLoader.reload(1);
     }
   }
 

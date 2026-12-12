@@ -92,6 +92,10 @@ window.renderTodayTasksModule = async function (tabKey, container) {
           </tbody>
         </table>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+        <div id="myTasksInfo"></div>
+        <div id="myTasksPagination" class="pagination"></div>
+      </div>
     </div>
   `;
 
@@ -215,44 +219,16 @@ window.renderTodayTasksModule = async function (tabKey, container) {
     }
   }
 
+  let myTasksLoader = null;
+
   async function loadMyTasks() {
-    const tbody = document.getElementById("myTasksTableBody");
-    if (!tbody) return;
-
-    try {
-      const dateVal = document.getElementById("myTaskDateFilter") ? document.getElementById("myTaskDateFilter").value : "";
-      const statusVal = document.getElementById("myTaskStatusFilter") ? document.getElementById("myTaskStatusFilter").value : "all";
-
-      let queryParams = [];
-      if (dateVal) queryParams.push(`date=${encodeURIComponent(dateVal)}`);
-      if (statusVal && statusVal !== 'all') queryParams.push(`status=${encodeURIComponent(statusVal)}`);
-      const queryString = queryParams.length > 0 ? '&' + queryParams.join('&') : '';
-
-      const res = await fetch(`${API_BASE}/super?action=my-tasks${queryString}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) {
-        showToast("Failed to load tasks: " + (data.error || "Error"), "error");
-        return;
-      }
-
-      const tasks = data.tasks || [];
-      const total = tasks.length;
-      const pending = tasks.filter(t => t.status === 'pending').length;
-      const inProgress = tasks.filter(t => t.status === 'in_progress').length;
-      const completed = tasks.filter(t => t.status === 'completed').length;
-
-      const elTotal = document.getElementById("statTotal");
-      const elPending = document.getElementById("statPending");
-      const elInProgress = document.getElementById("statInProgress");
-      const elCompleted = document.getElementById("statCompleted");
-
-      if (elTotal) elTotal.textContent = total;
-      if (elPending) elPending.textContent = pending;
-      if (elInProgress) elInProgress.textContent = inProgress;
-      if (elCompleted) elCompleted.textContent = completed;
-
-      if (tasks.length === 0) {
-        tbody.innerHTML = `
+    if (!myTasksLoader) {
+      myTasksLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "myTasksTableBody",
+        paginationContainer: "myTasksPagination",
+        infoContainer: "myTasksInfo",
+        emptyHtml: `
           <tr>
             <td colspan="7" style="text-align:center;padding:32px;color:var(--text3);">
               <div style="font-size:32px;margin-bottom:8px;">📋</div>
@@ -260,60 +236,93 @@ window.renderTodayTasksModule = async function (tabKey, container) {
               <p style="font-size:13px;margin-top:4px;">No work tasks match the selected date or filter criteria.</p>
             </td>
           </tr>
-        `;
-        return;
-      }
+        `,
+        fetchPage: async (page, limit, signal) => {
+          const dateVal = document.getElementById("myTaskDateFilter") ? document.getElementById("myTaskDateFilter").value : "";
+          const statusVal = document.getElementById("myTaskStatusFilter") ? document.getElementById("myTaskStatusFilter").value : "all";
+          const qs = new URLSearchParams({ action: "my-tasks", page, limit });
+          if (dateVal) qs.set("date", dateVal);
+          if (statusVal && statusVal !== 'all') qs.set("status", statusVal);
 
-      tbody.innerHTML = tasks.map(t => {
-        const priorityBadge = t.priority === 'urgent' ? 'badge-error' : t.priority === 'high' ? 'badge-warning' : t.priority === 'medium' ? 'badge-info' : 'badge-neutral';
-        const statusBadge = t.status === 'completed' ? 'badge-success' : t.status === 'in_progress' ? 'badge-warning' : 'badge-info';
-        return `
-          <tr>
-            <td>#${t.id}</td>
-            <td>
-              <div style="font-weight:600;color:var(--text1);">${esc(t.title)}</div>
-              ${t.description ? `<div style="font-size:12.5px;color:var(--text3);margin-top:2px;">${esc(t.description)}</div>` : ''}
-            </td>
-            <td><span class="badge ${priorityBadge}">${esc(t.priority.toUpperCase())}</span></td>
-            <td>${formatDate(t.due_date)}</td>
-            <td>${esc(t.assigned_by_name || 'Management')}</td>
-            <td><span class="badge ${statusBadge}">${esc(t.status.replace(/_/g, ' ').toUpperCase())}</span></td>
-            <td>
-              <select class="form-select myTaskStatusSelect" data-id="${t.id}" style="padding:6px 10px;font-size:12.5px;font-weight:500;">
-                <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>⏳ Pending</option>
-                <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>🚀 In Progress</option>
-                <option value="completed" ${t.status === 'completed' ? 'selected' : ''}>✅ Completed</option>
-              </select>
-            </td>
-          </tr>
-        `;
-      }).join("");
-
-      tbody.querySelectorAll(".myTaskStatusSelect").forEach(sel => {
-        sel.addEventListener("change", async () => {
-          const taskId = sel.dataset.id;
-          const newStatus = sel.value;
-          try {
-            const res = await fetch(`${API_BASE}/super?action=task-update-status`, {
-              method: "POST",
-              headers: authHeaders(),
-              body: JSON.stringify({ task_id: taskId, status: newStatus })
+          const res = await fetch(`${API_BASE}/super?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load tasks");
+          const rows = data.tasks || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            summary: data.summary || null
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          const s = meta?.summary || {
+            total: (items || []).length,
+            pending: (items || []).filter(t => t.status === 'pending').length,
+            in_progress: (items || []).filter(t => t.status === 'in_progress').length,
+            completed: (items || []).filter(t => t.status === 'completed').length
+          };
+          const elTotal = document.getElementById("statTotal");
+          const elPending = document.getElementById("statPending");
+          const elInProgress = document.getElementById("statInProgress");
+          const elCompleted = document.getElementById("statCompleted");
+          if (elTotal) elTotal.textContent = s.total;
+          if (elPending) elPending.textContent = s.pending;
+          if (elInProgress) elInProgress.textContent = s.in_progress;
+          if (elCompleted) elCompleted.textContent = s.completed;
+        },
+        renderRow: (t) => {
+          const priorityBadge = t.priority === 'urgent' ? 'badge-error' : t.priority === 'high' ? 'badge-warning' : t.priority === 'medium' ? 'badge-info' : 'badge-neutral';
+          const statusBadge = t.status === 'completed' ? 'badge-success' : t.status === 'in_progress' ? 'badge-warning' : 'badge-info';
+          return `
+            <tr>
+              <td>#${t.id}</td>
+              <td>
+                <div style="font-weight:600;color:var(--text1);">${esc(t.title)}</div>
+                ${t.description ? `<div style="font-size:12.5px;color:var(--text3);margin-top:2px;">${esc(t.description)}</div>` : ''}
+              </td>
+              <td><span class="badge ${priorityBadge}">${esc(t.priority.toUpperCase())}</span></td>
+              <td>${formatDate(t.due_date)}</td>
+              <td>${esc(t.assigned_by_name || 'Management')}</td>
+              <td><span class="badge ${statusBadge}">${esc(t.status.replace(/_/g, ' ').toUpperCase())}</span></td>
+              <td>
+                <select class="form-select myTaskStatusSelect" data-id="${t.id}" style="padding:6px 10px;font-size:12.5px;font-weight:500;">
+                  <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>⏳ Pending</option>
+                  <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>🚀 In Progress</option>
+                  <option value="completed" ${t.status === 'completed' ? 'selected' : ''}>✅ Completed</option>
+                </select>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tbody = document.getElementById("myTasksTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".myTaskStatusSelect").forEach(sel => {
+            sel.addEventListener("change", async () => {
+              const taskId = sel.dataset.id;
+              const newStatus = sel.value;
+              try {
+                const res = await fetch(`${API_BASE}/super?action=task-update-status`, {
+                  method: "POST",
+                  headers: authHeaders(),
+                  body: JSON.stringify({ task_id: taskId, status: newStatus })
+                });
+                const d = await res.json();
+                if (d.success) {
+                  showToast(`Task #${taskId} status updated to ${newStatus.replace(/_/g, ' ')}!`, "success");
+                  loadMyTasks();
+                } else {
+                  showToast(d.error || "Failed to update task", "error");
+                }
+              } catch (err) {
+                showToast("Error updating task: " + err.message, "error");
+              }
             });
-            const d = await res.json();
-            if (d.success) {
-              showToast(`Task #${taskId} status updated to ${newStatus.replace(/_/g, ' ')}!`, "success");
-              loadMyTasks();
-            } else {
-              showToast(d.error || "Failed to update task", "error");
-            }
-          } catch (err) {
-            showToast("Error updating task: " + err.message, "error");
-          }
-        });
+          });
+        }
       });
-
-    } catch (err) {
-      showToast("Error fetching your tasks: " + err.message, "error");
+    } else {
+      myTasksLoader.reload(1);
     }
   }
 

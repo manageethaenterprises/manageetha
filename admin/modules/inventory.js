@@ -1347,55 +1347,40 @@ async function loadProductsSubTab() {
     }
   }
 
-  let allProductsList = [];
-  let filteredProductsList = [];
   let sortKey = 'sku';
   let sortDir = 'asc';
+  let prodSearchTimer = null;
 
-  function renderProductsTable() {
-    const tbody = document.getElementById("prodTableBody");
-    if (!tbody) return;
+  const prodLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "prodTableBody",
+    paginationContainer: "prodPagination",
+    infoContainer: "prodInfo",
+    emptyHtml: `<tr><td colspan="16" style="text-align:center;padding:20px;color:var(--text3);">No products found matching current filters.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const searchTerm = (document.getElementById("prodSearchInp")?.value || "").trim();
+      const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
+      const compParam = (selComp && selComp !== 'all') ? `&company_id=${selComp}` : (selComp === 'all' ? `&company_id=all` : '');
+      const url = `${API_BASE}/inventory?action=products${compParam}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to fetch products");
+      return {
+        items: data.products || [],
+        total: data.pagination ? data.pagination.total : (data.products || []).length
+      };
+    },
+    renderRow: (p) => {
+      const selComp = document.getElementById("prodCompanyFilter")?.value || "all";
+      const userRole = (window.currentUser?.role || '').toLowerCase();
+      const isSuper = userRole === 'superadmin' || window.currentUser?.username === 'superadmin';
+      const isAllSuper = isSuper && (selComp === 'all');
+      const displaySku = isAllSuper ? (p.all_companies_sku || p.sku || ('SKU-' + p.id)) : (p.sku || ('SKU-' + p.id));
+      p.display_sku = displaySku;
 
-    const searchTerm = (document.getElementById("prodSearchInp")?.value || "").toLowerCase().trim();
-    const selComp = document.getElementById("prodCompanyFilter")?.value || "all";
-    const userRole = (window.currentUser?.role || '').toLowerCase();
-    const isSuper = userRole === 'superadmin' || window.currentUser?.username === 'superadmin';
-    const isAllSuper = isSuper && (selComp === 'all');
-
-    filteredProductsList = allProductsList.filter(p => {
-      if (selComp !== "all") {
-        if (p.company_id && p.company_id != selComp) return false;
-      }
-      if (!searchTerm) return true;
-
-      const allSupNames = Array.isArray(p.suppliers) ? p.suppliers.map(s => s.supplier_name).join(" ") : "";
-      const compStr = [
-        p.display_sku, p.all_companies_sku, p.sku, p.name, p.brand, p.model, p.serial_no, p.supplier_name,
-        allSupNames, p.hsn_sac, p.company_name, p.rack_no, p.barcode
-      ].map(v => (v || "").toLowerCase()).join(" ");
-
-      return compStr.includes(searchTerm);
-    });
-
-    // Assign display_sku: if Superadmin viewing All Companies, show SKU 1 to 52 (SKU-001 to SKU-052)
-    // If viewing a specific company, show that company's SKU (SKU-001 to SKU-022)
-    filteredProductsList.forEach((p, idx) => {
-      p.display_sku = isAllSuper ? (p.all_companies_sku || `SKU-${String(idx + 1).padStart(3, '0')}`) : (p.sku || ('SKU-' + p.id));
-    });
-
-    const activeSortKey = (sortKey === 'sku' && isAllSuper) ? 'display_sku' : sortKey;
-    filteredProductsList = window.sortDataArray(filteredProductsList, activeSortKey, sortDir);
-
-    window.renderPaginatedTable({
-      data: filteredProductsList,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "prodTableBody",
-      paginationContainer: "prodPagination",
-      infoContainer: "prodInfo",
-      renderRow: (p) => `
+      return `
         <tr>
-          <td><span class="badge badge-purple">${esc(p.display_sku || p.sku || 'SKU-' + p.id)}</span></td>
+          <td><span class="badge badge-purple">${esc(displaySku)}</span></td>
           <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
           <td class="col-brand-model" title="${esc((p.brand || '—') + ' / ' + (p.model || '—'))}">
             <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(p.brand || '—')}</div>
@@ -1451,141 +1436,122 @@ async function loadProductsSubTab() {
             </div>
           </td>
         </tr>
-      `,
-      onRender: () => {
-        const tb = document.getElementById("prodTableBody");
-        if (!tb) return;
+      `;
+    },
+    onRender: (pageItems) => {
+      const tb = document.getElementById("prodTableBody");
+      if (!tb) return;
 
-        tb.querySelectorAll(".printProdBarcodeBtn").forEach(btn => {
-          btn.addEventListener("click", () => {
-            const p = allProductsList.find(x => x.id == btn.dataset.id);
-            if (p) openBarcodePrintModal([p]);
-          });
+      tb.querySelectorAll(".printProdBarcodeBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const p = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (p) openBarcodePrintModal([p]);
         });
+      });
 
-        tb.querySelectorAll(".viewProdSuppliersBtn").forEach(btn => {
-          btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            const p = allProductsList.find(x => x.id == btn.dataset.id);
-            if (p) openProductSuppliersPopover(p);
-          });
+      tb.querySelectorAll(".viewProdSuppliersBtn").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const p = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (p) openProductSuppliersPopover(p);
         });
+      });
 
-        tb.querySelectorAll(".editProdBtn").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            const p = allProductsList.find(x => x.id == btn.dataset.id);
-            if (!p) return;
-            if (btn.disabled) return;
-            const origHtml = btn.innerHTML;
-            btn.disabled = true;
-            btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Loading...`;
-            try {
-              const editIdEl = document.getElementById("pEditingId");
-              editIdEl.value = p.id;
-              editIdEl.dataset.compId = p.company_id || '';
-              document.getElementById("pName").value = p.name || '';
-              document.getElementById("pSku").value = p.sku || '';
-              document.getElementById("pBrand").value = p.brand || '';
-              document.getElementById("pModel").value = p.model || '';
-              if (document.getElementById("pSerialNo")) document.getElementById("pSerialNo").value = p.serial_no || '';
-              document.getElementById("pHsn").value = p.hsn_sac || '';
-              document.getElementById("pGst").value = p.gst_rate || '18';
-              document.getElementById("pPurRate").value = p.purchase_rate || '';
-              document.getElementById("pPurRateIncl").value = p.purchase_rate_incl_tax || '';
-              document.getElementById("pTransportExp").value = p.transport_expenses || '0';
-              document.getElementById("pSellingPct").value = p.selling_percentage !== undefined ? p.selling_percentage : '0';
-              document.getElementById("pSellRate").value = p.selling_rate || '';
-              const mrpEl = document.getElementById("pMrp");
-              if (mrpEl) {
-                mrpEl.value = p.mrp || '';
-                mrpEl.dataset.userOverridden = "false";
-              }
-              document.getElementById("pStock").value = p.current_stock || '0';
-              document.getElementById("pMinStock").value = p.min_stock || '5';
-              document.getElementById("pWeight").value = p.weight !== undefined ? p.weight : '';
-              document.getElementById("pRack").value = p.rack_no || '';
-              const syncBranchesChk = document.getElementById("pSyncSuppliersBranches");
-              if (syncBranchesChk) syncBranchesChk.checked = (p.sync_suppliers_across_branches !== false);
-              document.getElementById("prodModalTitle").textContent = "✏️ Edit Product Details";
-              document.getElementById("prodModalSubmitBtn").textContent = "💾 Update Product";
+      tb.querySelectorAll(".editProdBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const p = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (!p) return;
+          if (btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Loading...`;
+          try {
+            const editIdEl = document.getElementById("pEditingId");
+            editIdEl.value = p.id;
+            editIdEl.dataset.compId = p.company_id || '';
+            document.getElementById("pName").value = p.name || '';
+            document.getElementById("pSku").value = p.sku || '';
+            document.getElementById("pBrand").value = p.brand || '';
+            document.getElementById("pModel").value = p.model || '';
+            if (document.getElementById("pSerialNo")) document.getElementById("pSerialNo").value = p.serial_no || '';
+            document.getElementById("pHsn").value = p.hsn_sac || '';
+            document.getElementById("pGst").value = p.gst_rate || '18';
+            document.getElementById("pPurRate").value = p.purchase_rate || '';
+            document.getElementById("pPurRateIncl").value = p.purchase_rate_incl_tax || '';
+            document.getElementById("pTransportExp").value = p.transport_expenses || '0';
+            document.getElementById("pSellingPct").value = p.selling_percentage !== undefined ? p.selling_percentage : '0';
+            document.getElementById("pSellRate").value = p.selling_rate || '';
+            const mrpEl = document.getElementById("pMrp");
+            if (mrpEl) {
+              mrpEl.value = p.mrp || '';
+              mrpEl.dataset.userOverridden = "false";
+            }
+            document.getElementById("pStock").value = p.current_stock || '0';
+            document.getElementById("pMinStock").value = p.min_stock || '5';
+            document.getElementById("pWeight").value = p.weight !== undefined ? p.weight : '';
+            document.getElementById("pRack").value = p.rack_no || '';
+            const syncBranchesChk = document.getElementById("pSyncSuppliersBranches");
+            if (syncBranchesChk) syncBranchesChk.checked = (p.sync_suppliers_across_branches !== false);
+            document.getElementById("prodModalTitle").textContent = "✏️ Edit Product Details";
+            document.getElementById("prodModalSubmitBtn").textContent = "💾 Update Product";
 
-              await populateSuppliersDropdown(p.suppliers && p.suppliers.length > 0 ? p.suppliers : p.supplier_id, p.company_id);
-              autoCalcFormRates();
-              document.getElementById("prodModal").style.display = "flex";
-            } finally {
+            await populateSuppliersDropdown(p.suppliers && p.suppliers.length > 0 ? p.suppliers : p.supplier_id, p.company_id);
+            autoCalcFormRates();
+            document.getElementById("prodModal").style.display = "flex";
+          } finally {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        });
+      });
+
+      tb.querySelectorAll(".deleteProdBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const p = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (!confirm(`Are you sure you want to delete product '${p?.name || 'Item'}' from inventory catalog?`)) return;
+          if (btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+          try {
+            const r = await fetch(`${API_BASE}/inventory?action=product-delete&id=${btn.dataset.id}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const d = await r.json();
+            if (d.success) {
+              showToast(d.message || "Product deleted", "success");
+              fetchProducts(false);
+            } else {
+              showToast(d.error || "Failed to delete product", "error");
               btn.disabled = false;
               btn.innerHTML = origHtml;
             }
-          });
+          } catch (err) {
+            showToast("Delete product error: " + err.message, "error");
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
         });
+      });
+    }
+  });
 
-        tb.querySelectorAll(".deleteProdBtn").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            const p = allProductsList.find(x => x.id == btn.dataset.id);
-            if (!confirm(`Are you sure you want to delete product '${p?.name || 'Item'}' from inventory catalog?`)) return;
-            if (btn.disabled) return;
-            const origHtml = btn.innerHTML;
-            btn.disabled = true;
-            btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-            try {
-              const r = await fetch(`${API_BASE}/inventory?action=product-delete&id=${btn.dataset.id}`, {
-                method: "POST",
-                headers: authHeaders()
-              });
-              const d = await r.json();
-              if (d.success) {
-                showToast(d.message || "Product deleted", "success");
-                fetchProducts();
-              } else {
-                showToast(d.error || "Failed to delete product", "error");
-                btn.disabled = false;
-                btn.innerHTML = origHtml;
-              }
-            } catch (err) {
-              showToast("Delete product error: " + err.message, "error");
-              btn.disabled = false;
-              btn.innerHTML = origHtml;
-            }
-          });
-        });
-      }
-    });
-  }
-
-  async function fetchProducts() {
+  async function fetchProducts(resetPage = true) {
     try {
-      const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
-      const compParam = (selComp && selComp !== 'all') ? `&company_id=${selComp}` : (selComp === 'all' ? `&company_id=all` : '');
-      const res = await fetch(`${API_BASE}/inventory?action=products${compParam}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      allProductsList = data.products || [];
-
-      // Sort all products consistently (by company branch, then id/sku)
-      allProductsList.sort((a, b) => {
-        const compComp = String(a.company_name || '').localeCompare(String(b.company_name || ''));
-        if (compComp !== 0) return compComp;
-        return (a.id || 0) - (b.id || 0);
-      });
-
-      // Attach superadmin all_companies_sku from SKU-001 to SKU-052
-      allProductsList.forEach((p, idx) => {
-        p.all_companies_sku = `SKU-${String(idx + 1).padStart(3, '0')}`;
-      });
-
-      renderProductsTable();
+      await prodLoader.reload(resetPage ? 1 : prodLoader.getCurrentPage());
     } catch (err) {
       showToast("Fetch products error: " + err.message, "error");
     }
   }
 
   on("prodSearchInp", "input", () => {
-    renderProductsTable();
+    clearTimeout(prodSearchTimer);
+    prodSearchTimer = setTimeout(() => fetchProducts(true), 280);
   });
 
   on("prodCompanyFilter", "change", () => {
-    fetchProducts();
+    fetchProducts(true);
   });
 
   document.querySelectorAll("#invSubContent table thead th[data-sort-key]").forEach(th => {
@@ -1598,7 +1564,7 @@ async function loadProductsSubTab() {
         sortKey = key;
         sortDir = 'asc';
       }
-      renderProductsTable();
+      fetchProducts(true);
     });
   });
 
@@ -1616,7 +1582,7 @@ async function loadProductsSubTab() {
       const data = await res.json();
       if (data.success) {
         showToast(data.message || "SKUs adjusted successfully!", "success");
-        await fetchProducts();
+        await fetchProducts(false);
       } else {
         showToast(data.error || "Failed to adjust SKUs", "error");
       }
@@ -1633,12 +1599,16 @@ async function loadProductsSubTab() {
     setButtonLoading(btn, true, "Exporting Excel / CSV...");
 
     try {
-      await new Promise(r => setTimeout(r, 40));
-      if (!filteredProductsList || filteredProductsList.length === 0) {
+      const searchTerm = (document.getElementById("prodSearchInp")?.value || "").trim();
+      const selCompId = document.getElementById("prodCompanyFilter")?.value || getActiveCompId() || "all";
+      const compParam = (selCompId && selCompId !== 'all') ? `&company_id=${selCompId}` : `&company_id=all`;
+      const res = await fetch(`${API_BASE}/inventory?action=products${compParam}&limit=all&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`, { headers: authHeaders() });
+      const data = await res.json();
+      const filteredProductsList = data.products || [];
+      if (!filteredProductsList.length) {
         return showToast("No products found matching the current filters to export.", "warning");
       }
 
-    const selCompId = document.getElementById("prodCompanyFilter")?.value || "all";
     const compObj = (window.currentCompanies || []).find(c => String(c.id) === String(selCompId));
     const compNameClean = (compObj?.name || (selCompId === 'all' ? 'All_Companies' : 'Company_' + selCompId)).replace(/[^a-zA-Z0-9]/g, '_');
     const dateStr = new Date().toISOString().split('T')[0];
@@ -1659,7 +1629,7 @@ async function loadProductsSubTab() {
       return {
         "S.No": idx + 1,
         "Company Branch": p.company_name || compObj?.name || "Main",
-        "SKU Code": (selCompId === 'all' && (window.currentUser?.role === 'superadmin' || window.currentUser?.username === 'superadmin')) ? (p.display_sku || p.all_companies_sku || ('SKU-' + (idx + 1))) : (p.sku || ('SKU-' + p.id)),
+        "SKU Code": (selCompId === 'all' && (window.currentUser?.role === 'superadmin' || window.currentUser?.username === 'superadmin')) ? (p.all_companies_sku || p.sku || ('SKU-' + (idx + 1))) : (p.sku || ('SKU-' + p.id)),
         "Product Name": p.name || "",
         "Brand": p.brand || "",
         "Model": p.model || "",
@@ -1726,13 +1696,25 @@ async function loadProductsSubTab() {
     }
   });
 
-  on("printBarcodeLabelsBtn", "click", function () {
-    if (filteredProductsList && filteredProductsList.length > 0) {
-      openBarcodePrintModal(filteredProductsList);
-    } else if (allProductsList && allProductsList.length > 0) {
-      openBarcodePrintModal(allProductsList);
-    } else {
-      showToast("No products found to print barcode labels", "info");
+  on("printBarcodeLabelsBtn", "click", async function () {
+    const btn = this;
+    setButtonLoading(btn, true, "Loading labels...");
+    try {
+      const searchTerm = (document.getElementById("prodSearchInp")?.value || "").trim();
+      const selCompId = document.getElementById("prodCompanyFilter")?.value || getActiveCompId() || "all";
+      const compParam = (selCompId && selCompId !== 'all') ? `&company_id=${selCompId}` : `&company_id=all`;
+      const res = await fetch(`${API_BASE}/inventory?action=products${compParam}&limit=all&search=${encodeURIComponent(searchTerm)}`, { headers: authHeaders() });
+      const data = await res.json();
+      const prods = data.products || [];
+      if (prods.length > 0) {
+        openBarcodePrintModal(prods);
+      } else {
+        showToast("No products found to print barcode labels", "info");
+      }
+    } catch (err) {
+      showToast("Error loading products for barcode labels: " + err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
     }
   });
 
@@ -2539,243 +2521,216 @@ async function loadSuppliersSubTab() {
     </div>
   `;
 
-  let allSuppliersList = [];
   let sortKey = 'legal_name';
   let sortDir = 'asc';
+  let supSearchTimer = null;
 
-  async function fetchSuppliers() {
-    try {
+  const supLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "supTableBody",
+    paginationContainer: "supPagination",
+    infoContainer: "supInfo",
+    emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">No suppliers found matching current filters.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const searchTerm = (document.getElementById("supSearchInp")?.value || "").trim();
       const curCompId = document.getElementById("supCompanyFilter")?.value || getActiveCompId();
       const compParam = (curCompId && curCompId !== 'all') ? `&company_id=${curCompId}` : (curCompId === 'all' ? `&company_id=all` : '');
-      const res = await fetch(`${API_BASE}/inventory?action=suppliers-list${compParam}`, { headers: authHeaders() });
+      const url = `${API_BASE}/inventory?action=suppliers-list${compParam}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch suppliers");
+      return {
+        items: data.suppliers || [],
+        total: data.pagination ? data.pagination.total : (data.suppliers || []).length
+      };
+    },
+    renderRow: (item) => {
+      let contactsHtml = '—';
+      let contacts = [];
+      if (item.contacts_json) {
+        try { contacts = typeof item.contacts_json === 'string' ? JSON.parse(item.contacts_json) : item.contacts_json; } catch(e){}
+      }
+      if (Array.isArray(contacts) && contacts.length > 0) {
+        const primary = contacts[0] || {};
+        const extraCount = contacts.length > 1 ? ` <span class="badge badge-purple" style="font-size:10px;padding:1px 4px;">+${contacts.length - 1} more</span>` : '';
+        contactsHtml = `
+          <div style="font-weight:700;color:var(--text1);">${esc(primary.name || item.contact_person || '—')}${extraCount}</div>
+          <div style="font-size:11px;color:var(--text3);">${esc(primary.designation || item.designation || 'Primary')}</div>
+          ${primary.email ? `<div style="font-size:11px;color:var(--primary);"><a href="mailto:${esc(primary.email)}" style="color:inherit;">✉️ ${esc(primary.email)}</a></div>` : ''}
+        `;
+      } else if (item.contact_person || item.email) {
+        contactsHtml = `
+          <div style="font-weight:700;color:var(--text1);">${esc(item.contact_person || '—')}</div>
+          <div style="font-size:11px;color:var(--text3);">${esc(item.designation || 'Primary Contact')}</div>
+          ${item.email ? `<div style="font-size:11px;color:var(--primary);"><a href="mailto:${esc(item.email)}" style="color:inherit;">✉️ ${esc(item.email)}</a></div>` : ''}
+        `;
+      }
 
-      allSuppliersList = data.suppliers || [];
-      renderSuppliersTable();
+      const bankCreditHtml = (item.bank_account_no || item.bank_name || item.credit_limit) ? `
+        <div style="font-weight:600;font-size:12px;color:var(--text1);">${esc(item.bank_name || 'Bank Acc')}</div>
+        ${item.bank_account_no ? `<div style="font-size:11px;font-family:monospace;color:var(--text2);">${esc(item.bank_account_no)}</div>` : ''}
+        ${item.credit_limit ? `<div style="font-size:11px;color:var(--success);font-weight:600;">Limit: ${formatCurrency(item.credit_limit)}</div>` : ''}
+      ` : '<span style="color:var(--text3);">—</span>';
+
+      const opBalBadge = (item.opening_balance && parseFloat(item.opening_balance) !== 0) ? `
+        <div style="font-weight:700;color:var(--text1);">${formatCurrency(item.opening_balance)}</div>
+        <div style="font-size:11px;margin-top:2px;">
+          <span class="badge ${item.opening_balance_type === 'advance' ? 'badge-success' : 'badge-warning'}">
+            ${item.opening_balance_type === 'advance' ? 'Advance Paid' : 'Payable'}
+          </span>
+          ${(item.has_opening_doc || item.opening_balance_doc) ? ' <span title="Document attached" style="cursor:pointer;">📄</span>' : ''}
+        </div>
+      ` : '<span style="color:var(--text3);">₹0.00</span>';
+
+      const isSharedSup = item.share_across_branches !== false;
+      const isInhouseSup = Boolean(item.is_inhouse);
+      const scopeBadgeHtml = isSharedSup
+        ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-size:9.5px;padding:1px 6px;">🔗 Shared Branches</span>`
+        : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:9.5px;padding:1px 6px;">📍 Branch Only</span>`;
+      const inhouseBadgeHtml = isInhouseSup
+        ? `<span class="badge" style="background:#ede9fe;color:#6d28d9;border:1px solid #ddd6fe;font-size:9.5px;padding:1px 6px;">🏭 In-House</span>`
+        : '';
+
+      return `
+        <tr>
+          <td>
+            <span class="badge badge-outline" style="font-weight:600;">${esc(item.company_name || 'Universal (All)')}</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+              ${scopeBadgeHtml}
+              ${inhouseBadgeHtml}
+            </div>
+          </td>
+          <td>
+            <div style="font-weight:700;color:var(--text1);">${esc(item.legal_name)}</div>
+            ${item.trade_name ? `<div style="font-size:11px;color:var(--text3);">Trade: ${esc(item.trade_name)}</div>` : ''}
+          </td>
+          <td><span class="badge badge-purple">${esc(item.gstin || 'N/A')}</span></td>
+          <td><span class="badge badge-outline" style="font-weight:600;background:var(--bg-card);">${esc(item.supply_state || 'Andhra Pradesh')}</span></td>
+          <td>${contactsHtml}</td>
+          <td>${bankCreditHtml}</td>
+          <td>${opBalBadge}</td>
+          <td style="font-size:12px;max-width:180px;white-space:normal;line-height:1.3;">${esc(item.address || '—')}</td>
+          <td style="text-align:center;">
+            <div style="display:inline-flex;gap:4px;justify-content:center;flex-wrap:wrap;">
+              <button class="btn btn-xs viewSupLedgerBtn" data-id="${item.id}" title="View Supplier Ledger Statement" style="background:rgba(126,34,206,0.1);color:#7e22ce;border:1px solid rgba(126,34,206,0.3);font-weight:600;"><i class="fas fa-book-open me-1"></i>📜 Ledger</button>
+              <button class="btn btn-xs btn-outline addSupLedgerBtn" data-id="${item.id}" title="Add Ledger Entry (Payment, Bill, Discount, Note)" style="font-weight:600;"><i class="fas fa-plus"></i> Entry</button>
+              <button class="btn btn-xs btn-info viewSupBtn" data-id="${item.id}" title="View Details & Print Profile">👁️ View</button>
+              <button class="btn btn-xs btn-outline editSupBtn" data-id="${item.id}">✏️ Edit</button>
+              <button class="btn btn-xs btn-outline forkSupBtn" data-id="${item.id}" title="Clone as a Separate Branch-Only Supplier (independent balance & ledger)">📋 Branch Copy</button>
+              <button class="btn btn-xs btn-danger deleteSupBtn" data-id="${item.id}">🗑️ Delete</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: (pageItems) => {
+      const tbody = document.getElementById("supTableBody");
+      if (!tbody) return;
+
+      tbody.querySelectorAll(".viewSupLedgerBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          openEntityLedgerModal('supplier', btn.dataset.id);
+        });
+      });
+
+      tbody.querySelectorAll(".addSupLedgerBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          openEntityLedgerEntryModal('supplier', btn.dataset.id, () => fetchSuppliers(false));
+        });
+      });
+
+      tbody.querySelectorAll(".viewSupBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const sup = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (sup) openSupplierViewModal(sup);
+        });
+      });
+
+      tbody.querySelectorAll(".editSupBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const sup = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (sup) openSupplierModal(sup, () => fetchSuppliers(false));
+        });
+      });
+
+      tbody.querySelectorAll(".forkSupBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const sup = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (!sup) return;
+          const filterVal = document.getElementById("supCompanyFilter")?.value;
+          const targetBranch = (filterVal && filterVal !== 'all') ? parseInt(filterVal, 10) : (getActiveCompId() !== 'all' ? getActiveCompId() : (userObj?.company_id || 1));
+          const forkCopy = {
+            ...sup,
+            id: null,
+            company_id: targetBranch,
+            share_across_branches: false,
+            source_parent_supplier_id: sup.id,
+            opening_balance: 0,
+            opening_balance_notes: '',
+            opening_balance_doc: ''
+          };
+          openSupplierModal(forkCopy, () => fetchSuppliers(false), targetBranch);
+        });
+      });
+
+      tbody.querySelectorAll(".deleteSupBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sup = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (!confirm(`Are you sure you want to delete supplier '${sup?.legal_name || 'dealer'}'?`)) return;
+          if (btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+          try {
+            const r = await fetch(`${API_BASE}/inventory?action=supplier-delete&id=${btn.dataset.id}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const d = await r.json();
+            if (d.success) {
+              showToast(d.message || "Supplier deleted", "success");
+              fetchSuppliers(false);
+            } else {
+              showToast(d.error || "Failed to delete supplier", "error");
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          } catch (err) {
+            showToast("Delete error: " + err.message, "error");
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        });
+      });
+    }
+  });
+
+  async function fetchSuppliers(resetPage = true) {
+    try {
+      await supLoader.reload(resetPage ? 1 : supLoader.getCurrentPage());
     } catch (err) {
       showToast("Fetch suppliers error: " + err.message, "error");
     }
   }
 
-  function renderSuppliersTable() {
-    const tbody = document.getElementById("supTableBody");
-    const pagEl = document.getElementById("supPagination");
-    const infoEl = document.getElementById("supInfo");
-    if (!tbody) return;
-
-    const searchTerm = (document.getElementById("supSearchInp")?.value || "").toLowerCase().trim();
-    const compFilter = document.getElementById("supCompanyFilter")?.value || "all";
-
-    let filtered = allSuppliersList.filter(s => {
-      const isShared = s.share_across_branches !== false;
-      // Backend already scoped by company family; only exclude non-shared records from other branches
-      if (compFilter !== "all" && s.company_id && String(s.company_id) !== String(compFilter) && !isShared) {
-        return false;
-      }
-      if (!searchTerm) return true;
-
-      let contactsStr = "";
-      if (s.contacts_json) {
-        try {
-          const arr = typeof s.contacts_json === 'string' ? JSON.parse(s.contacts_json) : s.contacts_json;
-          if (Array.isArray(arr)) {
-            contactsStr = arr.map(c => `${c.name || ''} ${c.designation || ''} ${c.email || ''} ${c.phone || ''}`).join(" ");
-          }
-        } catch(e){}
-      }
-
-      const compositeStr = [
-        s.legal_name, s.trade_name, s.gstin, s.supply_state, s.company_name,
-        s.contact_person, s.designation, s.email, s.phone, s.address, s.credit_terms,
-        s.bank_name, s.bank_account_no, s.bank_ifsc, s.bank_branch, s.opening_balance_notes, contactsStr
-      ].map(v => (v || "").toLowerCase()).join(" ");
-
-      return compositeStr.includes(searchTerm);
-    });
-
-    filtered = window.sortDataArray(filtered, sortKey, sortDir);
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: tbody,
-      paginationContainer: pagEl,
-      infoContainer: infoEl,
-      renderRow: (item, index) => {
-        let contactsHtml = '—';
-        let contacts = [];
-        if (item.contacts_json) {
-          try { contacts = typeof item.contacts_json === 'string' ? JSON.parse(item.contacts_json) : item.contacts_json; } catch(e){}
-        }
-        if (Array.isArray(contacts) && contacts.length > 0) {
-          const primary = contacts[0] || {};
-          const extraCount = contacts.length > 1 ? ` <span class="badge badge-purple" style="font-size:10px;padding:1px 4px;">+${contacts.length - 1} more</span>` : '';
-          contactsHtml = `
-            <div style="font-weight:700;color:var(--text1);">${esc(primary.name || item.contact_person || '—')}${extraCount}</div>
-            <div style="font-size:11px;color:var(--text3);">${esc(primary.designation || item.designation || 'Primary')}</div>
-            ${primary.email ? `<div style="font-size:11px;color:var(--primary);"><a href="mailto:${esc(primary.email)}" style="color:inherit;">✉️ ${esc(primary.email)}</a></div>` : ''}
-          `;
-        } else if (item.contact_person || item.email) {
-          contactsHtml = `
-            <div style="font-weight:700;color:var(--text1);">${esc(item.contact_person || '—')}</div>
-            <div style="font-size:11px;color:var(--text3);">${esc(item.designation || 'Primary Contact')}</div>
-            ${item.email ? `<div style="font-size:11px;color:var(--primary);"><a href="mailto:${esc(item.email)}" style="color:inherit;">✉️ ${esc(item.email)}</a></div>` : ''}
-          `;
-        }
-
-        const bankCreditHtml = (item.bank_account_no || item.bank_name || item.credit_limit) ? `
-          <div style="font-weight:600;font-size:12px;color:var(--text1);">${esc(item.bank_name || 'Bank Acc')}</div>
-          ${item.bank_account_no ? `<div style="font-size:11px;font-family:monospace;color:var(--text2);">${esc(item.bank_account_no)}</div>` : ''}
-          ${item.credit_limit ? `<div style="font-size:11px;color:var(--success);font-weight:600;">Limit: ${formatCurrency(item.credit_limit)}</div>` : ''}
-        ` : '<span style="color:var(--text3);">—</span>';
-
-        const opBalBadge = (item.opening_balance && parseFloat(item.opening_balance) !== 0) ? `
-          <div style="font-weight:700;color:var(--text1);">${formatCurrency(item.opening_balance)}</div>
-          <div style="font-size:11px;margin-top:2px;">
-            <span class="badge ${item.opening_balance_type === 'advance' ? 'badge-success' : 'badge-warning'}">
-              ${item.opening_balance_type === 'advance' ? 'Advance Paid' : 'Payable'}
-            </span>
-            ${(item.has_opening_doc || item.opening_balance_doc) ? ' <span title="Document attached" style="cursor:pointer;">📄</span>' : ''}
-          </div>
-        ` : '<span style="color:var(--text3);">₹0.00</span>';
-
-        const isSharedSup = item.share_across_branches !== false;
-        const isInhouseSup = Boolean(item.is_inhouse);
-        const scopeBadgeHtml = isSharedSup
-          ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-size:9.5px;padding:1px 6px;">🔗 Shared Branches</span>`
-          : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:9.5px;padding:1px 6px;">📍 Branch Only</span>`;
-        const inhouseBadgeHtml = isInhouseSup
-          ? `<span class="badge" style="background:#ede9fe;color:#6d28d9;border:1px solid #ddd6fe;font-size:9.5px;padding:1px 6px;">🏭 In-House</span>`
-          : '';
-
-        return `
-          <tr>
-            <td>
-              <span class="badge badge-outline" style="font-weight:600;">${esc(item.company_name || 'Universal (All)')}</span>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
-                ${scopeBadgeHtml}
-                ${inhouseBadgeHtml}
-              </div>
-            </td>
-            <td>
-              <div style="font-weight:700;color:var(--text1);">${esc(item.legal_name)}</div>
-              ${item.trade_name ? `<div style="font-size:11px;color:var(--text3);">Trade: ${esc(item.trade_name)}</div>` : ''}
-            </td>
-            <td><span class="badge badge-purple">${esc(item.gstin || 'N/A')}</span></td>
-            <td><span class="badge badge-outline" style="font-weight:600;background:var(--bg-card);">${esc(item.supply_state || 'Andhra Pradesh')}</span></td>
-            <td>${contactsHtml}</td>
-            <td>${bankCreditHtml}</td>
-            <td>${opBalBadge}</td>
-            <td style="font-size:12px;max-width:180px;white-space:normal;line-height:1.3;">${esc(item.address || '—')}</td>
-            <td style="text-align:center;">
-              <div style="display:inline-flex;gap:4px;justify-content:center;flex-wrap:wrap;">
-                <button class="btn btn-xs viewSupLedgerBtn" data-id="${item.id}" title="View Supplier Ledger Statement" style="background:rgba(126,34,206,0.1);color:#7e22ce;border:1px solid rgba(126,34,206,0.3);font-weight:600;"><i class="fas fa-book-open me-1"></i>📜 Ledger</button>
-                <button class="btn btn-xs btn-outline addSupLedgerBtn" data-id="${item.id}" title="Add Ledger Entry (Payment, Bill, Discount, Note)" style="font-weight:600;"><i class="fas fa-plus"></i> Entry</button>
-                <button class="btn btn-xs btn-info viewSupBtn" data-id="${item.id}" title="View Details & Print Profile">👁️ View</button>
-                <button class="btn btn-xs btn-outline editSupBtn" data-id="${item.id}">✏️ Edit</button>
-                <button class="btn btn-xs btn-outline forkSupBtn" data-id="${item.id}" title="Clone as a Separate Branch-Only Supplier (independent balance & ledger)">📋 Branch Copy</button>
-                <button class="btn btn-xs btn-danger deleteSupBtn" data-id="${item.id}">🗑️ Delete</button>
-              </div>
-            </td>
-          </tr>
-        `;
-      }
-    });
-
-    tbody.querySelectorAll(".viewSupLedgerBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        openEntityLedgerModal('supplier', btn.dataset.id);
-      });
-    });
-
-    tbody.querySelectorAll(".addSupLedgerBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        openEntityLedgerEntryModal('supplier', btn.dataset.id, () => fetchSuppliers());
-      });
-    });
-
-    tbody.querySelectorAll(".viewSupBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const sup = allSuppliersList.find(x => x.id == btn.dataset.id);
-        if (sup) openSupplierViewModal(sup);
-      });
-    });
-
-    tbody.querySelectorAll(".editSupBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const sup = allSuppliersList.find(x => x.id == btn.dataset.id);
-        if (sup) openSupplierModal(sup, () => fetchSuppliers());
-      });
-    });
-
-    tbody.querySelectorAll(".forkSupBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const sup = allSuppliersList.find(x => x.id == btn.dataset.id);
-        if (!sup) return;
-        const filterVal = document.getElementById("supCompanyFilter")?.value;
-        const targetBranch = (filterVal && filterVal !== 'all') ? parseInt(filterVal, 10) : (getActiveCompId() !== 'all' ? getActiveCompId() : (userObj?.company_id || 1));
-        const forkCopy = {
-          ...sup,
-          id: null,
-          company_id: targetBranch,
-          share_across_branches: false,
-          source_parent_supplier_id: sup.id,
-          opening_balance: 0,
-          opening_balance_notes: '',
-          opening_balance_doc: ''
-        };
-        openSupplierModal(forkCopy, () => fetchSuppliers(), targetBranch);
-      });
-    });
-
-    tbody.querySelectorAll(".deleteSupBtn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const sup = allSuppliersList.find(x => x.id == btn.dataset.id);
-        if (!confirm(`Are you sure you want to delete supplier '${sup?.legal_name || 'dealer'}'?`)) return;
-        if (btn.disabled) return;
-        const origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-        try {
-          const r = await fetch(`${API_BASE}/inventory?action=supplier-delete&id=${btn.dataset.id}`, {
-            method: "POST",
-            headers: authHeaders()
-          });
-          const d = await r.json();
-          if (d.success) {
-            showToast(d.message || "Supplier deleted", "success");
-            fetchSuppliers();
-          } else {
-            showToast(d.error || "Failed to delete supplier", "error");
-            btn.disabled = false;
-            btn.innerHTML = origHtml;
-          }
-        } catch (err) {
-          showToast("Delete error: " + err.message, "error");
-          btn.disabled = false;
-          btn.innerHTML = origHtml;
-        }
-      });
-    });
-  }
-
   window.attachTableSorting(document.querySelector("#invSubContent table"), (key, dir) => {
     sortKey = key;
     sortDir = dir;
-    renderSuppliersTable();
+    fetchSuppliers(true);
   });
 
-  on("supSearchInp", "input", renderSuppliersTable);
-  on("supCompanyFilter", "change", () => fetchSuppliers());
-  on("addSupLedgerHeaderBtn", "click", () => openEntityLedgerEntryModal("supplier", null, () => fetchSuppliers()));
+  on("supSearchInp", "input", () => {
+    clearTimeout(supSearchTimer);
+    supSearchTimer = setTimeout(() => fetchSuppliers(true), 280);
+  });
+  on("supCompanyFilter", "change", () => fetchSuppliers(true));
+  on("addSupLedgerHeaderBtn", "click", () => openEntityLedgerEntryModal("supplier", null, () => fetchSuppliers(false)));
   on("addSupMainBtn", "click", async function () {
     const btn = this;
     if (btn.disabled) return;
     setButtonLoading(btn, true, "Opening...");
     try {
-      await openSupplierModal(null, () => fetchSuppliers());
+      await openSupplierModal(null, () => fetchSuppliers(true));
     } catch (err) {
       console.error("Supplier modal error:", err);
       showToast("Error opening supplier modal: " + err.message, "error");
@@ -2784,7 +2739,7 @@ async function loadSuppliersSubTab() {
     }
   });
 
-  fetchSuppliers();
+  fetchSuppliers(true);
 }
 
 // ── SubTab: Inter-Branch Stock Transfers ──
@@ -2853,245 +2808,235 @@ async function loadBranchTransferSubTab() {
     </div>
   `;
 
-  let transfersList = [];
   let sortKey = 'dispatched_at';
   let sortDir = 'desc';
+  let transferSearchTimer = null;
 
-  async function fetchTransfers() {
-    try {
+  const transferLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "transferTableBody",
+    paginationContainer: "transferPagination",
+    infoContainer: "transferInfo",
+    emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">No branch transfers found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
       const statusFilter = document.getElementById("transferStatusFilter")?.value || "all";
       const branchFilter = document.getElementById("transferBranchFilter")?.value || (isSuperAdmin && selectedCompanyId !== 'all' ? selectedCompanyId : 'all');
       const branchParam = (branchFilter && branchFilter !== 'all') ? `&company_id=${branchFilter}` : (isSuperAdmin ? '&company_id=all' : '');
-      const res = await fetch(`${API_BASE}/inventory?action=inter-branch-list${branchParam}&status=${statusFilter}`, { headers: authHeaders() });
+      const searchTerm = (document.getElementById("transferSearchInp")?.value || "").trim();
+      const url = `${API_BASE}/inventory?action=inter-branch-list${branchParam}&status=${statusFilter}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch branch transfers");
+      return {
+        items: data.transfers || [],
+        total: data.pagination ? data.pagination.total : (data.transfers || []).length
+      };
+    },
+    renderRow: (t) => {
+      let statusBadge = `<span class="badge badge-warning">🚚 In Transit</span>`;
+      if (t.status === 'received') statusBadge = `<span class="badge badge-success">✅ Received</span>`;
+      if (t.status === 'cancelled') statusBadge = `<span class="badge badge-danger">❌ Cancelled</span>`;
 
-      transfersList = data.transfers || [];
-      renderTransfersTable();
+      const trfCode = t.transfer_code || t.transfer_number || `TRF-${String(t.id).padStart(4, '0')}`;
+
+      const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
+      const userRole = (userObj?.role || '').toLowerCase();
+      const isSuperAdminCur = (userRole === 'superadmin');
+
+      let activeCompId = null;
+      if (isSuperAdminCur) {
+        if (selectedCompanyId && selectedCompanyId !== 'all') {
+          activeCompId = parseInt(selectedCompanyId);
+        }
+      } else {
+        if (userObj?.company_id) {
+          activeCompId = parseInt(userObj.company_id);
+        } else if (selectedCompanyId && selectedCompanyId !== 'all') {
+          activeCompId = parseInt(selectedCompanyId);
+        }
+      }
+
+      const fromCompId = parseInt(t.from_company_id);
+      const toCompId = parseInt(t.to_company_id);
+
+      const isSourceBranch = (activeCompId !== null && fromCompId === activeCompId);
+      const isDestBranch = (activeCompId !== null && toCompId === activeCompId);
+
+      const isDestFamily = isDestBranch || (activeCompId !== null && companiesList.some(c => c.id === toCompId));
+      const isSourceFamily = isSourceBranch || (activeCompId !== null && companiesList.some(c => c.id === fromCompId));
+      const isAdminRole = (userRole === 'admin' || userRole === 'storeadmin' || userRole === 'branch_manager' || userRole === 'manager');
+
+      let canReceive = false;
+      if (t.status === 'in_transit') {
+        if (isDestBranch || isSuperAdminCur || (isAdminRole && isDestFamily)) {
+          canReceive = true;
+        }
+      }
+
+      let canCancel = false;
+      if (t.status === 'in_transit') {
+        if (isSourceBranch || isSuperAdminCur || (isAdminRole && isSourceFamily)) {
+          canCancel = true;
+        }
+      }
+
+      const canDelete = isSuperAdminCur || (isAdminRole && (isSourceFamily || isDestFamily));
+
+      return `
+        <tr>
+          <td><span class="badge badge-purple" style="font-size:12px;font-weight:700;">${esc(trfCode)}</span></td>
+          <td style="font-weight:600;color:var(--text1);">${esc(t.from_company_name || 'Branch #' + t.from_company_id)}</td>
+          <td style="font-weight:600;color:var(--primary);">${esc(t.to_company_name || 'Branch #' + t.to_company_id)}</td>
+          <td>
+            <div style="font-weight:600;color:var(--text1);">${esc(t.product_name)}</div>
+            <div style="font-size:11px;color:var(--text3);">${t.brand ? esc(t.brand) : ''} ${t.model ? `(${esc(t.model)})` : ''}</div>
+          </td>
+          <td><span class="badge badge-purple" style="font-size:13px;font-weight:700;">${t.quantity} NOS</span></td>
+          <td>
+            <div style="font-size:12px;"><strong>Veh:</strong> ${esc(t.vehicle_no || t.vehicle_details || 'N/A')}</div>
+            <div style="font-size:11px;color:var(--text3);">Driver: ${esc(t.driver_name || t.driver_info || 'N/A')} ${t.driver_phone ? `(${esc(t.driver_phone)})` : ''}</div>
+            <div style="font-size:11px;color:var(--success);">Charges: ${formatCurrency(t.transport_charges || 0)}</div>
+            <div style="font-size:10px;color:var(--text3);">${t.dispatched_at ? new Date(t.dispatched_at).toLocaleString() : (t.created_at ? new Date(t.created_at).toLocaleString() : '')}</div>
+          </td>
+          <td>
+            ${t.status === 'received' ? `
+              <div style="font-size:12px;"><strong>Rec. Veh:</strong> ${esc(t.receiving_vehicle_no || t.receiving_vehicle_details || 'Same')}</div>
+              <div style="font-size:10px;color:var(--text3);">${t.received_at ? new Date(t.received_at).toLocaleString() : ''}</div>
+              ${(t.has_receipt_image || t.receipt_image) ? `<button class="btn btn-sm btn-outline viewReceiptBtn" data-id="${t.id}" style="font-size:10px;padding:2px 6px;margin-top:2px;">📎 View Receipt</button>` : ''}
+            ` : '<span style="color:var(--text3);font-size:12px;">— Pending —</span>'}
+          </td>
+          <td>${statusBadge}</td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary printChallanBtn" data-id="${t.id}" title="Print Transport Delivery Challan">🖨️ Print Challan</button>
+              ${canReceive ? `<button class="btn btn-sm btn-success receiveStockBtn" data-id="${t.id}">📥 Receive</button>` : ''}
+              ${canCancel ? `<button class="btn btn-sm btn-warning cancelTransferBtn" data-id="${t.id}">❌ Cancel</button>` : ''}
+              ${canDelete ? `<button class="btn btn-sm btn-danger deleteTransferBtn" data-id="${t.id}">🗑️ Delete</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: (pageItems) => {
+      const tbody = document.getElementById("transferTableBody");
+      if (!tbody) return;
+
+      tbody.querySelectorAll(".printChallanBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (item) printTransferChallan(item);
+        });
+      });
+
+      tbody.querySelectorAll(".receiveStockBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (item) openReceiveTransferModal(item, () => fetchTransfers(false));
+        });
+      });
+
+      tbody.querySelectorAll(".cancelTransferBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(x => x.id == btn.dataset.id);
+          const trfCode = item?.transfer_code || item?.transfer_number || `TRF-${btn.dataset.id}`;
+
+          showConfirmModal({
+            title: "Cancel Branch Transfer",
+            message: `Are you sure you want to cancel transfer '${trfCode}'? Stock will be automatically restored back to the source branch.`,
+            icon: "❌",
+            confirmText: "Yes, Cancel Transfer",
+            confirmClass: "btn-warning",
+            onConfirm: async () => {
+              try {
+                const res = await fetch(`${API_BASE}/inventory?action=inter-branch-cancel&id=${item.id}&transfer_id=${item.id}`, {
+                  method: "POST",
+                  headers: authHeaders(),
+                  body: JSON.stringify({ id: item.id, transfer_id: item.id })
+                });
+                const d = await res.json();
+                if (d.success) {
+                  showToast(d.message || "Transfer cancelled successfully", "success");
+                  fetchTransfers(false);
+                } else showToast(d.error || "Cancel failed", "error");
+              } catch (e) {
+                showToast("Cancel error: " + e.message, "error");
+              }
+            }
+          });
+        });
+      });
+
+      tbody.querySelectorAll(".deleteTransferBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(x => x.id == btn.dataset.id);
+          const trfCode = item?.transfer_code || item?.transfer_number || `TRF-${btn.dataset.id}`;
+
+          showConfirmModal({
+            title: "Delete Transfer Record",
+            message: `Are you sure you want to permanently DELETE transfer record '${trfCode}'? This action cannot be undone.`,
+            icon: "🗑️",
+            confirmText: "Yes, Delete Record",
+            confirmClass: "btn-danger",
+            onConfirm: async () => {
+              try {
+                const res = await fetch(`${API_BASE}/inventory?action=inter-branch-delete&id=${item.id}&transfer_id=${item.id}`, {
+                  method: "POST",
+                  headers: authHeaders(),
+                  body: JSON.stringify({ id: item.id, transfer_id: item.id })
+                });
+                const d = await res.json();
+                if (d.success) {
+                  showToast(d.message || "Transfer record deleted successfully", "success");
+                  fetchTransfers(false);
+                } else showToast(d.error || "Delete failed", "error");
+              } catch (e) {
+                showToast("Delete error: " + e.message, "error");
+              }
+            }
+          });
+        });
+      });
+
+      tbody.querySelectorAll(".viewReceiptBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (item && item.receipt_image) {
+            const w = window.open("");
+            w.document.write(`<title>Receipt - ${item.transfer_code || item.transfer_number}</title><div style="text-align:center;padding:20px;"><img src="${item.receipt_image}" style="max-width:100%;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);" /></div>`);
+          } else {
+            window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=transfer&id=${btn.dataset.id}`, `Transfer_Receipt_${btn.dataset.id}`);
+          }
+        });
+      });
+    }
+  });
+
+  async function fetchTransfers(resetPage = true) {
+    try {
+      await transferLoader.reload(resetPage ? 1 : transferLoader.getCurrentPage());
     } catch (err) {
       showToast("Fetch branch transfers error: " + err.message, "error");
     }
   }
 
-  function renderTransfersTable() {
-    const tbody = document.getElementById("transferTableBody");
-    const pagEl = document.getElementById("transferPagination");
-    const infoEl = document.getElementById("transferInfo");
-    if (!tbody) return;
-
-    const searchTerm = (document.getElementById("transferSearchInp")?.value || "").toLowerCase().trim();
-
-    let filtered = transfersList.filter(t => {
-      if (!searchTerm) return true;
-      const trfCode = t.transfer_code || t.transfer_number || `TRF-${String(t.id).padStart(4, '0')}`;
-      const compStr = [
-        trfCode, t.from_company_name, t.to_company_name, t.product_name, t.brand, t.model,
-        t.vehicle_no, t.vehicle_details, t.driver_name, t.driver_info, t.driver_phone, t.status
-      ].map(v => (v || "").toLowerCase()).join(" ");
-
-      return compStr.includes(searchTerm);
-    });
-
-    filtered = window.sortDataArray(filtered, sortKey, sortDir);
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: tbody,
-      paginationContainer: pagEl,
-      infoContainer: infoEl,
-      renderRow: (t) => {
-        let statusBadge = `<span class="badge badge-warning">🚚 In Transit</span>`;
-        if (t.status === 'received') statusBadge = `<span class="badge badge-success">✅ Received</span>`;
-        if (t.status === 'cancelled') statusBadge = `<span class="badge badge-danger">❌ Cancelled</span>`;
-
-        const trfCode = t.transfer_code || t.transfer_number || `TRF-${String(t.id).padStart(4, '0')}`;
-
-        const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
-        const userRole = (userObj?.role || '').toLowerCase();
-        const isSuperAdmin = (userRole === 'superadmin');
-
-        let activeCompId = null;
-        if (isSuperAdmin) {
-          if (selectedCompanyId && selectedCompanyId !== 'all') {
-            activeCompId = parseInt(selectedCompanyId);
-          }
-        } else {
-          if (userObj?.company_id) {
-            activeCompId = parseInt(userObj.company_id);
-          } else if (selectedCompanyId && selectedCompanyId !== 'all') {
-            activeCompId = parseInt(selectedCompanyId);
-          }
-        }
-
-        const fromCompId = parseInt(t.from_company_id);
-        const toCompId = parseInt(t.to_company_id);
-
-        const isSourceBranch = (activeCompId !== null && fromCompId === activeCompId);
-        const isDestBranch = (activeCompId !== null && toCompId === activeCompId);
-
-        const isDestFamily = isDestBranch || (activeCompId !== null && companiesList.some(c => c.id === toCompId));
-        const isSourceFamily = isSourceBranch || (activeCompId !== null && companiesList.some(c => c.id === fromCompId));
-        const isAdminRole = (userRole === 'admin' || userRole === 'storeadmin' || userRole === 'branch_manager' || userRole === 'manager');
-
-        let canReceive = false;
-        if (t.status === 'in_transit') {
-          if (isDestBranch || isSuperAdmin || (isAdminRole && isDestFamily)) {
-            canReceive = true;
-          }
-        }
-
-        let canCancel = false;
-        if (t.status === 'in_transit') {
-          if (isSourceBranch || isSuperAdmin || (isAdminRole && isSourceFamily)) {
-            canCancel = true;
-          }
-        }
-
-        const canDelete = isSuperAdmin || (isAdminRole && (isSourceFamily || isDestFamily));
-
-        return `
-          <tr>
-            <td><span class="badge badge-purple" style="font-size:12px;font-weight:700;">${esc(trfCode)}</span></td>
-            <td style="font-weight:600;color:var(--text1);">${esc(t.from_company_name || 'Branch #' + t.from_company_id)}</td>
-            <td style="font-weight:600;color:var(--primary);">${esc(t.to_company_name || 'Branch #' + t.to_company_id)}</td>
-            <td>
-              <div style="font-weight:600;color:var(--text1);">${esc(t.product_name)}</div>
-              <div style="font-size:11px;color:var(--text3);">${t.brand ? esc(t.brand) : ''} ${t.model ? `(${esc(t.model)})` : ''}</div>
-            </td>
-            <td><span class="badge badge-purple" style="font-size:13px;font-weight:700;">${t.quantity} NOS</span></td>
-            <td>
-              <div style="font-size:12px;"><strong>Veh:</strong> ${esc(t.vehicle_no || t.vehicle_details || 'N/A')}</div>
-              <div style="font-size:11px;color:var(--text3);">Driver: ${esc(t.driver_name || t.driver_info || 'N/A')} ${t.driver_phone ? `(${esc(t.driver_phone)})` : ''}</div>
-              <div style="font-size:11px;color:var(--success);">Charges: ${formatCurrency(t.transport_charges || 0)}</div>
-              <div style="font-size:10px;color:var(--text3);">${t.dispatched_at ? new Date(t.dispatched_at).toLocaleString() : (t.created_at ? new Date(t.created_at).toLocaleString() : '')}</div>
-            </td>
-            <td>
-              ${t.status === 'received' ? `
-                <div style="font-size:12px;"><strong>Rec. Veh:</strong> ${esc(t.receiving_vehicle_no || t.receiving_vehicle_details || 'Same')}</div>
-                <div style="font-size:10px;color:var(--text3);">${t.received_at ? new Date(t.received_at).toLocaleString() : ''}</div>
-                ${(t.has_receipt_image || t.receipt_image) ? `<button class="btn btn-sm btn-outline viewReceiptBtn" data-id="${t.id}" style="font-size:10px;padding:2px 6px;margin-top:2px;">📎 View Receipt</button>` : ''}
-              ` : '<span style="color:var(--text3);font-size:12px;">— Pending —</span>'}
-            </td>
-            <td>${statusBadge}</td>
-            <td>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn btn-sm btn-primary printChallanBtn" data-id="${t.id}" title="Print Transport Delivery Challan">🖨️ Print Challan</button>
-                ${canReceive ? `<button class="btn btn-sm btn-success receiveStockBtn" data-id="${t.id}">📥 Receive</button>` : ''}
-                ${canCancel ? `<button class="btn btn-sm btn-warning cancelTransferBtn" data-id="${t.id}">❌ Cancel</button>` : ''}
-                ${canDelete ? `<button class="btn btn-sm btn-danger deleteTransferBtn" data-id="${t.id}">🗑️ Delete</button>` : ''}
-              </div>
-            </td>
-          </tr>
-        `;
-      }
-    });
-
-    tbody.querySelectorAll(".printChallanBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = transfersList.find(x => x.id == btn.dataset.id);
-        if (item) printTransferChallan(item);
-      });
-    });
-
-    tbody.querySelectorAll(".receiveStockBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = transfersList.find(x => x.id == btn.dataset.id);
-        if (item) openReceiveTransferModal(item, () => fetchTransfers());
-      });
-    });
-
-    tbody.querySelectorAll(".cancelTransferBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = transfersList.find(x => x.id == btn.dataset.id);
-        const trfCode = item?.transfer_code || item?.transfer_number || `TRF-${btn.dataset.id}`;
-        
-        showConfirmModal({
-          title: "Cancel Branch Transfer",
-          message: `Are you sure you want to cancel transfer '${trfCode}'? Stock will be automatically restored back to the source branch.`,
-          icon: "❌",
-          confirmText: "Yes, Cancel Transfer",
-          confirmClass: "btn-warning",
-          onConfirm: async () => {
-            try {
-              const res = await fetch(`${API_BASE}/inventory?action=inter-branch-cancel&id=${item.id}&transfer_id=${item.id}`, {
-                method: "POST",
-                headers: authHeaders(),
-                body: JSON.stringify({ id: item.id, transfer_id: item.id })
-              });
-              const d = await res.json();
-              if (d.success) {
-                showToast(d.message || "Transfer cancelled successfully", "success");
-                fetchTransfers();
-              } else showToast(d.error || "Cancel failed", "error");
-            } catch (e) {
-              showToast("Cancel error: " + e.message, "error");
-            }
-          }
-        });
-      });
-    });
-
-    tbody.querySelectorAll(".deleteTransferBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = transfersList.find(x => x.id == btn.dataset.id);
-        const trfCode = item?.transfer_code || item?.transfer_number || `TRF-${btn.dataset.id}`;
-
-        showConfirmModal({
-          title: "Delete Transfer Record",
-          message: `Are you sure you want to permanently DELETE transfer record '${trfCode}'? This action cannot be undone.`,
-          icon: "🗑️",
-          confirmText: "Yes, Delete Record",
-          confirmClass: "btn-danger",
-          onConfirm: async () => {
-            try {
-              const res = await fetch(`${API_BASE}/inventory?action=inter-branch-delete&id=${item.id}&transfer_id=${item.id}`, {
-                method: "POST",
-                headers: authHeaders(),
-                body: JSON.stringify({ id: item.id, transfer_id: item.id })
-              });
-              const d = await res.json();
-              if (d.success) {
-                showToast(d.message || "Transfer record deleted successfully", "success");
-                fetchTransfers();
-              } else showToast(d.error || "Delete failed", "error");
-            } catch (e) {
-              showToast("Delete error: " + e.message, "error");
-            }
-          }
-        });
-      });
-    });
-
-    tbody.querySelectorAll(".viewReceiptBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const item = transfersList.find(x => x.id == btn.dataset.id);
-        if (item && item.receipt_image) {
-          const w = window.open("");
-          w.document.write(`<title>Receipt - ${item.transfer_code || item.transfer_number}</title><div style="text-align:center;padding:20px;"><img src="${item.receipt_image}" style="max-width:100%;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);" /></div>`);
-        } else {
-          window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=transfer&id=${btn.dataset.id}`, `Transfer_Receipt_${btn.dataset.id}`);
-        }
-      });
-    });
-  }
-
   window.attachTableSorting(document.querySelector("#invSubContent table"), (key, dir) => {
     sortKey = key;
     sortDir = dir;
-    renderTransfersTable();
+    fetchTransfers(true);
   });
 
-  on("transferStatusFilter", "change", () => fetchTransfers());
-  on("transferBranchFilter", "change", () => fetchTransfers());
-  on("transferSearchInp", "input", renderTransfersTable);
+  on("transferStatusFilter", "change", () => fetchTransfers(true));
+  on("transferBranchFilter", "change", () => fetchTransfers(true));
+  on("transferSearchInp", "input", () => {
+    clearTimeout(transferSearchTimer);
+    transferSearchTimer = setTimeout(() => fetchTransfers(true), 280);
+  });
   on("openDispatchModalBtn", "click", async function () {
     const btn = this;
     if (btn.disabled) return;
     setButtonLoading(btn, true, "Loading Transfer...");
     try {
-      await openDispatchTransferModal(() => fetchTransfers());
+      await openDispatchTransferModal(() => fetchTransfers(true));
     } catch (err) {
       showToast("Dispatch modal error: " + err.message, "error");
     } finally {
@@ -3099,7 +3044,7 @@ async function loadBranchTransferSubTab() {
     }
   });
 
-  fetchTransfers();
+  fetchTransfers(true);
 }
 
 function printTransferChallan(t) {
@@ -3747,233 +3692,219 @@ async function loadReorderSubTab() {
   `;
 
   let lowStockProductsList = [];
-  let currentPOList = [];
+  let reorderSearchTimer = null;
+  let poSearchTimer = null;
 
-  function renderReorderTable(filterText = "") {
-    const tbody = document.getElementById("reorderTableBody");
-    if (!tbody) return;
-
-    const query = filterText.toLowerCase().trim();
-    const list = query ? lowStockProductsList.filter(p => {
-      const name = String(p.name || "").toLowerCase();
-      const brand = String(p.brand || "").toLowerCase();
-      const model = String(p.model || "").toLowerCase();
-      const sup = String(p.supplier_name || "").toLowerCase();
-      return name.includes(query) || brand.includes(query) || model.includes(query) || sup.includes(query);
-    }) : lowStockProductsList;
-
-    window.renderPaginatedTable({
-      data: list,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "reorderTableBody",
-      paginationContainer: "reorderPagination",
-      infoContainer: "reorderInfo",
-      renderRow: (p) => {
-        const hasActivePO = !!p.active_po;
-        const poBadge = hasActivePO ? `
-          <span class="badge badge-info" style="font-size:11.5px;padding:5px 10px;font-weight:600;" title="PO ${esc(p.active_po.po_number)} generated on ${formatDate(p.active_po.order_date)}">
-            ⏳ PO Generated (${esc(p.active_po.po_number)})
-          </span>
-        ` : `
-          <button class="btn btn-sm btn-primary autoCreateSinglePOBtn" data-prodid="${p.id}">
-            ⚡ Reorder PO
-          </button>
-        `;
-
-        return `
-          <tr>
-            <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
-            <td class="col-brand-model" title="${esc((p.brand || '—') + ' / ' + (p.model || '—'))}">
-              <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(p.brand || '—')}</div>
-              ${p.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(p.model)}</div>` : ''}
-            </td>
-            <td><span class="badge badge-danger" style="font-size:13px;">${p.current_stock}</span></td>
-            <td>${p.min_stock}</td>
-            <td>
-              <span class="badge ${p.supplier_name ? 'badge-outline' : 'badge-warning'}" style="font-weight:600;">
-                ${esc(p.supplier_name || '⚠️ Unassigned Supplier')}
-              </span>
-            </td>
-            <td>${esc(p.rack_no || '—')}</td>
-            <td>${poBadge}</td>
-          </tr>
-        `;
-      },
-      onRender: (pageItems, page) => {
-        const curTbody = document.getElementById("reorderTableBody");
-        if (!curTbody) return;
-
-        curTbody.querySelectorAll(".autoCreateSinglePOBtn").forEach(btn => {
-          btn.addEventListener("click", function () {
-            const btnEl = this;
-            if (btnEl.disabled) return;
-            setButtonLoading(btnEl, true, "Preparing PO...");
-            setTimeout(() => {
-              try {
-                const single = lowStockProductsList.filter(x => x.id == btnEl.dataset.prodid);
-                openReorderPOGeneratorModal(single);
-              } catch (err) {
-                showToast("Reorder error: " + err.message, "error");
-              } finally {
-                setTimeout(() => setButtonLoading(btnEl, false), 400);
-              }
-            }, 40);
-          });
-        });
-      }
-    });
-  }
-
-  async function fetchReorderItems() {
-    try {
-      const res = await fetch(`${API_BASE}/inventory?action=reorder-check&company_id=${compId}`, { headers: authHeaders() });
+  const reorderLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "reorderTableBody",
+    paginationContainer: "reorderPagination",
+    infoContainer: "reorderInfo",
+    emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text3);">No low stock items needing reorder.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const q = (document.getElementById("lowStockSearchInp")?.value || "").trim();
+      const res = await fetch(`${API_BASE}/inventory?action=reorder-check&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch low stock items");
+      return {
+        items: data.low_stock || [],
+        total: data.pagination ? data.pagination.total : (data.low_stock || []).length
+      };
+    },
+    renderRow: (p) => {
+      const hasActivePO = !!p.active_po;
+      const poBadge = hasActivePO ? `
+        <span class="badge badge-info" style="font-size:11.5px;padding:5px 10px;font-weight:600;" title="PO ${esc(p.active_po.po_number)} generated on ${formatDate(p.active_po.order_date)}">
+          ⏳ PO Generated (${esc(p.active_po.po_number)})
+        </span>
+      ` : `
+        <button class="btn btn-sm btn-primary autoCreateSinglePOBtn" data-prodid="${p.id}">
+          ⚡ Reorder PO
+        </button>
+      `;
 
-      lowStockProductsList = data.low_stock || [];
-      const searchInp = document.getElementById("lowStockSearchInp");
-      renderReorderTable(searchInp ? searchInp.value : "");
+      return `
+        <tr>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(p.name)}</td>
+          <td class="col-brand-model" title="${esc((p.brand || '—') + ' / ' + (p.model || '—'))}">
+            <div style="font-weight:700;color:var(--text1);font-size:12px;">${esc(p.brand || '—')}</div>
+            ${p.model ? `<div class="col-brand-model-wrap" style="font-size:11.5px;color:var(--text3);margin-top:2px;">${esc(p.model)}</div>` : ''}
+          </td>
+          <td><span class="badge badge-danger" style="font-size:13px;">${p.current_stock}</span></td>
+          <td>${p.min_stock}</td>
+          <td>
+            <span class="badge ${p.supplier_name ? 'badge-outline' : 'badge-warning'}" style="font-weight:600;">
+              ${esc(p.supplier_name || '⚠️ Unassigned Supplier')}
+            </span>
+          </td>
+          <td>${esc(p.rack_no || '—')}</td>
+          <td>${poBadge}</td>
+        </tr>
+      `;
+    },
+    onRender: (pageItems) => {
+      const curTbody = document.getElementById("reorderTableBody");
+      if (!curTbody) return;
+
+      curTbody.querySelectorAll(".autoCreateSinglePOBtn").forEach(btn => {
+        btn.addEventListener("click", function () {
+          const btnEl = this;
+          if (btnEl.disabled) return;
+          setButtonLoading(btnEl, true, "Preparing PO...");
+          setTimeout(() => {
+            try {
+              const single = (pageItems || []).filter(x => x.id == btnEl.dataset.prodid);
+              openReorderPOGeneratorModal(single);
+            } catch (err) {
+              showToast("Reorder error: " + err.message, "error");
+            } finally {
+              setTimeout(() => setButtonLoading(btnEl, false), 400);
+            }
+          }, 40);
+        });
+      });
+    }
+  });
+
+  const poLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "poTableBody",
+    paginationContainer: "poPagination",
+    infoContainer: "poInfo",
+    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No purchase orders found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const q = (document.getElementById("poSearchInp")?.value || "").trim();
+      const res = await fetch(`${API_BASE}/inventory?action=po-list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to fetch purchase orders");
+      return {
+        items: data.purchase_orders || [],
+        total: data.pagination ? data.pagination.total : (data.purchase_orders || []).length
+      };
+    },
+    renderRow: (po) => `
+      <tr>
+        <td><span class="badge badge-purple" style="font-size:12px;font-weight:700;">${esc(po.po_number)}</span></td>
+        <td>${formatDate(po.order_date)}</td>
+        <td style="font-weight:600;">${esc(po.company_name || 'All Companies')}</td>
+        <td style="font-weight:700;color:var(--text1);">${esc(po.supplier_name || 'Unassigned Supplier')}</td>
+        <td style="font-weight:600;">${po.item_count || 1} Items</td>
+        <td style="font-weight:700;color:var(--success);">${formatCurrency(po.total_amount)}</td>
+        <td><span class="badge badge-warning">${esc(po.status ? po.status.toUpperCase() : 'CREATED')}</span></td>
+        <td>
+          <div style="display:flex;gap:6px;justify-content:center;">
+            <button class="btn btn-sm btn-info viewPoBtn" data-id="${po.id}">👁️ View</button>
+            <button class="btn btn-sm btn-outline editPoBtn" data-id="${po.id}">✏️ Edit</button>
+            <button class="btn btn-sm btn-primary printPoBtn" data-id="${po.id}">🖨️ Print</button>
+            ${canDelete ? `<button class="btn btn-sm btn-danger deletePoBtn" data-id="${po.id}">🗑️ Delete</button>` : ''}
+          </div>
+        </td>
+      </tr>
+    `,
+    onRender: (pageItems) => {
+      const curTbody = document.getElementById("poTableBody");
+      if (!curTbody) return;
+
+      curTbody.querySelectorAll(".viewPoBtn").forEach(btn => {
+        btn.addEventListener("click", () => openPODetailsModal(btn.dataset.id));
+      });
+
+      curTbody.querySelectorAll(".printPoBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await fetch(`${API_BASE}/inventory?action=po-details&id=${btn.dataset.id}`, { headers: authHeaders() });
+            const data = await res.json();
+            if (data.success) printPurchaseOrder(data.po, data.items);
+            else showToast("Failed to fetch PO details for printing", "error");
+          } catch (e) { showToast("Print error: " + e.message, "error"); }
+        });
+      });
+
+      curTbody.querySelectorAll(".editPoBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const po = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (po) openEditPOModal(po, () => { fetchPOList(false); fetchReorderItems(false); });
+        });
+      });
+
+      curTbody.querySelectorAll(".deletePoBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const po = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (!confirm(`Are you sure you want to delete Purchase Order #${po?.po_number || btn.dataset.id}?\nDeleting this PO will enable re-ordering for its items.`)) return;
+          try {
+            const r = await fetch(`${API_BASE}/inventory?action=po-delete&id=${btn.dataset.id}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const d = await r.json();
+            if (d.success) {
+              showToast(d.message || "PO deleted successfully! Items can now be reordered.", "success");
+              fetchPOList(false);
+              fetchReorderItems(false);
+            } else showToast(d.error || "Failed to delete PO", "error");
+          } catch (err) {
+            showToast("Delete PO error: " + err.message, "error");
+          }
+        });
+      });
+    }
+  });
+
+  async function fetchReorderItems(resetPage = true) {
+    try {
+      await reorderLoader.reload(resetPage ? 1 : reorderLoader.getCurrentPage());
     } catch (err) {
       showToast("Reorder check error: " + err.message, "error");
     }
   }
 
-  function renderPOTable(filterText = "") {
-    const tbody = document.getElementById("poTableBody");
-    if (!tbody) return;
-
-    const query = filterText.toLowerCase().trim();
-    const list = query ? currentPOList.filter(po => {
-      const poNum = String(po.po_number || "").toLowerCase();
-      const sup = String(po.supplier_name || "").toLowerCase();
-      const comp = String(po.company_name || "").toLowerCase();
-      const st = String(po.status || "").toLowerCase();
-      return poNum.includes(query) || sup.includes(query) || comp.includes(query) || st.includes(query);
-    }) : currentPOList;
-
-    window.renderPaginatedTable({
-      data: list,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "poTableBody",
-      paginationContainer: "poPagination",
-      infoContainer: "poInfo",
-      renderRow: (po) => `
-        <tr>
-          <td><span class="badge badge-purple" style="font-size:12px;font-weight:700;">${esc(po.po_number)}</span></td>
-          <td>${formatDate(po.order_date)}</td>
-          <td style="font-weight:600;">${esc(po.company_name || 'All Companies')}</td>
-          <td style="font-weight:700;color:var(--text1);">${esc(po.supplier_name || 'Unassigned Supplier')}</td>
-          <td style="font-weight:600;">${po.item_count || 1} Items</td>
-          <td style="font-weight:700;color:var(--success);">${formatCurrency(po.total_amount)}</td>
-          <td><span class="badge badge-warning">${esc(po.status ? po.status.toUpperCase() : 'CREATED')}</span></td>
-          <td>
-            <div style="display:flex;gap:6px;justify-content:center;">
-              <button class="btn btn-sm btn-info viewPoBtn" data-id="${po.id}">👁️ View</button>
-              <button class="btn btn-sm btn-outline editPoBtn" data-id="${po.id}">✏️ Edit</button>
-              <button class="btn btn-sm btn-primary printPoBtn" data-id="${po.id}">🖨️ Print</button>
-              ${canDelete ? `<button class="btn btn-sm btn-danger deletePoBtn" data-id="${po.id}">🗑️ Delete</button>` : ''}
-            </div>
-          </td>
-        </tr>
-      `,
-      onRender: (pageItems, page) => {
-        const curTbody = document.getElementById("poTableBody");
-        if (!curTbody) return;
-
-        curTbody.querySelectorAll(".viewPoBtn").forEach(btn => {
-          btn.addEventListener("click", () => openPODetailsModal(btn.dataset.id));
-        });
-
-        curTbody.querySelectorAll(".printPoBtn").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            try {
-              const res = await fetch(`${API_BASE}/inventory?action=po-details&id=${btn.dataset.id}`, { headers: authHeaders() });
-              const data = await res.json();
-              if (data.success) printPurchaseOrder(data.po, data.items);
-              else showToast("Failed to fetch PO details for printing", "error");
-            } catch (e) { showToast("Print error: " + e.message, "error"); }
-          });
-        });
-
-        curTbody.querySelectorAll(".editPoBtn").forEach(btn => {
-          btn.addEventListener("click", () => {
-            const po = currentPOList.find(x => x.id == btn.dataset.id);
-            if (po) openEditPOModal(po, () => { fetchPOList(); fetchReorderItems(); });
-          });
-        });
-
-        curTbody.querySelectorAll(".deletePoBtn").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            const po = currentPOList.find(x => x.id == btn.dataset.id);
-            if (!confirm(`Are you sure you want to delete Purchase Order #${po?.po_number || btn.dataset.id}?\nDeleting this PO will enable re-ordering for its items.`)) return;
-            try {
-              const r = await fetch(`${API_BASE}/inventory?action=po-delete&id=${btn.dataset.id}`, {
-                method: "POST",
-                headers: authHeaders()
-              });
-              const d = await r.json();
-              if (d.success) {
-                showToast(d.message || "PO deleted successfully! Items can now be reordered.", "success");
-                fetchPOList();
-                fetchReorderItems();
-              } else showToast(d.error || "Failed to delete PO", "error");
-            } catch (err) {
-              showToast("Delete PO error: " + err.message, "error");
-            }
-          });
-        });
-      }
-    });
-  }
-
-  async function fetchPOList() {
+  async function fetchPOList(resetPage = true) {
     try {
-      const res = await fetch(`${API_BASE}/inventory?action=po-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      currentPOList = data.purchase_orders || [];
-      const searchInp = document.getElementById("poSearchInp");
-      renderPOTable(searchInp ? searchInp.value : "");
+      await poLoader.reload(resetPage ? 1 : poLoader.getCurrentPage());
     } catch (err) {
       showToast("PO fetch error: " + err.message, "error");
     }
   }
 
-  document.getElementById("lowStockSearchInp")?.addEventListener("input", (e) => renderReorderTable(e.target.value));
-  document.getElementById("poSearchInp")?.addEventListener("input", (e) => renderPOTable(e.target.value));
+  document.getElementById("lowStockSearchInp")?.addEventListener("input", () => {
+    clearTimeout(reorderSearchTimer);
+    reorderSearchTimer = setTimeout(() => fetchReorderItems(true), 280);
+  });
+  document.getElementById("poSearchInp")?.addEventListener("input", () => {
+    clearTimeout(poSearchTimer);
+    poSearchTimer = setTimeout(() => fetchPOList(true), 280);
+  });
 
-  on("openReorderPOWizardBtn", "click", function () {
+  on("openReorderPOWizardBtn", "click", async function () {
     const btn = this;
     if (btn.disabled) return;
     setButtonLoading(btn, true, "Analyzing Low Stock...");
-    setTimeout(() => {
-      try {
-        const itemsNeedingPo = lowStockProductsList.filter(p => !p.active_po);
-        if (itemsNeedingPo.length === 0) {
-          if (lowStockProductsList.length > 0) {
-            return showToast("All low stock items already have active Purchase Orders generated!", "info");
-          }
-          return showToast("No low stock products to reorder", "info");
+    try {
+      const res = await fetch(`${API_BASE}/inventory?action=reorder-check&company_id=${compId}&limit=all`, { headers: authHeaders() });
+      const data = await res.json();
+      const allLowStock = data.low_stock || [];
+      const itemsNeedingPo = allLowStock.filter(p => !p.active_po);
+      if (itemsNeedingPo.length === 0) {
+        if (allLowStock.length > 0) {
+          return showToast("All low stock items already have active Purchase Orders generated!", "info");
         }
-        openReorderPOGeneratorModal(itemsNeedingPo);
-      } catch (err) {
-        showToast("Reorder wizard error: " + err.message, "error");
-      } finally {
-        setTimeout(() => setButtonLoading(btn, false), 450);
+        return showToast("No low stock products to reorder", "info");
       }
-    }, 40);
+      openReorderPOGeneratorModal(itemsNeedingPo);
+    } catch (err) {
+      showToast("Reorder wizard error: " + err.message, "error");
+    } finally {
+      setTimeout(() => setButtonLoading(btn, false), 450);
+    }
   });
 
   on("refreshPoListBtn", "click", () => {
-    fetchPOList();
-    fetchReorderItems();
+    fetchPOList(false);
+    fetchReorderItems(false);
   });
 
-  fetchPOList();
-  fetchReorderItems();
+  fetchPOList(true);
+  fetchReorderItems(true);
 
   // Modal to select supplier, enter order quantities, and combine products into single PO per supplier
   async function openReorderPOGeneratorModal(productsToOrder) {
@@ -4296,129 +4227,124 @@ async function loadInventoryPurchaseOrderSubTab() {
     </div>
   `;
 
-  let currentPOList = [];
   let sortKey = 'order_date';
   let sortDir = 'desc';
+  let poSearchTimer = null;
 
-  async function fetchPOList() {
-    try {
-      const res = await fetch(`${API_BASE}/inventory?action=po-list&company_id=${compId}`, { headers: authHeaders() });
+  const poLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "poTableBody",
+    paginationContainer: "poPagination",
+    infoContainer: "poInfo",
+    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No purchase orders found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const searchTerm = (document.getElementById("poSearchInp")?.value || "").trim();
+      const url = `${API_BASE}/inventory?action=po-list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch purchase orders");
+      return {
+        items: data.purchase_orders || [],
+        total: data.pagination ? data.pagination.total : (data.purchase_orders || []).length
+      };
+    },
+    renderRow: (po) => `
+      <tr>
+        <td><span class="badge badge-purple">${esc(po.po_number)}</span></td>
+        <td>${formatDate(po.order_date)}</td>
+        <td style="font-weight:600;">${esc(po.company_name || 'All Companies')}</td>
+        <td style="font-weight:700;color:var(--text1);">${esc(po.supplier_name || 'Unassigned Supplier')}</td>
+        <td style="font-weight:600;">${po.item_count || 1} Items</td>
+        <td style="font-weight:700;color:var(--success);">${formatCurrency(po.total_amount)}</td>
+        <td><span class="badge badge-warning">${esc(po.status ? po.status.toUpperCase() : 'CREATED')}</span></td>
+        <td style="text-align:center;">
+          <div style="display:inline-flex;gap:4px;justify-content:center;">
+            <button class="btn btn-xs btn-info viewPoBtn" data-id="${po.id}">👁️ View</button>
+            <button class="btn btn-xs btn-outline editPoBtn" data-id="${po.id}">✏️ Edit</button>
+            <button class="btn btn-xs btn-primary printPoBtn" data-id="${po.id}">🖨️ Print</button>
+            <button class="btn btn-xs btn-danger deletePoBtn" data-id="${po.id}">🗑️ Delete</button>
+          </div>
+        </td>
+      </tr>
+    `,
+    onRender: (pageItems) => {
+      const tbody = document.getElementById("poTableBody");
+      if (!tbody) return;
 
-      currentPOList = data.purchase_orders || [];
-      renderPOTable();
+      tbody.querySelectorAll(".viewPoBtn").forEach(btn => {
+        btn.addEventListener("click", () => openPODetailsModal(btn.dataset.id));
+      });
+
+      tbody.querySelectorAll(".printPoBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await fetch(`${API_BASE}/inventory?action=po-details&id=${btn.dataset.id}`, { headers: authHeaders() });
+            const data = await res.json();
+            if (data.success) printPurchaseOrder(data.po, data.items);
+            else showToast("Failed to fetch PO details for printing", "error");
+          } catch (e) { showToast("Print error: " + e.message, "error"); }
+        });
+      });
+
+      tbody.querySelectorAll(".editPoBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const po = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (po) openEditPOModal(po, () => fetchPOList(false));
+        });
+      });
+
+      tbody.querySelectorAll(".deletePoBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const po = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (!confirm(`Are you sure you want to delete Purchase Order #${po?.po_number || btn.dataset.id}?`)) return;
+          if (btn.disabled) return;
+          const origHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+          try {
+            const r = await fetch(`${API_BASE}/inventory?action=po-delete&id=${btn.dataset.id}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const d = await r.json();
+            if (d.success) {
+              showToast(d.message || "PO deleted successfully!", "success");
+              fetchPOList(false);
+            } else {
+              showToast(d.error || "Failed to delete PO", "error");
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          } catch (err) {
+            showToast("Delete PO error: " + err.message, "error");
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        });
+      });
+    }
+  });
+
+  async function fetchPOList(resetPage = true) {
+    try {
+      await poLoader.reload(resetPage ? 1 : poLoader.getCurrentPage());
     } catch (err) {
       showToast("PO fetch error: " + err.message, "error");
     }
   }
 
-  function renderPOTable() {
-    const tbody = document.getElementById("poTableBody");
-    const pagEl = document.getElementById("poPagination");
-    const infoEl = document.getElementById("poInfo");
-    if (!tbody) return;
-
-    const searchTerm = (document.getElementById("poSearchInp")?.value || "").toLowerCase().trim();
-
-    let filtered = currentPOList.filter(po => {
-      if (!searchTerm) return true;
-      const compStr = [po.po_number, po.company_name, po.supplier_name, po.status, po.order_date].map(v => (v || "").toLowerCase()).join(" ");
-      return compStr.includes(searchTerm);
-    });
-
-    filtered = window.sortDataArray(filtered, sortKey, sortDir);
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: tbody,
-      paginationContainer: pagEl,
-      infoContainer: infoEl,
-      renderRow: (po) => `
-        <tr>
-          <td><span class="badge badge-purple">${esc(po.po_number)}</span></td>
-          <td>${formatDate(po.order_date)}</td>
-          <td style="font-weight:600;">${esc(po.company_name || 'All Companies')}</td>
-          <td style="font-weight:700;color:var(--text1);">${esc(po.supplier_name || 'Unassigned Supplier')}</td>
-          <td style="font-weight:600;">${po.item_count || 1} Items</td>
-          <td style="font-weight:700;color:var(--success);">${formatCurrency(po.total_amount)}</td>
-          <td><span class="badge badge-warning">${esc(po.status ? po.status.toUpperCase() : 'CREATED')}</span></td>
-          <td style="text-align:center;">
-            <div style="display:inline-flex;gap:4px;justify-content:center;">
-              <button class="btn btn-xs btn-info viewPoBtn" data-id="${po.id}">👁️ View</button>
-              <button class="btn btn-xs btn-outline editPoBtn" data-id="${po.id}">✏️ Edit</button>
-              <button class="btn btn-xs btn-primary printPoBtn" data-id="${po.id}">🖨️ Print</button>
-              <button class="btn btn-xs btn-danger deletePoBtn" data-id="${po.id}">🗑️ Delete</button>
-            </div>
-          </td>
-        </tr>
-      `
-    });
-
-    tbody.querySelectorAll(".viewPoBtn").forEach(btn => {
-      btn.addEventListener("click", () => openPODetailsModal(btn.dataset.id));
-    });
-
-    tbody.querySelectorAll(".printPoBtn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        try {
-          const res = await fetch(`${API_BASE}/inventory?action=po-details&id=${btn.dataset.id}`, { headers: authHeaders() });
-          const data = await res.json();
-          if (data.success) printPurchaseOrder(data.po, data.items);
-          else showToast("Failed to fetch PO details for printing", "error");
-        } catch (e) { showToast("Print error: " + e.message, "error"); }
-      });
-    });
-
-    tbody.querySelectorAll(".editPoBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const po = currentPOList.find(x => x.id == btn.dataset.id);
-        if (po) openEditPOModal(po, () => fetchPOList());
-      });
-    });
-
-    tbody.querySelectorAll(".deletePoBtn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const po = currentPOList.find(x => x.id == btn.dataset.id);
-        if (!confirm(`Are you sure you want to delete Purchase Order #${po?.po_number || btn.dataset.id}?`)) return;
-        if (btn.disabled) return;
-        const origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-        try {
-          const r = await fetch(`${API_BASE}/inventory?action=po-delete&id=${btn.dataset.id}`, {
-            method: "POST",
-            headers: authHeaders()
-          });
-          const d = await r.json();
-          if (d.success) {
-            showToast(d.message || "PO deleted successfully!", "success");
-            fetchPOList();
-          } else {
-            showToast(d.error || "Failed to delete PO", "error");
-            btn.disabled = false;
-            btn.innerHTML = origHtml;
-          }
-        } catch (err) {
-          showToast("Delete PO error: " + err.message, "error");
-          btn.disabled = false;
-          btn.innerHTML = origHtml;
-        }
-      });
-    });
-  }
-
   window.attachTableSorting(document.querySelector("#invSubContent table"), (key, dir) => {
     sortKey = key;
     sortDir = dir;
-    renderPOTable();
+    fetchPOList(true);
   });
 
-  on("poSearchInp", "input", renderPOTable);
+  on("poSearchInp", "input", () => {
+    clearTimeout(poSearchTimer);
+    poSearchTimer = setTimeout(() => fetchPOList(true), 280);
+  });
 
-  fetchPOList();
+  fetchPOList(true);
 }
 
 // ── Shared Purchase Order Modals & Utilities ──
@@ -5215,68 +5141,48 @@ async function loadStockReceiptSubTab() {
     if (billedInp) billedInp.dataset.autoupdated = "false";
   });
 
-  async function fetchReceiptsLog() {
-    try {
-      const res = await fetch(`${API_BASE}/inventory?action=stock-receipts-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      currentReceiptsList = data.receipts || [];
-      renderReceiptsLogTable();
-    } catch (err) {
-      showToast("Fetch receipt log error: " + err.message, "error");
-    }
-  }
-
   const expandedBillIds = new Set();
+  let receiptSearchTimer = null;
 
-  function renderReceiptsLogTable() {
-    const tbody = document.getElementById("receiptsLogTableBody");
-    const pagEl = document.getElementById("receiptPagination");
-    const infoEl = document.getElementById("receiptInfo");
-    if (!tbody) return;
+  const receiptsLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "receiptsLogTableBody",
+    paginationContainer: "receiptPagination",
+    infoContainer: "receiptInfo",
+    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No purchase entries found matching current filters.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const searchTerm = (document.getElementById("receiptSearchInp")?.value || "").trim();
+      const url = `${API_BASE}/inventory?action=stock-receipts-list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to fetch receipt log");
+      return {
+        items: data.receipts || [],
+        total: data.pagination ? data.pagination.total : (data.receipts || []).length
+      };
+    },
+    renderRow: (r) => {
+      const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
+      const userRole = (userObj?.role || localStorage.getItem('role') || '').toLowerCase().replace(/[^a-z]/g, '');
+      const isSuper = userRole === 'superadmin' || userRole === 'super_admin' || userObj?.username === 'superadmin';
+      const isStoreAdmin = userRole === 'storeadmin' || userRole === 'store_admin';
+      const canEdit = isSuper || isStoreAdmin;
 
-    // Check user role: only superadmin and storeadmin can edit purchase entries
-    const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
-    const userRole = (userObj?.role || localStorage.getItem('role') || '').toLowerCase().replace(/[^a-z]/g, '');
-    const isSuper = userRole === 'superadmin' || userRole === 'super_admin' || userObj?.username === 'superadmin';
-    const isStoreAdmin = userRole === 'storeadmin' || userRole === 'store_admin';
-    const canEdit = isSuper || isStoreAdmin;
+      let docBtn = '—';
+      try {
+        const docs = typeof r.attachments_json === 'string' ? JSON.parse(r.attachments_json || "[]") : (r.attachments_json || []);
+        if (r.has_bill_doc || (Array.isArray(docs) && docs.length > 0 && docs[0])) {
+          docBtn = `<button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/inventory?action=view-doc&type=purchase&id=${r.id}', 'Purchase_Bill_${r.id}')" style="text-decoration:none;">📎 View Bill</button>`;
+        }
+      } catch (e) {}
 
-    const searchTerm = (document.getElementById("receiptSearchInp")?.value || "").toLowerCase().trim();
+      const items = Array.isArray(r.items) ? r.items : [];
+      const itemsCount = r.items_count !== undefined ? r.items_count : items.length;
+      const totalQty = r.total_qty !== undefined ? r.total_qty : items.reduce((s, it) => s + (parseFloat(it.quantity) || 0), 0);
+      const isExpanded = expandedBillIds.has(r.id);
 
-    let filtered = currentReceiptsList.filter(r => {
-      if (!searchTerm) return true;
-      const subItemsText = (r.items || []).map(it => `${it.sku || ''} ${it.product_name || ''} ${it.model || ''} ${it.serial_no || ''}`).join(" ");
-      const compStr = [r.purchase_invoice_no, r.supplier_name, r.purchase_date, subItemsText].map(v => (v || "").toLowerCase()).join(" ");
-      return compStr.includes(searchTerm);
-    });
-
-    filtered = window.sortDataArray(filtered, sortKey, sortDir);
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: tbody,
-      paginationContainer: pagEl,
-      infoContainer: infoEl,
-      renderRow: (r) => {
-        let docBtn = '—';
-        try {
-          const docs = typeof r.attachments_json === 'string' ? JSON.parse(r.attachments_json || "[]") : (r.attachments_json || []);
-          if (r.has_bill_doc || (Array.isArray(docs) && docs.length > 0 && docs[0])) {
-            docBtn = `<button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/inventory?action=view-doc&type=purchase&id=${r.id}', 'Purchase_Bill_${r.id}')" style="text-decoration:none;">📎 View Bill</button>`;
-          }
-        } catch (e) {}
-
-        const items = Array.isArray(r.items) ? r.items : [];
-        const itemsCount = r.items_count !== undefined ? r.items_count : items.length;
-        const totalQty = r.total_qty !== undefined ? r.total_qty : items.reduce((s, it) => s + (parseFloat(it.quantity) || 0), 0);
-        const isExpanded = expandedBillIds.has(r.id);
-
-        let subTotQty = 0;
-        let subTotBase = 0;
+      let subTotQty = 0;
+      let subTotBase = 0;
         let subTotPkg = 0;
         let subTotTrp = 0;
         let subTotGst = 0;
@@ -5523,14 +5429,15 @@ async function loadStockReceiptSubTab() {
           </tr>
         `;
       },
-      onRender: () => {
-        attachReceiptsLogEvents();
-      }
-    });
+    onRender: (pageItems) => {
+      const tbody = document.getElementById("receiptsLogTableBody");
+      if (!tbody) return;
+      const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null);
+      const userRole = (userObj?.role || localStorage.getItem('role') || '').toLowerCase().replace(/[^a-z]/g, '');
+      const isSuper = userRole === 'superadmin' || userRole === 'super_admin' || userObj?.username === 'superadmin';
+      const isStoreAdmin = userRole === 'storeadmin' || userRole === 'store_admin';
+      const canEdit = isSuper || isStoreAdmin;
 
-    attachReceiptsLogEvents();
-
-    function attachReceiptsLogEvents() {
       // Toggle Accordion Rows
       tbody.querySelectorAll(".toggleBillAccordionBtn, .bill-main-row").forEach(el => {
         el.onclick = (e) => {
@@ -5578,9 +5485,8 @@ async function loadStockReceiptSubTab() {
           const billId = btn.dataset.billId;
           const billNo = btn.dataset.billNo;
 
-          // If bill only has 1 item and user is not superadmin, block deletion of entire bill via sub-item
           if (!isSuper) {
-            const r = currentReceiptsList.find(x => x.id == billId);
+            const r = (pageItems || []).find(x => x.id == billId);
             const totalItemsCount = (r?.items?.length) || 1;
             if (totalItemsCount <= 1) {
               showToast("Cannot delete the only item in this bill. Entire invoice deletion is restricted to Superadmin only. You can edit this item instead.", "warning");
@@ -5605,7 +5511,7 @@ async function loadStockReceiptSubTab() {
             const d = await res.json();
             if (d.success) {
               showToast(d.message || "Sub-item deleted and bill updated successfully!", "success");
-              fetchReceiptsLog();
+              fetchReceiptsLog(false);
               if (typeof loadDropdowns === "function") loadDropdowns();
             } else {
               showToast(d.error || "Failed to delete sub-item", "error");
@@ -5633,9 +5539,9 @@ async function loadStockReceiptSubTab() {
           btn.disabled = true;
           btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Loading...`;
           try {
-            const r = currentReceiptsList.find(x => x.id == btn.dataset.id);
+            const r = (pageItems || []).find(x => x.id == btn.dataset.id);
             if (r) {
-              await openMultiPurchaseEntryModal(() => fetchReceiptsLog(), r);
+              await openMultiPurchaseEntryModal(() => fetchReceiptsLog(false), r);
             }
           } catch (err) {
             showToast("Failed to open edit modal: " + err.message, "error");
@@ -5654,7 +5560,7 @@ async function loadStockReceiptSubTab() {
             showToast("Access restricted: Only Superadmin can delete an entire purchase invoice/bill.", "error");
             return;
           }
-          const r = currentReceiptsList.find(x => x.id == btn.dataset.id);
+          const r = (pageItems || []).find(x => x.id == btn.dataset.id);
           const billNo = r?.purchase_invoice_no || 'N/A';
           const itemsCount = r?.items_count || (r?.items?.length || 1);
           if (!confirm(`Are you sure you want to delete the ENTIRE purchase entry Bill ${billNo}?\n\n⚠️ This will delete ALL ${itemsCount} sub-items in this bill and adjust product stocks accordingly.`)) {
@@ -5673,7 +5579,7 @@ async function loadStockReceiptSubTab() {
             if (d.success) {
               showToast(d.message || "Entire purchase entry deleted", "success");
               expandedBillIds.delete(parseInt(btn.dataset.id));
-              await fetchReceiptsLog();
+              await fetchReceiptsLog(false);
               if (typeof loadDropdowns === "function") loadDropdowns();
             } else {
               showToast(d.error || "Failed to delete entry", "error");
@@ -5688,6 +5594,14 @@ async function loadStockReceiptSubTab() {
         };
       });
     }
+  });
+
+  async function fetchReceiptsLog(resetPage = true) {
+    try {
+      await receiptsLoader.reload(resetPage ? 1 : receiptsLoader.getCurrentPage());
+    } catch (err) {
+      showToast("Fetch receipt log error: " + err.message, "error");
+    }
   }
 
   const tableHeader = document.querySelector("#receiptsLogTableBody")?.closest("table");
@@ -5695,11 +5609,14 @@ async function loadStockReceiptSubTab() {
     window.attachTableSorting(tableHeader, (key, dir) => {
       sortKey = key;
       sortDir = dir;
-      renderReceiptsLogTable();
+      fetchReceiptsLog(true);
     });
   }
 
-  on("receiptSearchInp", "input", renderReceiptsLogTable);
+  on("receiptSearchInp", "input", () => {
+    clearTimeout(receiptSearchTimer);
+    receiptSearchTimer = setTimeout(() => fetchReceiptsLog(true), 280);
+  });
 
   on("exportReceiptsBtn", "click", async (e) => {
     const btn = e?.currentTarget || document.getElementById("exportReceiptsBtn");
@@ -5709,14 +5626,10 @@ async function loadStockReceiptSubTab() {
     btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Exporting...`;
 
     try {
-      await new Promise(r => setTimeout(r, 40));
-      const searchTerm = (document.getElementById("receiptSearchInp")?.value || "").toLowerCase().trim();
-      let filtered = currentReceiptsList.filter(r => {
-        if (!searchTerm) return true;
-        const subItemsText = (r.items || []).map(it => `${it.sku || ''} ${it.product_name || ''} ${it.model || ''} ${it.serial_no || ''}`).join(" ");
-        const compStr = [r.purchase_invoice_no, r.supplier_name, r.purchase_date, subItemsText].map(v => (v || "").toLowerCase()).join(" ");
-        return compStr.includes(searchTerm);
-      });
+      const searchTerm = (document.getElementById("receiptSearchInp")?.value || "").trim();
+      const res = await fetch(`${API_BASE}/inventory?action=stock-receipts-list&company_id=${compId}&limit=all&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`, { headers: authHeaders() });
+      const data = await res.json();
+      const filtered = data.receipts || [];
 
       if (!filtered || filtered.length === 0) {
         return showToast("No purchase entries found matching the current filters to export.", "warning");
@@ -8212,6 +8125,10 @@ async function loadInventoryReportsSubTab() {
           </tbody>
         </table>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px;flex-wrap:wrap;gap:8px;">
+        <div id="invReportInfo"></div>
+        <div id="invReportPagination" class="pagination"></div>
+      </div>
     </div>
   `;
 
@@ -8229,9 +8146,13 @@ async function loadInventoryReportsSubTab() {
     });
   });
 
+  let reportSearchTimer = null;
   const searchInp = document.getElementById("invReportSearchInput");
   if (searchInp) {
-    searchInp.addEventListener("input", () => renderTableAndKpis());
+    searchInp.addEventListener("input", () => {
+      clearTimeout(reportSearchTimer);
+      reportSearchTimer = setTimeout(() => reportLoader.reload(1), 280);
+    });
   }
 
   const printBtn = document.getElementById("printInvReportBtn");
@@ -8300,205 +8221,174 @@ async function loadInventoryReportsSubTab() {
     });
   }
 
-  async function fetchReportData() {
-    const tbody = document.getElementById("invReportTBody");
-    if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:30px;"><div class="spinner"></div> Fetching report data...</td></tr>`;
-
-    const extraFilterDiv = document.getElementById("extraReportFilters");
-    if (extraFilterDiv) {
-      if (activeReportType === "dead-slow-stock") {
-        extraFilterDiv.innerHTML = `
-          <label style="font-size:12px;font-weight:600;">Inactive Days:</label>
-          <select id="slowStockDaysSel" class="form-input" style="height:32px;font-size:12px;padding:2px 8px;">
-            <option value="30">30+ Days</option>
-            <option value="60">60+ Days</option>
-            <option value="90">90+ Days</option>
-            <option value="180">180+ Days</option>
-          </select>
-        `;
-        document.getElementById("slowStockDaysSel")?.addEventListener("change", () => fetchReportData());
-      } else {
-        extraFilterDiv.innerHTML = ``;
-      }
-    }
-
-    const daysVal = document.getElementById("slowStockDaysSel")?.value || 30;
-
-    try {
-      const res = await fetch(`${API_BASE}/inventory?action=inventory-reports&type=${activeReportType}&company_id=${compId}&days=${daysVal}`, {
-        headers: authHeaders()
-      });
+  const reportLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "invReportTBody",
+    paginationContainer: "invReportPagination",
+    infoContainer: "invReportInfo",
+    emptyHtml: `<tr><td colspan="10" style="text-align:center;padding:30px;color:var(--text3);">No records found matching current report criteria.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const daysVal = document.getElementById("slowStockDaysSel")?.value || 30;
+      const q = (searchInp?.value || "").trim();
+      const url = `${API_BASE}/inventory?action=inventory-reports&type=${activeReportType}&company_id=${compId}&days=${daysVal}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--danger);">Error: ${data.error || 'Failed to load report'}</td></tr>`;
-        return;
-      }
+      if (!data.success) throw new Error(data.error || "Failed to load report");
+      return {
+        items: data.data || [],
+        total: data.pagination ? data.pagination.total : (data.data || []).length,
+        summary: data.summary || {},
+        total_unfiltered: data.total_unfiltered
+      };
+    },
+    onDataLoaded: (meta, items, page, total) => {
+      activeReportSummary = meta.summary || {};
+      const badgeCount = document.getElementById("invReportBadgeCount");
+      const unfilt = meta.total_unfiltered !== undefined ? meta.total_unfiltered : total;
+      if (badgeCount) badgeCount.textContent = `Showing ${total} matching records${unfilt !== total ? ` (of ${unfilt})` : ""}`;
+      renderKpiCards(activeReportSummary, total);
+    },
+    renderRow: () => "",
+    onRender: (pageItems) => {
+      renderTableRows(pageItems || []);
+    }
+  });
 
-      activeReportData = data.data || [];
-      activeReportSummary = data.summary || {};
+  function setupReportExtraFilters() {
+    const extraFilterDiv = document.getElementById("extraReportFilters");
+    if (!extraFilterDiv) return;
+    if (activeReportType === "dead-slow-stock") {
+      extraFilterDiv.innerHTML = `
+        <label style="font-size:12px;font-weight:600;">Inactive Days:</label>
+        <select id="slowStockDaysSel" class="form-input" style="height:32px;font-size:12px;padding:2px 8px;">
+          <option value="30">30+ Days</option>
+          <option value="60">60+ Days</option>
+          <option value="90">90+ Days</option>
+          <option value="180">180+ Days</option>
+        </select>
+      `;
+      document.getElementById("slowStockDaysSel")?.addEventListener("change", () => fetchReportData());
+    } else {
+      extraFilterDiv.innerHTML = ``;
+    }
+  }
 
-      renderTableAndKpis();
+  async function fetchReportData() {
+    setupReportExtraFilters();
+    const thead = document.getElementById("invReportTHead");
+    if (thead) thead.innerHTML = "";
+    try {
+      await reportLoader.reload(1);
     } catch (err) {
+      const tbody = document.getElementById("invReportTBody");
       if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--danger);">Error: ${err.message}</td></tr>`;
     }
   }
 
-  function renderTableAndKpis() {
-    const q = (searchInp?.value || '').toLowerCase().trim();
-    let filtered = activeReportData;
-    if (q) {
-      filtered = activeReportData.filter(r => {
-        return (r.name && r.name.toLowerCase().includes(q)) ||
-               (r.product_name && r.product_name.toLowerCase().includes(q)) ||
-               (r.sku && r.sku.toLowerCase().includes(q)) ||
-               (r.legal_name && r.legal_name.toLowerCase().includes(q)) ||
-               (r.supplier_name && r.supplier_name.toLowerCase().includes(q)) ||
-               (r.brand && r.brand.toLowerCase().includes(q)) ||
-               (r.purchase_invoice_no && r.purchase_invoice_no.toLowerCase().includes(q));
-      });
-    }
-
-    const badgeCount = document.getElementById("invReportBadgeCount");
-    if (badgeCount) badgeCount.textContent = `Showing ${filtered.length} of ${activeReportData.length} records`;
-
-    renderKpiCards(filtered);
-    renderTableRows(filtered);
-  }
-
-  function renderKpiCards(records) {
+  function renderKpiCards(summary, totalRecords = 0) {
     const kpiDiv = document.getElementById("invReportKpiContainer");
     if (!kpiDiv) return;
+    const s = summary || {};
 
     if (activeReportType === "current-stock") {
-      let totQty = 0, totVal = 0, lowCount = 0;
-      records.forEach(r => {
-        totQty += (r.current_stock || 0);
-        totVal += (r.current_stock || 0) * parseFloat(r.purchase_rate || 0);
-        if ((r.current_stock || 0) <= (r.min_stock || 0)) lowCount++;
-      });
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Active SKUs</div>
-          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${records.length}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${s.total_skus ?? totalRecords}</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Physical Quantity</div>
-          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${totQty} <span style="font-size:13px;">NOS</span></div>
+          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${s.total_stock_qty || 0} <span style="font-size:13px;">NOS</span></div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Stock Cost Value</div>
-          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(totVal)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(s.total_stock_value || 0)}</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Low Stock Alerts</div>
-          <div style="font-size:22px;font-weight:700;color:var(--warning);margin-top:4px;">${lowCount} SKUs</div>
+          <div style="font-size:22px;font-weight:700;color:var(--warning);margin-top:4px;">${s.low_stock_count || 0} SKUs</div>
         </div>
       `;
     } else if (activeReportType === "stock-valuation") {
-      let costVal = 0, retailVal = 0, margin = 0;
-      records.forEach(r => {
-        costVal += (r.cost_valuation || 0);
-        retailVal += (r.retail_valuation || 0);
-        margin += (r.potential_margin || 0);
-      });
-      const marginPct = costVal > 0 ? ((margin / costVal) * 100).toFixed(2) : 0;
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Cost Valuation (Purchase)</div>
-          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${formatCurrency(costVal)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${formatCurrency(s.total_cost_valuation || 0)}</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Retail Valuation (Selling)</div>
-          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(retailVal)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(s.total_retail_valuation || 0)}</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Potential Gross Margin</div>
-          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${formatCurrency(margin)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${formatCurrency(s.total_potential_margin || 0)}</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Overall Margin %</div>
-          <div style="font-size:22px;font-weight:700;color:var(--purple);margin-top:4px;">${marginPct}%</div>
+          <div style="font-size:22px;font-weight:700;color:var(--purple);margin-top:4px;">${s.overall_margin_percentage || 0}%</div>
         </div>
       `;
     } else if (activeReportType === "low-stock") {
-      let defQty = 0, estCost = 0;
-      records.forEach(r => {
-        const def = Math.max(0, (r.min_stock || 0) - (r.current_stock || 0));
-        defQty += def;
-        estCost += def * parseFloat(r.purchase_rate || 0);
-      });
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Items Needing Reorder</div>
-          <div style="font-size:22px;font-weight:700;color:var(--danger);margin-top:4px;">${records.length} SKUs</div>
+          <div style="font-size:22px;font-weight:700;color:var(--danger);margin-top:4px;">${s.total_low_items ?? totalRecords} SKUs</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Deficit Units</div>
-          <div style="font-size:22px;font-weight:700;color:var(--warning);margin-top:4px;">${defQty} NOS</div>
+          <div style="font-size:22px;font-weight:700;color:var(--warning);margin-top:4px;">${s.total_deficit_units || 0} NOS</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Est. Reorder Budget Needed</div>
-          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${formatCurrency(estCost)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${formatCurrency(s.estimated_reorder_cost || 0)}</div>
         </div>
       `;
     } else if (activeReportType === "purchase-register") {
-      let totAmt = 0;
-      records.forEach(r => totAmt += parseFloat(r.grand_total || r.total_amount || 0));
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Purchase Invoices</div>
-          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${records.length} Bills</div>
+          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${s.total_bills ?? totalRecords} Bills</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Purchase Expenditure</div>
-          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(totAmt)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(s.total_billed_amount || 0)}</div>
         </div>
       `;
     } else if (activeReportType === "supplier-purchase") {
-      let totSpend = 0, totBills = 0;
-      records.forEach(r => {
-        totSpend += parseFloat(r.total_spend || 0);
-        totBills += parseInt(r.total_bills || 0, 10);
-      });
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Active Suppliers</div>
-          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${records.length} dealers</div>
+          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${s.total_suppliers ?? totalRecords} dealers</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Billed Orders</div>
-          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${totBills} POs</div>
+          <div style="font-size:22px;font-weight:700;color:var(--primary);margin-top:4px;">${s.total_bills || 0} POs</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total dealer Expenditure</div>
-          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(totSpend)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:4px;">${formatCurrency(s.total_spend || 0)}</div>
         </div>
       `;
     } else if (activeReportType === "dead-slow-stock") {
-      let totCap = 0, totUnits = 0;
-      records.forEach(r => {
-        totCap += parseFloat(r.tied_capital || 0);
-        totUnits += (r.current_stock || 0);
-      });
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Slow / Dead SKUs</div>
-          <div style="font-size:22px;font-weight:700;color:var(--danger);margin-top:4px;">${records.length} SKUs</div>
+          <div style="font-size:22px;font-weight:700;color:var(--danger);margin-top:4px;">${s.total_dead_skus ?? totalRecords} SKUs</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Slow Inventory Quantity</div>
-          <div style="font-size:22px;font-weight:700;color:var(--warning);margin-top:4px;">${totUnits} NOS</div>
+          <div style="font-size:22px;font-weight:700;color:var(--warning);margin-top:4px;">${s.total_slow_units || 0} NOS</div>
         </div>
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Tied-Up Capital</div>
-          <div style="font-size:22px;font-weight:700;color:var(--danger);margin-top:4px;">${formatCurrency(totCap)}</div>
+          <div style="font-size:22px;font-weight:700;color:var(--danger);margin-top:4px;">${formatCurrency(s.total_tied_capital || 0)}</div>
         </div>
       `;
     } else {
       kpiDiv.innerHTML = `
         <div class="kpi-card" style="background:var(--bg-secondary);padding:16px;border-radius:10px;border:1px solid var(--border);">
           <div style="font-size:12px;color:var(--text3);font-weight:600;">Total Records</div>
-          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${records.length} Entries</div>
+          <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:4px;">${totalRecords} Entries</div>
         </div>
       `;
     }
@@ -8783,14 +8673,21 @@ async function loadInventoryReportsSubTab() {
     }
   }
 
-  function exportReportToCsv() {
-    if (!activeReportData || activeReportData.length === 0) {
+  async function exportReportToCsv() {
+    const daysVal = document.getElementById("slowStockDaysSel")?.value || 30;
+    const q = (searchInp?.value || "").trim();
+    const res = await fetch(`${API_BASE}/inventory?action=inventory-reports&type=${activeReportType}&company_id=${compId}&days=${daysVal}&limit=all&search=${encodeURIComponent(q)}`, {
+      headers: authHeaders()
+    });
+    const d = await res.json();
+    const exportList = (d.success && d.data) ? d.data : [];
+    if (!exportList || exportList.length === 0) {
       showToast("No data to export", "warning");
       return;
     }
-    const headers = Object.keys(activeReportData[0]).filter(k => typeof activeReportData[0][k] !== 'object');
+    const headers = Object.keys(exportList[0]).filter(k => typeof exportList[0][k] !== 'object');
     let csv = headers.join(",") + "\n";
-    activeReportData.forEach(row => {
+    exportList.forEach(row => {
       csv += headers.map(h => `"${(row[h] || '').toString().replace(/"/g, '""')}"`).join(",") + "\n";
     });
 
@@ -8799,7 +8696,7 @@ async function loadInventoryReportsSubTab() {
     link.href = URL.createObjectURL(blob);
     link.download = `inventory_report_${activeReportType}_${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
-    showToast("CSV Export downloaded!", "success");
+    showToast(`CSV Export downloaded (${exportList.length} rows)!`, "success");
   }
 
   fetchReportData();
@@ -8892,124 +8789,115 @@ async function loadHsnMasterSubTab() {
     </div>
   `;
 
-  let hsnList = [];
+  let hsnSearchTimer = null;
 
-  async function fetchHsnList() {
-    try {
-      const res = await fetch(`${API_BASE}/inventory?action=hsn-list`, { headers: authHeaders() });
+  const hsnLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "hsnTableBody",
+    paginationContainer: "hsnPagination",
+    infoContainer: "hsnInfo",
+    emptyHtml: `<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text3);">No HSN codes found matching filters.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const query = (document.getElementById("hsnSearchInput")?.value || "").trim();
+      const rateFilter = document.getElementById("hsnRateFilter")?.value || "all";
+      const res = await fetch(`${API_BASE}/inventory?action=hsn-list&page=${page}&limit=${limit}&search=${encodeURIComponent(query)}&rate=${encodeURIComponent(rateFilter)}`, { headers: authHeaders(), signal });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || "Failed to load HSN codes");
+      return {
+        items: data.hsn_codes || [],
+        total: data.pagination ? data.pagination.total : (data.hsn_codes || []).length,
+        summary: data.summary || {}
+      };
+    },
+    onDataLoaded: (meta) => {
+      const s = meta.summary || {};
+      if (s.distinct_codes !== undefined) {
+        document.getElementById("statTotalHsn").innerHTML = `${s.distinct_codes} <span style="font-size:13px;font-weight:600;color:var(--text3);">(${s.total_rates || 0} rates)</span>`;
+        document.getElementById("statActiveHsn").textContent = s.active_count || 0;
+        document.getElementById("stat18Gst").textContent = s.gst_18_count || 0;
+        document.getElementById("stat12Gst").textContent = s.gst_12_count || 0;
+      }
+    },
+    renderRow: (h) => {
+      const updatedStr = h.updated_at ? new Date(h.updated_at).toLocaleDateString() : '—';
+      const rateCount = parseInt(h.code_rate_count || 1, 10);
+      const multiRateBadge = rateCount > 1 ? `<span class="badge badge-info" style="font-size:10.5px;padding:2px 6px;margin-left:6px;" title="Supported rates: ${esc(h.supported_rates || '')}">Multi-Rate (${rateCount})</span>` : '';
+      return `
+        <tr style="border-bottom:1px solid var(--border,#e2e8f0);">
+          <td style="padding:12px 16px;font-weight:700;font-family:monospace;color:var(--text1,#0f172a);white-space:nowrap;">
+            <span class="badge badge-purple" style="font-size:13px;padding:4px 8px;">${esc(h.code)}</span>
+            ${multiRateBadge}
+          </td>
+          <td style="padding:12px 16px;color:var(--text2,#334155);max-width:300px;">
+            ${esc(h.description || 'Standard Goods/Services HSN Code')}
+          </td>
+          <td style="padding:12px 16px;text-align:center;">
+            <span class="badge badge-success" style="font-size:13px;font-weight:700;">${parseFloat(h.gst_rate || 0)}%</span>
+          </td>
+          <td style="padding:12px 16px;text-align:center;">
+            <span class="badge ${h.is_active ? 'badge-success' : 'badge-danger'}">
+              ${h.is_active ? 'Active' : 'Inactive'}
+            </span>
+          </td>
+          <td style="padding:12px 16px;text-align:center;font-size:12px;color:var(--text3);">
+            ${updatedStr}
+          </td>
+          <td style="padding:12px 16px;text-align:right;">
+            <button class="btn btn-sm btn-secondary editHsnBtn" data-id="${h.id}" style="margin-right:6px;">✏️ Edit</button>
+            <button class="btn btn-sm btn-danger deleteHsnBtn" data-id="${h.id}">🗑️ Delete</button>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: (pageItems) => {
+      const curTbody = document.getElementById("hsnTableBody");
+      if (!curTbody) return;
 
-      hsnList = data.hsn_codes || [];
-      updateStats(hsnList);
-      renderTable();
+      curTbody.querySelectorAll(".editHsnBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(h => h.id == btn.dataset.id);
+          if (item) showHsnModal(item);
+        });
+      });
+
+      curTbody.querySelectorAll(".deleteHsnBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (pageItems || []).find(h => h.id == btn.dataset.id);
+          if (item) {
+            const displayRate = parseFloat(item.gst_rate || 0);
+            showConfirmModal({
+              title: "Delete HSN Code",
+              message: `Are you sure you want to delete HSN Code "${item.code}" (${displayRate}%)?`,
+              confirmText: "Delete HSN",
+              onConfirm: async () => {
+                try {
+                  const res = await fetch(`${API_BASE}/inventory?action=delete-hsn&id=${item.id}`, {
+                    method: "POST",
+                    headers: authHeaders(),
+                    body: JSON.stringify({ id: item.id })
+                  });
+                  const data = await res.json();
+                  if (data.success) {
+                    showToast(data.message || "HSN Code deleted!", "success");
+                    await fetchHsnList(false);
+                  } else throw new Error(data.error || "Failed to delete HSN Code");
+                } catch (err) {
+                  showToast(err.message, "error");
+                }
+              }
+            });
+          }
+        });
+      });
+    }
+  });
+
+  async function fetchHsnList(resetPage = true) {
+    try {
+      await hsnLoader.reload(resetPage ? 1 : hsnLoader.getCurrentPage());
     } catch (err) {
       showToast("Error: " + err.message, "error");
     }
-  }
-
-  function updateStats(list) {
-    const distinctCodes = new Set(list.map(h => (h.code || '').trim().toLowerCase())).size;
-    document.getElementById("statTotalHsn").innerHTML = `${distinctCodes} <span style="font-size:13px;font-weight:600;color:var(--text3);">(${list.length} rates)</span>`;
-    document.getElementById("statActiveHsn").textContent = list.filter(h => h.is_active).length;
-    document.getElementById("stat18Gst").textContent = list.filter(h => parseFloat(h.gst_rate) === 18).length;
-    document.getElementById("stat12Gst").textContent = list.filter(h => parseFloat(h.gst_rate) === 12).length;
-  }
-
-  function renderTable() {
-    const tbody = document.getElementById("hsnTableBody");
-    if (!tbody) return;
-
-    const query = (document.getElementById("hsnSearchInput")?.value || "").trim().toLowerCase();
-    const rateFilter = document.getElementById("hsnRateFilter")?.value || "all";
-
-    const filtered = hsnList.filter(h => {
-      const matchQuery = !query || h.code.toLowerCase().includes(query) || (h.description && h.description.toLowerCase().includes(query));
-      const matchRate = rateFilter === "all" || Math.abs(parseFloat(h.gst_rate) - parseFloat(rateFilter)) < 0.01;
-      return matchQuery && matchRate;
-    });
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "hsnTableBody",
-      paginationContainer: "hsnPagination",
-      infoContainer: "hsnInfo",
-      renderRow: (h) => {
-        const updatedStr = h.updated_at ? new Date(h.updated_at).toLocaleDateString() : '—';
-        const allRatesForThisCode = hsnList.filter(item => (item.code || '').trim().toLowerCase() === (h.code || '').trim().toLowerCase());
-        const isMultiRate = allRatesForThisCode.length > 1;
-        const multiRateBadge = isMultiRate ? `<span class="badge badge-info" style="font-size:10.5px;padding:2px 6px;margin-left:6px;" title="Supported rates: ${allRatesForThisCode.map(x=>x.gst_rate+'%').join(', ')}">Multi-Rate (${allRatesForThisCode.length})</span>` : '';
-        return `
-          <tr style="border-bottom:1px solid var(--border,#e2e8f0);">
-            <td style="padding:12px 16px;font-weight:700;font-family:monospace;color:var(--text1,#0f172a);white-space:nowrap;">
-              <span class="badge badge-purple" style="font-size:13px;padding:4px 8px;">${esc(h.code)}</span>
-              ${multiRateBadge}
-            </td>
-            <td style="padding:12px 16px;color:var(--text2,#334155);max-width:300px;">
-              ${esc(h.description || 'Standard Goods/Services HSN Code')}
-            </td>
-            <td style="padding:12px 16px;text-align:center;">
-              <span class="badge badge-success" style="font-size:13px;font-weight:700;">${parseFloat(h.gst_rate || 0)}%</span>
-            </td>
-            <td style="padding:12px 16px;text-align:center;">
-              <span class="badge ${h.is_active ? 'badge-success' : 'badge-danger'}">
-                ${h.is_active ? 'Active' : 'Inactive'}
-              </span>
-            </td>
-            <td style="padding:12px 16px;text-align:center;font-size:12px;color:var(--text3);">
-              ${updatedStr}
-            </td>
-            <td style="padding:12px 16px;text-align:right;">
-              <button class="btn btn-sm btn-secondary editHsnBtn" data-id="${h.id}" style="margin-right:6px;">✏️ Edit</button>
-              <button class="btn btn-sm btn-danger deleteHsnBtn" data-id="${h.id}">🗑️ Delete</button>
-            </td>
-          </tr>
-        `;
-      },
-      onRender: (pageItems, page) => {
-        const curTbody = document.getElementById("hsnTableBody");
-        if (!curTbody) return;
-
-        curTbody.querySelectorAll(".editHsnBtn").forEach(btn => {
-          btn.addEventListener("click", () => {
-            const item = hsnList.find(h => h.id == btn.dataset.id);
-            if (item) showHsnModal(item);
-          });
-        });
-
-        curTbody.querySelectorAll(".deleteHsnBtn").forEach(btn => {
-          btn.addEventListener("click", () => {
-            const item = hsnList.find(h => h.id == btn.dataset.id);
-            if (item) {
-              const displayRate = parseFloat(item.gst_rate || 0);
-              showConfirmModal({
-                title: "Delete HSN Code",
-                message: `Are you sure you want to delete HSN Code "${item.code}" (${displayRate}%)?`,
-                confirmText: "Delete HSN",
-                onConfirm: async () => {
-                  try {
-                    const res = await fetch(`${API_BASE}/inventory?action=delete-hsn&id=${item.id}`, {
-                      method: "POST",
-                      headers: authHeaders(),
-                      body: JSON.stringify({ id: item.id })
-                    });
-                    const data = await res.json();
-                    if (data.success) {
-                      showToast(data.message || "HSN Code deleted!", "success");
-                      await fetchHsnList();
-                    } else throw new Error(data.error || "Failed to delete HSN Code");
-                  } catch (err) {
-                    showToast(err.message, "error");
-                  }
-                }
-              });
-            }
-          });
-        });
-      }
-    });
   }
 
   document.getElementById("addHsnBtn")?.addEventListener("click", function () {
@@ -9026,10 +8914,13 @@ async function loadHsnMasterSubTab() {
       }
     }, 40);
   });
-  document.getElementById("hsnSearchInput").addEventListener("input", renderTable);
-  document.getElementById("hsnRateFilter").addEventListener("change", renderTable);
+  document.getElementById("hsnSearchInput").addEventListener("input", () => {
+    clearTimeout(hsnSearchTimer);
+    hsnSearchTimer = setTimeout(() => fetchHsnList(true), 280);
+  });
+  document.getElementById("hsnRateFilter").addEventListener("change", () => fetchHsnList(true));
 
-  await fetchHsnList();
+  await fetchHsnList(true);
 
   function showHsnModal(hsnObj) {
     const isEdit = !!hsnObj;
@@ -9253,164 +9144,115 @@ async function loadPayablesSubTab() {
     </div>
   `;
 
-  let payablesData = [];
-
   let currentStatusFilter = 'all';
+  let payablesSearchTimer = null;
 
-  async function fetchPayables() {
-    try {
+  const payablesLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "payablesTableBody",
+    paginationContainer: "payablesPagination",
+    infoContainer: "payablesInfo",
+    emptyHtml: `<tr><td colspan="11" style="text-align:center;padding:20px;color:var(--text3);">No matching supplier payables found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
       const activeComp = getActiveCompId();
       const targetCompId = (activeComp && activeComp !== 'all') ? activeComp : 'all';
-      const res = await fetch(`${API_BASE}/inventory?action=payables-list&company_id=${targetCompId}`, { headers: authHeaders() });
+      const search = (document.getElementById("payablesSearchInput")?.value || "").trim();
+      const url = `${API_BASE}/inventory?action=payables-list&company_id=${targetCompId}&page=${page}&limit=${limit}&status=${encodeURIComponent(currentStatusFilter)}&search=${encodeURIComponent(search)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) {
-        showToast(data.error || "Failed to load payables", "error");
-        return;
+      if (!data.success) throw new Error(data.error || "Failed to load payables");
+      return {
+        items: data.payables || [],
+        total: data.pagination ? data.pagination.total : (data.payables || []).length,
+        summary: data.summary || {}
+      };
+    },
+    onDataLoaded: (meta) => {
+      const s = meta.summary || {};
+      if (s.all_count !== undefined) {
+        const elAll = document.getElementById("pillCountAll");
+        const elUnpaid = document.getElementById("pillCountUnpaid");
+        const elPaid = document.getElementById("pillCountPaid");
+        if (elAll) elAll.textContent = s.all_count || 0;
+        if (elUnpaid) elUnpaid.textContent = s.unpaid_count || 0;
+        if (elPaid) elPaid.textContent = s.paid_count || 0;
+
+        if (document.getElementById("statNetPayable")) document.getElementById("statNetPayable").textContent = `₹${parseFloat(s.total_net_payable || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+        if (document.getElementById("statInterestAccrued")) document.getElementById("statInterestAccrued").textContent = `₹${parseFloat(s.total_accrued_interest || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+        if (document.getElementById("statPendingPrincipal")) document.getElementById("statPendingPrincipal").textContent = `₹${parseFloat(s.total_pending_principal || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
+        if (document.getElementById("statTotalPaid")) document.getElementById("statTotalPaid").textContent = `₹${parseFloat(s.total_paid || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
       }
-      payablesData = data.payables || [];
-      updatePayablesPillCounts();
-      renderPayablesTable();
+    },
+    renderRow: (p) => {
+      const pDate = p.purchase_date ? new Date(p.purchase_date).toLocaleDateString('en-IN') : '—';
+      const statusBadge = p.payment_status === 'paid' ? '<span class="badge badge-success">Paid</span>' :
+                          (p.payment_status === 'partial' ? '<span class="badge badge-warning">Partial</span>' :
+                          '<span class="badge badge-danger">Unpaid</span>');
+
+      const freqLabel = p.interest_frequency ? p.interest_frequency.charAt(0).toUpperCase() + p.interest_frequency.slice(1) : 'Monthly';
+      const intRateDisplay = parseFloat(p.interest_rate || 0) > 0 ? `${p.interest_rate}% / ${freqLabel}` : '<span style="color:var(--text3);">0%</span>';
+      const daysElapsed = p.days_elapsed !== undefined ? p.days_elapsed : 0;
+      const accruedInt = parseFloat(p.accrued_interest || 0);
+      const netPay = parseFloat(p.net_payable || 0);
+      const pending = parseFloat(p.pending_amount || 0);
+
+      return `
+        <tr>
+          <td>
+            <div style="font-weight:700;color:var(--text1);">${esc(p.purchase_invoice_no || 'Bill' + p.id)}</div>
+            <div style="font-size:11px;color:var(--text3);">${pDate}</div>
+          </td>
+          <td>
+            <div style="font-weight:700;color:var(--primary);font-size:13px;">${esc(p.supplier_legal_name || p.supplier_name || 'Direct Supplier')}</div>
+            ${p.supplier_trade_name ? `<div style="font-size:11px;color:var(--text2);font-weight:500;">${esc(p.supplier_trade_name)}</div>` : ''}
+            ${p.company_name ? `<span class="badge badge-outline" style="font-size:10px;margin-top:2px;">${esc(p.company_name)}</span>` : ''}
+            ${p.supplier_phone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(p.supplier_phone)}</div>` : ''}
+          </td>
+          <td style="font-weight:600;">₹${parseFloat(p.grand_total || p.total_amount || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+          <td style="color:var(--success);font-weight:600;">₹${parseFloat(p.paid_amount || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+          <td style="color:#ef4444;font-weight:700;">₹${pending.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+          <td><span class="badge badge-outline" style="font-size:11px;">${intRateDisplay}</span></td>
+          <td><span class="badge badge-purple" style="font-size:11px;">${daysElapsed} days</span></td>
+          <td style="color:#f59e0b;font-weight:700;">₹${accruedInt.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+          <td style="color:var(--primary);font-weight:800;font-size:13.5px;">₹${netPay.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+          <td>${statusBadge}</td>
+          <td style="text-align:center;">
+            <div style="display:flex;gap:6px;justify-content:center;flex-wrap:nowrap;">
+              ${pending > 0 ? `<button class="btn btn-xs btn-success paySupplierBtn" data-id="${p.id}" style="white-space:nowrap;padding:3px 8px;font-weight:600;">💳 Pay</button>` : ''}
+              <button class="btn btn-xs btn-outline editInterestBtn" data-id="${p.id}" style="white-space:nowrap;padding:3px 8px;font-weight:600;" title="Set Interest Rate & Frequency">⚙️ Interest</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: (pageItems) => {
+      const tb = document.getElementById("payablesTableBody");
+      if (!tb) return;
+
+      tb.querySelectorAll(".paySupplierBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.id;
+          const purchase = (pageItems || []).find(x => x.id == id);
+          if (purchase) openRecordPaymentModal(purchase, () => fetchPayables(false));
+        });
+      });
+
+      tb.querySelectorAll(".editInterestBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.id;
+          const purchase = (pageItems || []).find(x => x.id == id);
+          if (purchase) openInterestConfigModal(purchase, () => fetchPayables(false));
+        });
+      });
+    }
+  });
+
+  async function fetchPayables(resetPage = true) {
+    try {
+      await payablesLoader.reload(resetPage ? 1 : payablesLoader.getCurrentPage());
     } catch (err) {
       showToast("Error loading payables: " + err.message, "error");
     }
-  }
-
-  function updatePayablesPillCounts() {
-    const totalCount = payablesData.length;
-    const unpaidCount = payablesData.filter(p => p.payment_status !== 'paid' && parseFloat(p.pending_amount || 0) > 0).length;
-    const paidCount = payablesData.filter(p => p.payment_status === 'paid' || parseFloat(p.pending_amount || 0) <= 0).length;
-
-    const elAll = document.getElementById("pillCountAll");
-    const elUnpaid = document.getElementById("pillCountUnpaid");
-    const elPaid = document.getElementById("pillCountPaid");
-
-    if (elAll) elAll.textContent = totalCount;
-    if (elUnpaid) elUnpaid.textContent = unpaidCount;
-    if (elPaid) elPaid.textContent = paidCount;
-  }
-
-  function renderPayablesTable() {
-    const search = (document.getElementById("payablesSearchInput")?.value || "").toLowerCase();
-    const statusFilter = currentStatusFilter;
-
-    let filtered = payablesData.filter(p => {
-      const supLegal = (p.supplier_legal_name || p.supplier_name || '').toLowerCase();
-      const supTrade = (p.supplier_trade_name || '').toLowerCase();
-      const billNo = (p.purchase_invoice_no || '').toLowerCase();
-      const compName = (p.company_name || '').toLowerCase();
-
-      const matchSearch = !search ||
-        supLegal.includes(search) ||
-        supTrade.includes(search) ||
-        billNo.includes(search) ||
-        compName.includes(search);
-
-      let matchStatus = true;
-      if (statusFilter === 'unpaid') {
-        matchStatus = p.payment_status !== 'paid' && parseFloat(p.pending_amount || 0) > 0;
-      } else if (statusFilter === 'paid') {
-        matchStatus = p.payment_status === 'paid' || parseFloat(p.pending_amount || 0) <= 0;
-      }
-
-      return matchSearch && matchStatus;
-    });
-
-    // Compute Stat Totals
-    let totNet = 0, totInterest = 0, totPending = 0, totPaid = 0;
-    payablesData.forEach(p => {
-      totNet += parseFloat(p.net_payable || 0);
-      totInterest += parseFloat(p.accrued_interest || 0);
-      totPending += parseFloat(p.pending_amount || 0);
-      totPaid += parseFloat(p.paid_amount || 0);
-    });
-
-    if (document.getElementById("statNetPayable")) document.getElementById("statNetPayable").textContent = `₹${totNet.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
-    if (document.getElementById("statInterestAccrued")) document.getElementById("statInterestAccrued").textContent = `₹${totInterest.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
-    if (document.getElementById("statPendingPrincipal")) document.getElementById("statPendingPrincipal").textContent = `₹${totPending.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
-    if (document.getElementById("statTotalPaid")) document.getElementById("statTotalPaid").textContent = `₹${totPaid.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
-
-    const tbody = document.getElementById("payablesTableBody");
-    if (!tbody) return;
-
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;padding:20px;color:var(--text3);">No matching supplier payables found.</td></tr>`;
-      const infoEl = document.getElementById("payablesInfo");
-      const pagEl = document.getElementById("payablesPagination");
-      if (infoEl) infoEl.innerHTML = "";
-      if (pagEl) pagEl.innerHTML = "";
-      return;
-    }
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "payablesTableBody",
-      paginationContainer: "payablesPagination",
-      infoContainer: "payablesInfo",
-      renderRow: (p) => {
-        const pDate = p.purchase_date ? new Date(p.purchase_date).toLocaleDateString('en-IN') : '—';
-        const statusBadge = p.payment_status === 'paid' ? '<span class="badge badge-success">Paid</span>' :
-                            (p.payment_status === 'partial' ? '<span class="badge badge-warning">Partial</span>' :
-                            '<span class="badge badge-danger">Unpaid</span>');
-
-        const freqLabel = p.interest_frequency ? p.interest_frequency.charAt(0).toUpperCase() + p.interest_frequency.slice(1) : 'Monthly';
-        const intRateDisplay = parseFloat(p.interest_rate || 0) > 0 ? `${p.interest_rate}% / ${freqLabel}` : '<span style="color:var(--text3);">0%</span>';
-        const daysElapsed = p.days_elapsed !== undefined ? p.days_elapsed : 0;
-        const accruedInt = parseFloat(p.accrued_interest || 0);
-        const netPay = parseFloat(p.net_payable || 0);
-        const pending = parseFloat(p.pending_amount || 0);
-
-        return `
-          <tr>
-            <td>
-              <div style="font-weight:700;color:var(--text1);">${esc(p.purchase_invoice_no || 'Bill' + p.id)}</div>
-              <div style="font-size:11px;color:var(--text3);">${pDate}</div>
-            </td>
-            <td>
-              <div style="font-weight:700;color:var(--primary);font-size:13px;">${esc(p.supplier_legal_name || p.supplier_name || 'Direct Supplier')}</div>
-              ${p.supplier_trade_name ? `<div style="font-size:11px;color:var(--text2);font-weight:500;">${esc(p.supplier_trade_name)}</div>` : ''}
-              ${p.company_name ? `<span class="badge badge-outline" style="font-size:10px;margin-top:2px;">${esc(p.company_name)}</span>` : ''}
-              ${p.supplier_phone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(p.supplier_phone)}</div>` : ''}
-            </td>
-            <td style="font-weight:600;">₹${parseFloat(p.grand_total || p.total_amount || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-            <td style="color:var(--success);font-weight:600;">₹${parseFloat(p.paid_amount || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-            <td style="color:#ef4444;font-weight:700;">₹${pending.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-            <td><span class="badge badge-outline" style="font-size:11px;">${intRateDisplay}</span></td>
-            <td><span class="badge badge-purple" style="font-size:11px;">${daysElapsed} days</span></td>
-            <td style="color:#f59e0b;font-weight:700;">₹${accruedInt.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-            <td style="color:var(--primary);font-weight:800;font-size:13.5px;">₹${netPay.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-            <td>${statusBadge}</td>
-            <td style="text-align:center;">
-              <div style="display:flex;gap:6px;justify-content:center;flex-wrap:nowrap;">
-                ${pending > 0 ? `<button class="btn btn-xs btn-success paySupplierBtn" data-id="${p.id}" style="white-space:nowrap;padding:3px 8px;font-weight:600;">💳 Pay</button>` : ''}
-                <button class="btn btn-xs btn-outline editInterestBtn" data-id="${p.id}" style="white-space:nowrap;padding:3px 8px;font-weight:600;" title="Set Interest Rate & Frequency">⚙️ Interest</button>
-              </div>
-            </td>
-          </tr>
-        `;
-      },
-      onRender: () => {
-        const tb = document.getElementById("payablesTableBody");
-        if (!tb) return;
-
-        tb.querySelectorAll(".paySupplierBtn").forEach(btn => {
-          btn.addEventListener("click", () => {
-            const id = btn.dataset.id;
-            const purchase = payablesData.find(x => x.id == id);
-            if (purchase) openRecordPaymentModal(purchase, fetchPayables);
-          });
-        });
-
-        tb.querySelectorAll(".editInterestBtn").forEach(btn => {
-          btn.addEventListener("click", () => {
-            const id = btn.dataset.id;
-            const purchase = payablesData.find(x => x.id == id);
-            if (purchase) openInterestConfigModal(purchase, fetchPayables);
-          });
-        });
-      }
-    });
   }
 
   // Hook up status filter pills
@@ -9430,23 +9272,26 @@ async function loadPayablesSubTab() {
           p.style.borderColor = p.dataset.status === 'unpaid' ? '#fca5a5' : (p.dataset.status === 'paid' ? '#86efac' : 'var(--border,#cbd5e1)');
         }
       });
-      renderPayablesTable();
+      fetchPayables(true);
     });
   });
 
-  document.getElementById("refreshPayablesBtn")?.addEventListener("click", fetchPayables);
-  document.getElementById("payablesSearchInput")?.addEventListener("input", renderPayablesTable);
+  document.getElementById("refreshPayablesBtn")?.addEventListener("click", () => fetchPayables(false));
+  document.getElementById("payablesSearchInput")?.addEventListener("input", () => {
+    clearTimeout(payablesSearchTimer);
+    payablesSearchTimer = setTimeout(() => fetchPayables(true), 280);
+  });
   document.getElementById("payablesStatusFilter")?.addEventListener("change", (e) => {
     currentStatusFilter = e.target.value;
-    renderPayablesTable();
+    fetchPayables(true);
   });
 
   // Re-fetch when global company filter changes
   window.addEventListener("companyChanged", () => {
-    fetchPayables();
+    fetchPayables(true);
   });
 
-  await fetchPayables();
+  await fetchPayables(true);
 }
 
 // ── Modal: Record Payment to Supplier ──

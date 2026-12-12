@@ -16,6 +16,7 @@ const {
 } = require('../shared/companyFamily');
 const { ensureMenuCatalogSynced } = require('../shared/menuCatalog');
 const { validateAndNormalizeUpload } = require('../shared/uploadSecurity');
+const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery, applyPagedSliceFallback } = require('../shared/pagination');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
@@ -263,15 +264,44 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ 2. COMPANIES CRUD ═══════════════
     else if (action === 'companies-list') {
-      let rows;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+
       if (user.role === 'superadmin') {
-        rows = await sql`
+        let totalCount = 0;
+        let parentOptions = undefined;
+        if (pg.isPaged) {
+          const [cntRows, pRows] = await Promise.all([
+            sql`
+              SELECT COUNT(*)::int as total
+              FROM companies c
+              LEFT JOIN companies p ON c.parent_company_id = p.id
+              WHERE (${searchPat === null} OR COALESCE(c.name, '') ILIKE ${searchPat} OR COALESCE(c.gstin, '') ILIKE ${searchPat} OR COALESCE(c.city, '') ILIKE ${searchPat})
+            `,
+            sql`SELECT id, name, gstin FROM companies WHERE parent_company_id IS NULL ORDER BY id ASC`
+          ]);
+          totalCount = cntRows[0]?.total || 0;
+          parentOptions = pRows;
+        }
+        const rows = await sql`
           SELECT c.*, p.name as parent_name
           FROM companies c
           LEFT JOIN companies p ON c.parent_company_id = p.id
+          WHERE (${searchPat === null} OR COALESCE(c.name, '') ILIKE ${searchPat} OR COALESCE(c.gstin, '') ILIKE ${searchPat} OR COALESCE(c.city, '') ILIKE ${searchPat})
           ORDER BY c.id ASC
+          LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
         `;
-      } else if (user.company_id) {
+        return res.status(200).json({
+          success: true,
+          companies: rows,
+          parent_options: parentOptions,
+          pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+        });
+      }
+
+      let rows = [];
+      if (user.company_id) {
         const userCompId = parseInt(user.company_id);
         const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
         const uComp = compRows[0];
@@ -298,10 +328,19 @@ module.exports = async function handler(req, res) {
             ORDER BY c.id ASC
           `;
         }
-      } else {
-        rows = [];
       }
-      return res.status(200).json({ success: true, companies: rows });
+      const qLower = searchQ.toLowerCase();
+      const filteredRows = qLower
+        ? rows.filter(r => (r.name || '').toLowerCase().includes(qLower) || (r.gstin || '').toLowerCase().includes(qLower) || (r.city || '').toLowerCase().includes(qLower))
+        : rows;
+      const sliced = pg.isPaged ? applyPagedSliceFallback(filteredRows, pg) : { rows: filteredRows, pagination: undefined };
+      const parentOptions = pg.isPaged ? rows.filter(c => !c.parent_company_id).map(c => ({ id: c.id, name: c.name, gstin: c.gstin })) : undefined;
+      return res.status(200).json({
+        success: true,
+        companies: sliced.rows,
+        parent_options: parentOptions,
+        pagination: sliced.pagination
+      });
     }
 
     else if (action === 'company-create') {
@@ -1270,33 +1309,58 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ 4. USER ACCOUNTS MANAGEMENT ═══════════════
     else if (action === 'users-list') {
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
       const companyId = req.query.company_id || user.company_id || 'all';
       const allowedUserMgmtRoles = ['superadmin', 'storeadmin', 'hr', 'hr_manager'];
+      const isAllUsers = companyId === 'all' && allowedUserMgmtRoles.includes(user.role);
+      const cId = isAllUsers ? null : parseInt(companyId, 10);
 
-      let usersList;
-      if (companyId === 'all' && allowedUserMgmtRoles.includes(user.role)) {
-        usersList = await sql`
-          SELECT u.id, u.username, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
-                 u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM users u
           LEFT JOIN companies c ON u.company_id = c.id
           LEFT JOIN employees e ON u.employee_id = e.id
-          ORDER BY u.created_at DESC
+          WHERE (${isAllUsers} OR u.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(u.username, '') ILIKE ${searchPat}
+              OR COALESCE(u.email, '') ILIKE ${searchPat}
+              OR COALESCE(u.phone, '') ILIKE ${searchPat}
+              OR COALESCE(u.role, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = parseInt(companyId);
-        usersList = await sql`
-          SELECT u.id, u.username, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
-                 u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name
-          FROM users u
-          LEFT JOIN companies c ON u.company_id = c.id
-          LEFT JOIN employees e ON u.employee_id = e.id
-          WHERE u.company_id = ${cId}
-          ORDER BY u.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
 
-      return res.status(200).json({ success: true, users: usersList });
+      const usersList = await sql`
+        SELECT u.id, u.username, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
+               u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name
+        FROM users u
+        LEFT JOIN companies c ON u.company_id = c.id
+        LEFT JOIN employees e ON u.employee_id = e.id
+        WHERE (${isAllUsers} OR u.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(u.username, '') ILIKE ${searchPat}
+            OR COALESCE(u.email, '') ILIKE ${searchPat}
+            OR COALESCE(u.phone, '') ILIKE ${searchPat}
+            OR COALESCE(u.role, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY u.created_at DESC, u.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      return res.status(200).json({
+        success: true,
+        users: usersList,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === 'user-create') {
@@ -1554,7 +1618,23 @@ module.exports = async function handler(req, res) {
         };
       });
 
-      return res.status(200).json({ success: true, users: formatted });
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req).toLowerCase();
+      const filteredFormatted = searchQ
+        ? formatted.filter(u =>
+            (u.employee_name || '').toLowerCase().includes(searchQ) ||
+            (u.username || '').toLowerCase().includes(searchQ) ||
+            (u.role || '').toLowerCase().includes(searchQ) ||
+            (u.company_name || '').toLowerCase().includes(searchQ)
+          )
+        : formatted;
+      const sliced = pg.isPaged ? applyPagedSliceFallback(filteredFormatted, pg) : { rows: filteredFormatted, pagination: undefined };
+
+      return res.status(200).json({
+        success: true,
+        users: sliced.rows,
+        pagination: sliced.pagination
+      });
     }
 
     // ═══════════════ ASSIGNEES LIST (USERS & EMPLOYEES) ═══════════════
@@ -1602,105 +1682,117 @@ module.exports = async function handler(req, res) {
     // ═══════════════ EMPLOYEE WORK TASK ASSIGNMENTS ═══════════════
     else if (action === 'tasks-list') {
       const companyId = req.query.company_id || user.company_id || 'all';
-      const targetDate = req.query.date;
-      const targetStatus = req.query.status;
+      const isAllTasks = (companyId === 'all' && user.role === 'superadmin');
+      const targetCompId = isAllTasks ? null : parseInt(companyId, 10);
+      const targetDateVal = String(req.query.date || '').trim() || null;
+      const rawStatus = String(req.query.status || '').trim();
+      const statusVal = (rawStatus && rawStatus !== 'all') ? rawStatus : null;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
 
-      let tasks;
-      if (companyId === 'all' && user.role === 'superadmin') {
-        tasks = await sql`
-          SELECT t.*,
-                 COALESCE(e.name, u_assigned.username) as employee_name,
-                 COALESCE(e.department, u_assigned.role) as department,
-                 c.name as company_name,
-                 u_creator.username as assigned_by_name
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM employee_tasks t
           LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
           LEFT JOIN employees e ON t.employee_id = e.id OR u_assigned.employee_id = e.id
           LEFT JOIN companies c ON t.company_id = c.id
-          LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
-          ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
+          WHERE (${isAllTasks} OR t.company_id = ${targetCompId})
+            AND (${targetDateVal === null} OR (t.due_date IS NOT NULL AND t.due_date::date = ${targetDateVal}::date) OR t.created_at::date = ${targetDateVal}::date)
+            AND (${statusVal === null} OR t.status = ${statusVal})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(t.title, '') ILIKE ${searchPat}
+              OR COALESCE(t.description, '') ILIKE ${searchPat}
+              OR COALESCE(e.name, u_assigned.username, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        tasks = await sql`
-          SELECT t.*,
-                 COALESCE(e.name, u_assigned.username) as employee_name,
-                 COALESCE(e.department, u_assigned.role) as department,
-                 c.name as company_name,
-                 u_creator.username as assigned_by_name
-          FROM employee_tasks t
-          LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
-          LEFT JOIN employees e ON t.employee_id = e.id OR u_assigned.employee_id = e.id
-          LEFT JOIN companies c ON t.company_id = c.id
-          LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
-          WHERE t.company_id = ${parseInt(companyId)}
-          ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
 
-      if (targetDate) {
-        tasks = tasks.filter(t => {
-          const dueStr = t.due_date ? new Date(t.due_date).toISOString().split('T')[0] : '';
-          const createdStr = t.created_at ? new Date(t.created_at).toISOString().split('T')[0] : '';
-          return dueStr === targetDate || createdStr === targetDate;
-        });
-      }
+      const rows = await sql`
+        SELECT t.*,
+               COALESCE(e.name, u_assigned.username) as employee_name,
+               COALESCE(e.department, u_assigned.role) as department,
+               c.name as company_name,
+               u_creator.username as assigned_by_name
+        FROM employee_tasks t
+        LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
+        LEFT JOIN employees e ON t.employee_id = e.id OR u_assigned.employee_id = e.id
+        LEFT JOIN companies c ON t.company_id = c.id
+        LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
+        WHERE (${isAllTasks} OR t.company_id = ${targetCompId})
+          AND (${targetDateVal === null} OR (t.due_date IS NOT NULL AND t.due_date::date = ${targetDateVal}::date) OR t.created_at::date = ${targetDateVal}::date)
+          AND (${statusVal === null} OR t.status = ${statusVal})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(t.title, '') ILIKE ${searchPat}
+            OR COALESCE(t.description, '') ILIKE ${searchPat}
+            OR COALESCE(e.name, u_assigned.username, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
-      if (targetStatus && targetStatus !== 'all') {
-        tasks = tasks.filter(t => t.status === targetStatus);
-      }
-
-      return res.status(200).json({ success: true, tasks });
+      return res.status(200).json({
+        success: true,
+        tasks: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === 'my-tasks') {
-      const targetDate = req.query.date;
-      const targetStatus = req.query.status;
-      const empId = user.employee_id ? parseInt(user.employee_id) : null;
+      const targetDateVal = String(req.query.date || '').trim() || null;
+      const rawStatus = String(req.query.status || '').trim();
+      const statusVal = (rawStatus && rawStatus !== 'all') ? rawStatus : null;
+      const empId = user.employee_id ? parseInt(user.employee_id, 10) : null;
+      const pg = parsePaginationParams(req, 10);
 
-      let tasks;
-      if (empId) {
-        tasks = await sql`
-          SELECT t.*,
-                 COALESCE(e.name, u_assigned.username) as employee_name,
-                 c.name as company_name,
-                 u_creator.username as assigned_by_name
-          FROM employee_tasks t
-          LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
-          LEFT JOIN employees e ON t.employee_id = e.id OR u_assigned.employee_id = e.id
-          LEFT JOIN companies c ON t.company_id = c.id
-          LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
-          WHERE t.user_id = ${user.id} OR t.employee_id = ${empId}
-          ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
-        `;
-      } else {
-        tasks = await sql`
-          SELECT t.*,
-                 COALESCE(e.name, u_assigned.username) as employee_name,
-                 c.name as company_name,
-                 u_creator.username as assigned_by_name
-          FROM employee_tasks t
-          LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
-          LEFT JOIN employees e ON t.employee_id = e.id
-          LEFT JOIN companies c ON t.company_id = c.id
-          LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
-          WHERE t.user_id = ${user.id}
-          ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
-        `;
-      }
+      const aggRows = await sql`
+        SELECT COUNT(*)::int as total,
+               COUNT(*) FILTER (WHERE t.status = 'pending')::int as pending,
+               COUNT(*) FILTER (WHERE t.status = 'in_progress')::int as in_progress,
+               COUNT(*) FILTER (WHERE t.status = 'completed')::int as completed
+        FROM employee_tasks t
+        WHERE (t.user_id = ${user.id} OR (${empId !== null} AND t.employee_id = ${empId}))
+          AND (${targetDateVal === null} OR (t.due_date IS NOT NULL AND t.due_date::date = ${targetDateVal}::date) OR t.created_at::date = ${targetDateVal}::date)
+          AND (${statusVal === null} OR t.status = ${statusVal})
+      `;
+      const summary = {
+        total: aggRows[0]?.total || 0,
+        pending: aggRows[0]?.pending || 0,
+        in_progress: aggRows[0]?.in_progress || 0,
+        completed: aggRows[0]?.completed || 0
+      };
 
-      if (targetDate) {
-        tasks = tasks.filter(t => {
-          const dueStr = t.due_date ? new Date(t.due_date).toISOString().split('T')[0] : '';
-          const createdStr = t.created_at ? new Date(t.created_at).toISOString().split('T')[0] : '';
-          return dueStr === targetDate || createdStr === targetDate;
-        });
-      }
+      const rows = await sql`
+        SELECT t.*,
+               COALESCE(e.name, u_assigned.username) as employee_name,
+               c.name as company_name,
+               u_creator.username as assigned_by_name
+        FROM employee_tasks t
+        LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
+        LEFT JOIN employees e ON (${empId !== null} AND (t.employee_id = e.id OR u_assigned.employee_id = e.id))
+                              OR (${empId === null} AND t.employee_id = e.id)
+        LEFT JOIN companies c ON t.company_id = c.id
+        LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
+        WHERE (t.user_id = ${user.id} OR (${empId !== null} AND t.employee_id = ${empId}))
+          AND (${targetDateVal === null} OR (t.due_date IS NOT NULL AND t.due_date::date = ${targetDateVal}::date) OR t.created_at::date = ${targetDateVal}::date)
+          AND (${statusVal === null} OR t.status = ${statusVal})
+        ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
-      if (targetStatus && targetStatus !== 'all') {
-        tasks = tasks.filter(t => t.status === targetStatus);
-      }
-
-      return res.status(200).json({ success: true, tasks });
+      return res.status(200).json({
+        success: true,
+        tasks: rows,
+        summary,
+        pagination: pg.isPaged ? buildPaginationMeta(summary.total, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === 'task-create') {

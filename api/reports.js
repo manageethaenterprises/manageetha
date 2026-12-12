@@ -1,5 +1,6 @@
 const { getSQL } = require("../shared/db");
 const { getCompanyFamilyInfo } = require("../shared/companyFamily");
+const { parsePaginationParams, normalizeSearchQuery, applyPagedSliceFallback } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -474,7 +475,7 @@ module.exports = async function handler(req, res) {
       // Sort chronological descending
       filteredRows.sort((a, b) => new Date(b.transaction_date) - new Date(a.transaction_date));
 
-      // Calculate aggregated financial metrics
+      // Calculate aggregated financial metrics across entire date/module/flow scope
       let totalInward = 0;
       let totalOutward = 0;
       let totalTaxable = 0;
@@ -517,6 +518,27 @@ module.exports = async function handler(req, res) {
         }
       });
 
+      const chipFilter = String(req.query.chip || "all").toLowerCase().trim();
+      const searchQ = normalizeSearchQuery(req).toLowerCase();
+      let tableRows = filteredRows;
+      if (chipFilter && chipFilter !== "all") {
+        tableRows = tableRows.filter(r => r.module === chipFilter);
+      }
+      if (searchQ) {
+        tableRows = tableRows.filter(r =>
+          (r.ref_no || "").toLowerCase().includes(searchQ) ||
+          (r.party_name || "").toLowerCase().includes(searchQ) ||
+          (r.party_gstin || "").toLowerCase().includes(searchQ) ||
+          (r.payment_mode || "").toLowerCase().includes(searchQ) ||
+          (r.company_name || "").toLowerCase().includes(searchQ) ||
+          (r.description || "").toLowerCase().includes(searchQ) ||
+          (r.module || "").toLowerCase().includes(searchQ)
+        );
+      }
+
+      const pg = parsePaginationParams(req, 10);
+      const sliced = pg.isPaged ? applyPagedSliceFallback(tableRows, pg) : { rows: tableRows, pagination: undefined };
+
       return res.status(200).json({
         success: true,
         report_type: "All System Auditor & Financial Transactions",
@@ -534,7 +556,10 @@ module.exports = async function handler(req, res) {
           totalTransactions: filteredRows.length
         },
         moduleSummaries,
-        rows: filteredRows
+        all_count: filteredRows.length,
+        total_filtered: tableRows.length,
+        rows: sliced.rows,
+        pagination: sliced.pagination
       });
     }
 
@@ -925,6 +950,8 @@ module.exports = async function handler(req, res) {
       const dailyTrend = Object.values(dailyTrendMap).sort((a, b) => a.date.localeCompare(b.date));
 
       const avgOrderValue = totalOrders > 0 ? (totalRevenue / totalOrders) : 0;
+      const pg = parsePaginationParams(req, 10);
+      const sliced = pg.isPaged ? applyPagedSliceFallback(salesRows, pg) : { rows: salesRows, pagination: undefined };
 
       return res.status(200).json({
         success: true,
@@ -945,7 +972,8 @@ module.exports = async function handler(req, res) {
         topProducts,
         partyTypeBreakdown: partyTypeMap,
         dailyTrend,
-        recentSales: salesRows.slice(0, 50)
+        recentSales: sliced.rows,
+        pagination: sliced.pagination
       });
     }
 
@@ -1398,7 +1426,7 @@ module.exports = async function handler(req, res) {
         };
       }).sort((a, b) => b.headcount - a.headcount);
 
-      return res.status(200).json({
+      const fullReportPayload = {
         success: true,
         month,
         report_type: reportType,
@@ -1437,7 +1465,122 @@ module.exports = async function handler(req, res) {
         incentives: incentiveRows,
         dealers: dealerRows,
         financers: financerRows
-      });
+      };
+
+      const pg = parsePaginationParams(req, 10);
+      if (pg.isPaged) {
+        const subType = String(req.query.type || reportType || "overview").toLowerCase().trim();
+        const searchQ = normalizeSearchQuery(req);
+
+        let rawList = [];
+        if (subType === "overview" || subType === "departments") {
+          rawList = departmentBreakdown || [];
+        } else if (subType === "workforce") {
+          rawList = filteredEmployees || [];
+        } else if (subType === "attendance") {
+          const empAttMap = new Map();
+          filteredEmployees.forEach(e => {
+            empAttMap.set(e.id, {
+              id: e.id,
+              name: e.name,
+              code: e.employee_code || `EMP-${e.id}`,
+              department: e.department || 'General',
+              company_name: e.company_name || 'Main',
+              present_days: 0,
+              late_days: 0,
+              absent_days: 0,
+              leaves_count: 0,
+              absent_dates: []
+            });
+          });
+          attRows.forEach(a => {
+            const item = empAttMap.get(a.employee_id);
+            if (item) {
+              const st = (a.status || '').toLowerCase().trim();
+              const dStr = a.date ? (typeof a.date === 'string' ? a.date.slice(0, 10) : new Date(a.date).toISOString().slice(0, 10)) : '';
+              if (st === 'present') item.present_days++;
+              else if (st === 'late') { item.present_days++; item.late_days++; }
+              else if (st === 'absent') { item.absent_days++; if (dStr) item.absent_dates.push(dStr); }
+              else if (st === 'leave' || st === 'unexpected_leave') item.leaves_count++;
+            }
+          });
+          rawList = Array.from(empAttMap.values());
+        } else if (subType === "leaves") {
+          rawList = leaveRows || [];
+        } else if (subType === "payroll") {
+          rawList = (payrollRows && payrollRows.length > 0) ? payrollRows : filteredEmployees.map(e => {
+            const b = parseFloat(e.basic_salary || 0);
+            const hra = Math.round(b * 0.40);
+            const da = Math.round(b * 0.10);
+            const ta = Math.max(1600, Math.round(b * 0.05));
+            const spl = Math.round(b * 0.15);
+            const gross = b + hra + da + ta + spl;
+            const pf = Math.min(1800, Math.round(b * 0.12));
+            const net = gross - pf;
+            return {
+              employee_name: e.name,
+              employee_code: e.employee_code,
+              department: e.department,
+              basic_salary: b,
+              allowances: (hra + da + ta + spl),
+              gross_salary: gross,
+              statutory_deductions: pf,
+              advance_deductions: 0,
+              net_salary: net,
+              payment_status: 'pending'
+            };
+          });
+        } else if (subType === "advances") {
+          rawList = advanceRows || [];
+        } else if (subType === "incentives") {
+          rawList = incentiveRows || [];
+        } else if (subType === "channel-partners") {
+          rawList = [
+            ...(dealerRows || []).map(d => ({ ...d, _type: 'Dealer' })),
+            ...(financerRows || []).map(f => ({ ...f, _type: 'Financer' }))
+          ];
+        }
+
+        let filteredList = rawList;
+        if (searchQ) {
+          const qLower = searchQ.toLowerCase();
+          filteredList = rawList.filter(r =>
+            Object.values(r).some(v => v != null && String(v).toLowerCase().includes(qLower))
+          );
+        }
+
+        const paged = applyPagedSliceFallback(filteredList, pg);
+        const extraCounts = {
+          departments_count: departmentBreakdown.length,
+          top_department: departmentBreakdown[0] || null,
+          workforce_system_users: filteredEmployees.filter(e => e.system_username).length,
+          workforce_avg_basic: filteredEmployees.length > 0
+            ? filteredEmployees.reduce((acc, e) => acc + parseFloat(e.basic_salary || 0), 0) / filteredEmployees.length
+            : 0,
+          leaves_total: leaveRows.length,
+          leaves_approved: leaveRows.filter(l => l.status === 'approved').length,
+          leaves_pending: leaveRows.filter(l => l.status === 'pending').length,
+          leaves_rejected: leaveRows.filter(l => l.status === 'rejected').length,
+          incentives_count: incentiveRows.length,
+          partners_total: dealerRows.length + financerRows.length,
+          partners_dealers: dealerRows.length,
+          partners_financers: financerRows.length
+        };
+
+        return res.status(200).json({
+          success: true,
+          month,
+          report_type: subType,
+          kpis: fullReportPayload.kpis,
+          departments: departmentsList,
+          extra_counts: extraCounts,
+          total_unfiltered: rawList.length,
+          rows: paged.rows,
+          pagination: paged.pagination
+        });
+      }
+
+      return res.status(200).json(fullReportPayload);
     }
 
     else {

@@ -1,4 +1,10 @@
 const { getSQL } = require("../shared/db");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSearchQuery,
+  applyPagedSliceFallback
+} = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -45,43 +51,65 @@ module.exports = async function handler(req, res) {
     // ═══════════════ ATTENDANCE LIST (ALL EMPLOYEES) ═══════════════
     if (action === "list" || action === "attendance-list") {
       const date = req.query.date || getISTDate();
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : parseInt(compQuery, 10);
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT e.id as employee_id, e.name as employee_name, e.employee_code, e.department, e.company_id, e.user_id,
-                 c.name as company_name,
-                 a.id as attendance_id, a.login_time as check_in, a.logout_time as check_out,
-                 COALESCE(a.status, 'not_checked_in') as status, a.remarks as notes
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM employees e
           LEFT JOIN companies c ON e.company_id = c.id
-          LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${date}
           LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
           WHERE e.employment_status = 'active'
+            AND (${isAll} OR e.company_id = ${cId})
             AND LOWER(COALESCE(e.name, '')) != 'superadmin'
             AND LOWER(COALESCE(e.department, '')) != 'superadmin'
             AND (u.role IS NULL OR LOWER(u.role) != 'superadmin')
-          ORDER BY e.name
+            AND (
+              ${searchPat === null}
+              OR COALESCE(e.name, '') ILIKE ${searchPat}
+              OR COALESCE(e.employee_code, '') ILIKE ${searchPat}
+              OR COALESCE(e.department, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = parseInt(compQuery);
-        rows = await sql`
-          SELECT e.id as employee_id, e.name as employee_name, e.employee_code, e.department, e.company_id, e.user_id,
-                 c.name as company_name,
-                 a.id as attendance_id, a.login_time as check_in, a.logout_time as check_out,
-                 COALESCE(a.status, 'not_checked_in') as status, a.remarks as notes
-          FROM employees e
-          LEFT JOIN companies c ON e.company_id = c.id
-          LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${date}
-          LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
-          WHERE e.company_id = ${cId} AND e.employment_status = 'active'
-            AND LOWER(COALESCE(e.name, '')) != 'superadmin'
-            AND LOWER(COALESCE(e.department, '')) != 'superadmin'
-            AND (u.role IS NULL OR LOWER(u.role) != 'superadmin')
-          ORDER BY e.name
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, attendance: rows, employees: rows, date });
+
+      const rows = await sql`
+        SELECT e.id as employee_id, e.name as employee_name, e.employee_code, e.department, e.company_id, e.user_id,
+               c.name as company_name,
+               a.id as attendance_id, a.login_time as check_in, a.logout_time as check_out,
+               COALESCE(a.status, 'not_checked_in') as status, a.remarks as notes
+        FROM employees e
+        LEFT JOIN companies c ON e.company_id = c.id
+        LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${date}
+        LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
+        WHERE e.employment_status = 'active'
+          AND (${isAll} OR e.company_id = ${cId})
+          AND LOWER(COALESCE(e.name, '')) != 'superadmin'
+          AND LOWER(COALESCE(e.department, '')) != 'superadmin'
+          AND (u.role IS NULL OR LOWER(u.role) != 'superadmin')
+          AND (
+            ${searchPat === null}
+            OR COALESCE(e.name, '') ILIKE ${searchPat}
+            OR COALESCE(e.employee_code, '') ILIKE ${searchPat}
+            OR COALESCE(e.department, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY e.name
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        attendance: rows,
+        employees: rows,
+        date,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ MONTHLY ATTENDANCE SUMMARY & ABSENTEEI-SM ═══════════════
@@ -291,12 +319,25 @@ module.exports = async function handler(req, res) {
         ? Math.round(validPctList.reduce((acc, p) => acc + p, 0) / validPctList.length)
         : 100;
 
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req).toLowerCase();
+      const filteredSummary = searchQ
+        ? summary.filter(s =>
+            (s.employee_name || '').toLowerCase().includes(searchQ) ||
+            (s.employee_code || '').toLowerCase().includes(searchQ) ||
+            (s.department || '').toLowerCase().includes(searchQ) ||
+            (s.company_name || '').toLowerCase().includes(searchQ)
+          )
+        : summary;
+      const sliced = pg.isPaged ? applyPagedSliceFallback(filteredSummary, pg) : { rows: filteredSummary, pagination: undefined };
+
       return res.status(200).json({
         success: true,
         month: monthStr,
         start_date: startDate,
         end_date: endDate,
-        summary,
+        summary: sliced.rows,
+        pagination: sliced.pagination,
         stats: {
           total_employees: totalEmployees,
           total_present_days: totalAllPresent,

@@ -1,4 +1,5 @@
 const { getSQL } = require("../shared/db");
+const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 
@@ -99,13 +100,34 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ DLT SMS LOGS & BROADCAST ═══════════════
     if (action === "sms-logs") {
-      let rows;
-      if (isAll) {
-        rows = await sql`SELECT * FROM sms_logs ORDER BY created_at DESC LIMIT 100`;
-      } else {
-        rows = await sql`SELECT * FROM sms_logs WHERE company_id = ${parseInt(compQuery)} ORDER BY created_at DESC LIMIT 100`;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM sms_logs
+          WHERE (${isAll} OR company_id = ${cId})
+            AND (${searchPat === null} OR COALESCE(phone, '') ILIKE ${searchPat} OR COALESCE(message_text, '') ILIKE ${searchPat})
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, logs: rows });
+
+      const rows = await sql`
+        SELECT * FROM sms_logs
+        WHERE (${isAll} OR company_id = ${cId})
+          AND (${searchPat === null} OR COALESCE(phone, '') ILIKE ${searchPat} OR COALESCE(message_text, '') ILIKE ${searchPat})
+        ORDER BY created_at DESC, id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        logs: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "sms-send") {
@@ -128,28 +150,33 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ SMTP SETTINGS MANAGEMENT ═══════════════
     else if (action === "smtp-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT s.*, c.name as company_name, u.username as user_name
+      const pg = parsePaginationParams(req, 10);
+      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM smtp_settings s
-          LEFT JOIN companies c ON s.company_id = c.id
-          LEFT JOIN users u ON s.user_id = u.id
-          ORDER BY s.is_default DESC, s.created_at DESC
+          WHERE (${isAll} OR ((s.company_id = ${cId} OR s.company_id IS NULL) AND (s.user_id = ${user.id} OR s.user_id IS NULL)))
         `;
-      } else {
-        const cId = parseInt(compQuery) || user.company_id;
-        rows = await sql`
-          SELECT s.*, c.name as company_name, u.username as user_name
-          FROM smtp_settings s
-          LEFT JOIN companies c ON s.company_id = c.id
-          LEFT JOIN users u ON s.user_id = u.id
-          WHERE (s.company_id = ${cId} OR s.company_id IS NULL)
-            AND (s.user_id = ${user.id} OR s.user_id IS NULL)
-          ORDER BY s.is_default DESC, s.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, smtps: rows });
+
+      const rows = await sql`
+        SELECT s.*, c.name as company_name, u.username as user_name
+        FROM smtp_settings s
+        LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN users u ON s.user_id = u.id
+        WHERE (${isAll} OR ((s.company_id = ${cId} OR s.company_id IS NULL) AND (s.user_id = ${user.id} OR s.user_id IS NULL)))
+        ORDER BY s.is_default DESC, s.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        smtps: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "smtp-save") {
@@ -454,16 +481,18 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ EMAIL TEMPLATES MANAGEMENT ═══════════════
     else if (action === "template-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`SELECT t.*, c.name as company_name FROM email_templates t LEFT JOIN companies c ON t.company_id = c.id ORDER BY t.created_at DESC`;
-      } else {
-        const cId = parseInt(compQuery) || user.company_id;
-        rows = await sql`SELECT t.*, c.name as company_name FROM email_templates t LEFT JOIN companies c ON t.company_id = c.id WHERE t.company_id = ${cId} OR t.company_id IS NULL ORDER BY t.created_at DESC`;
-      }
+      const pg = parsePaginationParams(req, 10);
+      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+
+      const cntInit = await sql`
+        SELECT COUNT(*)::int as total
+        FROM email_templates t
+        WHERE (${isAll} OR t.company_id = ${cId} OR t.company_id IS NULL)
+      `;
+      let totalCount = cntInit[0]?.total || 0;
 
       // Seed defaults if empty
-      if (rows.length === 0) {
+      if (totalCount === 0) {
         const cIdSeed = user.company_id || 1;
         const defaultTemplates = [
           {
@@ -497,15 +526,27 @@ module.exports = async function handler(req, res) {
           } catch (e) {}
         }
 
-        if (isAll) {
-          rows = await sql`SELECT t.*, c.name as company_name FROM email_templates t LEFT JOIN companies c ON t.company_id = c.id ORDER BY t.created_at DESC`;
-        } else {
-          const cId = parseInt(compQuery) || user.company_id;
-          rows = await sql`SELECT t.*, c.name as company_name FROM email_templates t LEFT JOIN companies c ON t.company_id = c.id WHERE t.company_id = ${cId} OR t.company_id IS NULL ORDER BY t.created_at DESC`;
-        }
+        const cntAfter = await sql`
+          SELECT COUNT(*)::int as total
+          FROM email_templates t
+          WHERE (${isAll} OR t.company_id = ${cId} OR t.company_id IS NULL)
+        `;
+        totalCount = cntAfter[0]?.total || 0;
       }
 
-      return res.status(200).json({ success: true, templates: rows });
+      const rows = await sql`
+        SELECT t.*, c.name as company_name
+        FROM email_templates t
+        LEFT JOIN companies c ON t.company_id = c.id
+        WHERE (${isAll} OR t.company_id = ${cId} OR t.company_id IS NULL)
+        ORDER BY t.created_at DESC, t.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        templates: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "template-save") {
@@ -551,29 +592,48 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ SENT EMAIL LOGS ═══════════════
     else if (action === "email-list" || action === "email-logs") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT el.*, s.profile_name, c.name as company_name, u.username as sent_by_name
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM email_logs el
-          LEFT JOIN smtp_settings s ON el.smtp_id = s.id
-          LEFT JOIN companies c ON el.company_id = c.id
-          LEFT JOIN users u ON el.user_id = u.id
-          ORDER BY el.created_at DESC LIMIT 100
+          WHERE (${isAll} OR el.company_id = ${cId} OR el.user_id = ${user.id})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(el.from_email, '') ILIKE ${searchPat}
+              OR COALESCE(el.to_email, '') ILIKE ${searchPat}
+              OR COALESCE(el.subject, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = parseInt(compQuery) || user.company_id;
-        rows = await sql`
-          SELECT el.*, s.profile_name, c.name as company_name, u.username as sent_by_name
-          FROM email_logs el
-          LEFT JOIN smtp_settings s ON el.smtp_id = s.id
-          LEFT JOIN companies c ON el.company_id = c.id
-          LEFT JOIN users u ON el.user_id = u.id
-          WHERE el.company_id = ${cId} OR el.user_id = ${user.id}
-          ORDER BY el.created_at DESC LIMIT 100
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, logs: rows });
+
+      const rows = await sql`
+        SELECT el.*, s.profile_name, c.name as company_name, u.username as sent_by_name
+        FROM email_logs el
+        LEFT JOIN smtp_settings s ON el.smtp_id = s.id
+        LEFT JOIN companies c ON el.company_id = c.id
+        LEFT JOIN users u ON el.user_id = u.id
+        WHERE (${isAll} OR el.company_id = ${cId} OR el.user_id = ${user.id})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(el.from_email, '') ILIKE ${searchPat}
+            OR COALESCE(el.to_email, '') ILIKE ${searchPat}
+            OR COALESCE(el.subject, '') ILIKE ${searchPat}
+          )
+        ORDER BY el.created_at DESC, el.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        logs: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ RECIPIENTS PICKER DATA ═══════════════

@@ -1,5 +1,6 @@
 const { getSQL } = require("../shared/db");
 const { getNextFamilyServiceJobNumber, getNextFamilyServiceReceiptNumber } = require("../shared/companyFamily");
+const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -207,44 +208,96 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ SERVICE JOBS LIST ═══════════════
     else if (action === "job-list") {
-      const typeFilter = req.query.type || req.query.tab;
-      let rows;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const typeFilter = String(req.query.type || req.query.tab || "all").toLowerCase().trim();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const cId = isAll ? null : parseInt(compQuery, 10);
 
-      if (isAll) {
-        rows = await sql`
-          SELECT sj.*, cust.name as customer_name_ref, m.name as mechanic_name, c.name as company_name, p.name as product_name
+      let totalCount = 0;
+      let summary = null;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT
+            COUNT(*)::int as total,
+            COALESCE(SUM(COALESCE(sj.total_parts_cost, 0)), 0) as sum_parts_base,
+            COALESCE(SUM(COALESCE(sj.gst_amount, 0)), 0) as sum_parts_gst,
+            COALESCE(SUM(COALESCE(sj.labor_charge, 0)), 0) as sum_labor,
+            COALESCE(SUM(COALESCE(sj.grand_total, 0)), 0) as sum_grand,
+            COALESCE(SUM(COALESCE(sj.paid_amount, 0)), 0) as sum_paid,
+            COALESCE(SUM(GREATEST(0, COALESCE(sj.grand_total, 0) - COALESCE(sj.paid_amount, 0))), 0) as sum_pending
           FROM service_jobs sj
           LEFT JOIN customers cust ON sj.customer_id = cust.id
           LEFT JOIN mechanics m ON sj.mechanic_id = m.id
           LEFT JOIN companies c ON sj.company_id = c.id
           LEFT JOIN products p ON sj.product_id = p.id
-          ORDER BY sj.created_at DESC
+          WHERE (${isAll} OR sj.company_id = ${cId})
+            AND (
+              ${typeFilter === 'all' || typeFilter === ''}
+              OR (${typeFilter === 'warranty'} AND (sj.service_type = 'warranty' OR sj.warranty_eligible = true))
+              OR (${typeFilter === 'paid'} AND (sj.service_type = 'paid' AND COALESCE(sj.warranty_eligible, false) = false))
+              OR (${typeFilter === 'replacement'} AND (sj.service_type = 'replacement' OR COALESCE(sj.status, '') ILIKE '%replace%'))
+              OR (${typeFilter === 'today'} AND sj.created_at::date = ${todayIso}::date)
+            )
+            AND (
+              ${searchPat === null}
+              OR COALESCE(sj.job_number, '') ILIKE ${searchPat}
+              OR COALESCE(cust.name, sj.customer_name, '') ILIKE ${searchPat}
+              OR COALESCE(sj.serial_number, '') ILIKE ${searchPat}
+              OR COALESCE(p.name, '') ILIKE ${searchPat}
+              OR COALESCE(m.name, '') ILIKE ${searchPat}
+              OR COALESCE(sj.complaint, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT sj.*, cust.name as customer_name_ref, m.name as mechanic_name, c.name as company_name, p.name as product_name
-          FROM service_jobs sj
-          LEFT JOIN customers cust ON sj.customer_id = cust.id
-          LEFT JOIN mechanics m ON sj.mechanic_id = m.id
-          LEFT JOIN companies c ON sj.company_id = c.id
-          LEFT JOIN products p ON sj.product_id = p.id
-          WHERE sj.company_id = ${parseInt(compQuery)}
-          ORDER BY sj.created_at DESC
-        `;
+        const cRow = cntRows[0] || {};
+        totalCount = cRow.total || 0;
+        summary = {
+          sum_parts_base: parseFloat(cRow.sum_parts_base || 0),
+          sum_parts_gst: parseFloat(cRow.sum_parts_gst || 0),
+          sum_labor: parseFloat(cRow.sum_labor || 0),
+          sum_grand: parseFloat(cRow.sum_grand || 0),
+          sum_paid: parseFloat(cRow.sum_paid || 0),
+          sum_pending: parseFloat(cRow.sum_pending || 0)
+        };
       }
 
-      if (typeFilter === "warranty") {
-        rows = rows.filter(j => j.service_type === "warranty" || j.warranty_eligible);
-      } else if (typeFilter === "paid") {
-        rows = rows.filter(j => j.service_type === "paid" && !j.warranty_eligible);
-      } else if (typeFilter === "replacement") {
-        rows = rows.filter(j => j.service_type === "replacement" || (j.status && j.status.includes("replace")));
-      } else if (typeFilter === "today") {
-        const todayStr = new Date().toISOString().slice(0, 10);
-        rows = rows.filter(j => j.created_at && new Date(j.created_at).toISOString().slice(0, 10) === todayStr);
-      }
+      const rows = await sql`
+        SELECT sj.*, cust.name as customer_name_ref, m.name as mechanic_name, c.name as company_name, p.name as product_name
+        FROM service_jobs sj
+        LEFT JOIN customers cust ON sj.customer_id = cust.id
+        LEFT JOIN mechanics m ON sj.mechanic_id = m.id
+        LEFT JOIN companies c ON sj.company_id = c.id
+        LEFT JOIN products p ON sj.product_id = p.id
+        WHERE (${isAll} OR sj.company_id = ${cId})
+          AND (
+            ${typeFilter === 'all' || typeFilter === ''}
+            OR (${typeFilter === 'warranty'} AND (sj.service_type = 'warranty' OR sj.warranty_eligible = true))
+            OR (${typeFilter === 'paid'} AND (sj.service_type = 'paid' AND COALESCE(sj.warranty_eligible, false) = false))
+            OR (${typeFilter === 'replacement'} AND (sj.service_type = 'replacement' OR COALESCE(sj.status, '') ILIKE '%replace%'))
+            OR (${typeFilter === 'today'} AND sj.created_at::date = ${todayIso}::date)
+          )
+          AND (
+            ${searchPat === null}
+            OR COALESCE(sj.job_number, '') ILIKE ${searchPat}
+            OR COALESCE(cust.name, sj.customer_name, '') ILIKE ${searchPat}
+            OR COALESCE(sj.serial_number, '') ILIKE ${searchPat}
+            OR COALESCE(p.name, '') ILIKE ${searchPat}
+            OR COALESCE(m.name, '') ILIKE ${searchPat}
+            OR COALESCE(sj.complaint, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY sj.created_at DESC, sj.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
-      return res.status(200).json({ success: true, jobs: rows });
+      return res.status(200).json({
+        success: true,
+        jobs: rows,
+        summary,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ CREATE SERVICE JOB (WARRANTY OR PAID) ═══════════════
@@ -460,29 +513,57 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ SERVICE PAYMENTS / RECEIPTS LIST ═══════════════
     else if (action === "service-payments-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT sp.*, sj.job_number, sj.service_type, sj.serial_number, cust.name as customer_name, cust.phone as customer_phone, c.name as company_name
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM service_payments sp
           LEFT JOIN service_jobs sj ON sp.job_id = sj.id
           LEFT JOIN customers cust ON sj.customer_id = cust.id
           LEFT JOIN companies c ON sp.company_id = c.id
-          ORDER BY sp.created_at DESC
+          WHERE (${isAll} OR sp.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(sp.receipt_number, '') ILIKE ${searchPat}
+              OR COALESCE(sj.job_number, '') ILIKE ${searchPat}
+              OR COALESCE(cust.name, '') ILIKE ${searchPat}
+              OR COALESCE(cust.phone, '') ILIKE ${searchPat}
+              OR COALESCE(sp.notes, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = parseInt(compQuery) || user.company_id;
-        rows = await sql`
-          SELECT sp.*, sj.job_number, sj.service_type, sj.serial_number, cust.name as customer_name, cust.phone as customer_phone, c.name as company_name
-          FROM service_payments sp
-          LEFT JOIN service_jobs sj ON sp.job_id = sj.id
-          LEFT JOIN customers cust ON sj.customer_id = cust.id
-          LEFT JOIN companies c ON sp.company_id = c.id
-          WHERE sp.company_id = ${cId}
-          ORDER BY sp.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, payments: rows });
+
+      const rows = await sql`
+        SELECT sp.*, sj.job_number, sj.service_type, sj.serial_number, cust.name as customer_name, cust.phone as customer_phone, c.name as company_name
+        FROM service_payments sp
+        LEFT JOIN service_jobs sj ON sp.job_id = sj.id
+        LEFT JOIN customers cust ON sj.customer_id = cust.id
+        LEFT JOIN companies c ON sp.company_id = c.id
+        WHERE (${isAll} OR sp.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(sp.receipt_number, '') ILIKE ${searchPat}
+            OR COALESCE(sj.job_number, '') ILIKE ${searchPat}
+            OR COALESCE(cust.name, '') ILIKE ${searchPat}
+            OR COALESCE(cust.phone, '') ILIKE ${searchPat}
+            OR COALESCE(sp.notes, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY sp.created_at DESC, sp.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        payments: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ JOB DETAILS (FULL VIEW) ═══════════════
@@ -509,14 +590,49 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ MECHANICS MASTER ═══════════════
     else if (action === "mechanics-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`SELECT * FROM mechanics WHERE is_active = true ORDER BY id ASC`;
-      } else {
-        const cId = parseInt(compQuery) || user.company_id;
-        rows = await sql`SELECT * FROM mechanics WHERE (company_id = ${cId} OR company_id IS NULL) AND is_active = true ORDER BY id ASC`;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM mechanics
+          WHERE is_active = true
+            AND (${isAll} OR company_id = ${cId} OR company_id IS NULL)
+            AND (
+              ${searchPat === null}
+              OR COALESCE(name, '') ILIKE ${searchPat}
+              OR COALESCE(phone, '') ILIKE ${searchPat}
+              OR COALESCE(role, '') ILIKE ${searchPat}
+              OR COALESCE(specialization, '') ILIKE ${searchPat}
+            )
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, mechanics: rows });
+
+      const rows = await sql`
+        SELECT *
+        FROM mechanics
+        WHERE is_active = true
+          AND (${isAll} OR company_id = ${cId} OR company_id IS NULL)
+          AND (
+            ${searchPat === null}
+            OR COALESCE(name, '') ILIKE ${searchPat}
+            OR COALESCE(phone, '') ILIKE ${searchPat}
+            OR COALESCE(role, '') ILIKE ${searchPat}
+            OR COALESCE(specialization, '') ILIKE ${searchPat}
+          )
+        ORDER BY id ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        mechanics: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "mechanic-create") {

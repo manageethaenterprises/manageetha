@@ -716,6 +716,10 @@ async function loadManageUsersSubTab() {
           </tbody>
         </table>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+        <div id="setUsersInfo"></div>
+        <div id="setUsersPagination" class="pagination"></div>
+      </div>
     </div>
 
     <!-- MODAL: EDIT USER PROFILE -->
@@ -812,8 +816,12 @@ async function loadManageUsersSubTab() {
   `;
 
   // Attach search & company filter
+  let setUsersSearchTimer = null;
   document.getElementById("setFilterCompany")?.addEventListener("change", fetchAdminUsers);
-  document.getElementById("setSearchUsers")?.addEventListener("input", renderAdminUsersTable);
+  document.getElementById("setSearchUsers")?.addEventListener("input", () => {
+    clearTimeout(setUsersSearchTimer);
+    setUsersSearchTimer = setTimeout(() => fetchAdminUsers(), 280);
+  });
 
   // Close modals
   document.getElementById("btnCloseEditModal")?.addEventListener("click", () => document.getElementById("setEditUserModal").style.display = "none");
@@ -947,175 +955,170 @@ async function loadManageUsersSubTab() {
   fetchAdminUsers();
 }
 
-async function fetchAdminUsers() {
-  const comp = document.getElementById("setFilterCompany")?.value || "all";
-  const tbody = document.getElementById("setUsersTableBody");
-  if (!tbody) return;
+let setUsersLoader = null;
 
-  try {
-    const res = await fetch(`${API_BASE}/auth?action=admin-users-list&company_id=${comp}`, {
-      headers: authHeaders()
+async function fetchAdminUsers() {
+  if (!setUsersLoader) {
+    setUsersLoader = window.createServerPagedTable({
+      pageSize: 10,
+      tbody: "setUsersTableBody",
+      paginationContainer: "setUsersPagination",
+      infoContainer: "setUsersInfo",
+      emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No users found matching your criteria.</td></tr>`,
+      fetchPage: async (page, limit, signal) => {
+        const comp = document.getElementById("setFilterCompany")?.value || "all";
+        const q = (document.getElementById("setSearchUsers")?.value || "").trim();
+        const qs = new URLSearchParams({ action: "admin-users-list", company_id: comp, page, limit });
+        if (q) qs.set("search", q);
+        const res = await fetch(`${API_BASE}/auth?${qs.toString()}`, { headers: authHeaders(), signal });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed to load users.");
+        const rows = data.users || [];
+        return {
+          items: rows,
+          total: data.pagination?.total ?? rows.length
+        };
+      },
+      onDataLoaded: (meta, items) => {
+        settingsAllUsers = items || [];
+      },
+      renderRow: (u, idx) => {
+        const displayName = u.full_name || u.username;
+        const initials = displayName.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2) || "U";
+        const roleBadges = {
+          superadmin: 'background:#ede9fe;color:#6d28d9;border:1px solid #c4b5fd;',
+          storeadmin: 'background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;',
+          accountant: 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;',
+          sales: 'background:#dcfce7;color:#166534;border:1px solid #86efac;',
+          service: 'background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;',
+          hr: 'background:#fce7f3;color:#9d174d;border:1px solid #fbcfe8;',
+          marketing: 'background:#ffedd5;color:#c2410c;border:1px solid #fed7aa;'
+        };
+        const rStyle = roleBadges[u.role] || 'background:var(--bg-secondary);color:var(--text2);';
+
+        return `
+          <tr>
+            <td style="text-align:center;color:var(--text3);">${idx + 1}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div style="width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg, var(--primary), #4f46e5);color:#fff;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                  ${esc(initials)}
+                </div>
+                <div>
+                  <div style="font-weight:700;color:var(--text1);">${esc(displayName)}</div>
+                  <div style="font-size:11px;color:var(--text3);">@${esc(u.username)}</div>
+                </div>
+              </div>
+            </td>
+            <td style="font-weight:600;color:var(--text2);">${esc(u.company_name || 'All Companies')}</td>
+            <td>
+              <span class="badge" style="${rStyle}font-size:10.5px;padding:2px 8px;font-weight:700;">
+                ${esc((u.role || '').replace(/_/g, ' ').toUpperCase())}
+              </span>
+            </td>
+            <td style="font-size:12px;">
+              <div>${u.email ? `📧 ${esc(u.email)}` : '<span style="color:var(--text3);">No email</span>'}</div>
+              ${u.phone ? `<div style="color:var(--text3);font-size:11px;">📞 ${esc(u.phone)}</div>` : ''}
+            </td>
+            <td style="text-align:center;">
+              ${u.is_active !== false 
+                ? '<span class="badge" style="background:#dcfce7;color:#15803d;padding:2px 8px;font-weight:700;font-size:10.5px;">Active</span>' 
+                : '<span class="badge" style="background:#fee2e2;color:#b91c1c;padding:2px 8px;font-weight:700;font-size:10.5px;">Disabled</span>'}
+            </td>
+            <td style="font-size:11px;color:var(--text3);white-space:nowrap;">
+              ${u.last_login_at ? formatDate(u.last_login_at) : 'Never'}
+            </td>
+            <td style="text-align:center;white-space:nowrap;">
+              <div style="display:inline-flex;gap:4px;justify-content:center;">
+                <button type="button" class="btn btn-xs btn-outline editUserRowBtn" data-id="${u.id}" title="Edit Profile">
+                  ✏️ Edit
+                </button>
+                <button type="button" class="btn btn-xs btn-primary resetUserPassBtn" data-id="${u.id}" data-name="${esc(displayName)}" data-user="${esc(u.username)}" title="Direct Password Reset">
+                  🔑 Reset Pass
+                </button>
+                ${u.email ? `
+                <button type="button" class="btn btn-xs btn-outline sendUserOtpBtn" data-id="${u.id}" data-email="${esc(u.email)}" title="Send Password Reset OTP to User">
+                  📧 Send OTP
+                </button>
+                ` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      },
+      onRender: (pageItems) => {
+        settingsAllUsers = pageItems || [];
+        const tbody = document.getElementById("setUsersTableBody");
+        if (!tbody) return;
+
+        tbody.querySelectorAll(".editUserRowBtn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const u = settingsAllUsers.find(x => x.id == btn.dataset.id);
+            if (!u) return;
+            document.getElementById("setEditModalTitle").textContent = `Edit Profile — ${u.full_name || u.username}`;
+            document.getElementById("editUserId").value = u.id;
+            document.getElementById("editFullName").value = u.full_name || "";
+            document.getElementById("editUsername").value = u.username || "";
+            document.getElementById("editEmail").value = u.email || "";
+            document.getElementById("editPhone").value = u.phone || "";
+            document.getElementById("editCompanyId").value = u.company_id || (window.currentCompanies && window.currentCompanies[0]?.id) || "";
+            document.getElementById("editRole").value = u.role || "storeadmin";
+            document.getElementById("editIsActive").checked = u.is_active !== false;
+            document.getElementById("setEditUserModal").style.display = "flex";
+          });
+        });
+
+        tbody.querySelectorAll(".resetUserPassBtn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            document.getElementById("resetTargetUserId").value = btn.dataset.id;
+            document.getElementById("resetTargetUserDesc").innerHTML = `Set a new password for <strong>${btn.dataset.name} (@${btn.dataset.user})</strong> with 2-time confirmation.`;
+            document.getElementById("adminNewPass").value = "";
+            document.getElementById("adminConfirmPass").value = "";
+            const aInd = document.getElementById("adminPassMatchInd");
+            if (aInd) aInd.innerHTML = "";
+            document.getElementById("setAdminResetModal").style.display = "flex";
+          });
+        });
+
+        tbody.querySelectorAll(".sendUserOtpBtn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const uid = btn.dataset.id;
+            const uemail = btn.dataset.email;
+            if (!confirm(`Send a password reset OTP email to ${uemail}?`)) return;
+
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+
+            try {
+              const res = await fetch(`${API_BASE}/auth?action=admin-send-user-otp`, {
+                method: "POST",
+                headers: authHeaders(),
+                body: JSON.stringify({ target_user_id: uid })
+              });
+              const data = await res.json();
+              if (data.success) {
+                showToast(data.message || "OTP sent successfully to user!", "success");
+              } else {
+                showToast(data.error || "Failed to send OTP", "error");
+              }
+            } catch (err) {
+              showToast("Error: " + err.message, "error");
+            } finally {
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          });
+        });
+      }
     });
-    const data = await res.json();
-    if (data.success) {
-      settingsAllUsers = data.users || [];
-      renderAdminUsersTable();
-    } else {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:20px;color:#dc2626;">${esc(data.error || "Failed to load users.")}</td></tr>`;
-    }
-  } catch (err) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:20px;color:#dc2626;">Error: ${esc(err.message)}</td></tr>`;
+  } else {
+    setUsersLoader.reload(1);
   }
 }
 
 function renderAdminUsersTable() {
-  const tbody = document.getElementById("setUsersTableBody");
-  if (!tbody) return;
-
-  const q = (document.getElementById("setSearchUsers")?.value || "").toLowerCase().trim();
-  let filtered = settingsAllUsers;
-
-  if (q) {
-    filtered = filtered.filter(u =>
-      (u.username || '').toLowerCase().includes(q) ||
-      (u.full_name || '').toLowerCase().includes(q) ||
-      (u.email || '').toLowerCase().includes(q) ||
-      (u.phone || '').toLowerCase().includes(q) ||
-      (u.role || '').toLowerCase().includes(q) ||
-      (u.company_name || '').toLowerCase().includes(q)
-    );
-  }
-
-  if (filtered.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No users found matching your criteria.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = filtered.map((u, idx) => {
-    const displayName = u.full_name || u.username;
-    const initials = displayName.split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2) || "U";
-    const roleBadges = {
-      superadmin: 'background:#ede9fe;color:#6d28d9;border:1px solid #c4b5fd;',
-      storeadmin: 'background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;',
-      accountant: 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;',
-      sales: 'background:#dcfce7;color:#166534;border:1px solid #86efac;',
-      service: 'background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;',
-      hr: 'background:#fce7f3;color:#9d174d;border:1px solid #fbcfe8;',
-      marketing: 'background:#ffedd5;color:#c2410c;border:1px solid #fed7aa;'
-    };
-    const rStyle = roleBadges[u.role] || 'background:var(--bg-secondary);color:var(--text2);';
-
-    return `
-      <tr>
-        <td style="text-align:center;color:var(--text3);">${idx + 1}</td>
-        <td>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <div style="width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg, var(--primary), #4f46e5);color:#fff;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-              ${esc(initials)}
-            </div>
-            <div>
-              <div style="font-weight:700;color:var(--text1);">${esc(displayName)}</div>
-              <div style="font-size:11px;color:var(--text3);">@${esc(u.username)}</div>
-            </div>
-          </div>
-        </td>
-        <td style="font-weight:600;color:var(--text2);">${esc(u.company_name || 'All Companies')}</td>
-        <td>
-          <span class="badge" style="${rStyle}font-size:10.5px;padding:2px 8px;font-weight:700;">
-            ${esc((u.role || '').replace(/_/g, ' ').toUpperCase())}
-          </span>
-        </td>
-        <td style="font-size:12px;">
-          <div>${u.email ? `📧 ${esc(u.email)}` : '<span style="color:var(--text3);">No email</span>'}</div>
-          ${u.phone ? `<div style="color:var(--text3);font-size:11px;">📞 ${esc(u.phone)}</div>` : ''}
-        </td>
-        <td style="text-align:center;">
-          ${u.is_active !== false 
-            ? '<span class="badge" style="background:#dcfce7;color:#15803d;padding:2px 8px;font-weight:700;font-size:10.5px;">Active</span>' 
-            : '<span class="badge" style="background:#fee2e2;color:#b91c1c;padding:2px 8px;font-weight:700;font-size:10.5px;">Disabled</span>'}
-        </td>
-        <td style="font-size:11px;color:var(--text3);white-space:nowrap;">
-          ${u.last_login_at ? formatDate(u.last_login_at) : 'Never'}
-        </td>
-        <td style="text-align:center;white-space:nowrap;">
-          <div style="display:inline-flex;gap:4px;justify-content:center;">
-            <button type="button" class="btn btn-xs btn-outline editUserRowBtn" data-id="${u.id}" title="Edit Profile">
-              ✏️ Edit
-            </button>
-            <button type="button" class="btn btn-xs btn-primary resetUserPassBtn" data-id="${u.id}" data-name="${esc(displayName)}" data-user="${esc(u.username)}" title="Direct Password Reset">
-              🔑 Reset Pass
-            </button>
-            ${u.email ? `
-            <button type="button" class="btn btn-xs btn-outline sendUserOtpBtn" data-id="${u.id}" data-email="${esc(u.email)}" title="Send Password Reset OTP to User">
-              📧 Send OTP
-            </button>
-            ` : ''}
-          </div>
-        </td>
-      </tr>
-    `;
-  }).join("");
-
-  // Attach button events
-  tbody.querySelectorAll(".editUserRowBtn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const u = settingsAllUsers.find(x => x.id == btn.dataset.id);
-      if (!u) return;
-      document.getElementById("setEditModalTitle").textContent = `Edit Profile — ${u.full_name || u.username}`;
-      document.getElementById("editUserId").value = u.id;
-      document.getElementById("editFullName").value = u.full_name || "";
-      document.getElementById("editUsername").value = u.username || "";
-      document.getElementById("editEmail").value = u.email || "";
-      document.getElementById("editPhone").value = u.phone || "";
-      document.getElementById("editCompanyId").value = u.company_id || (window.currentCompanies && window.currentCompanies[0]?.id) || "";
-      document.getElementById("editRole").value = u.role || "storeadmin";
-      document.getElementById("editIsActive").checked = u.is_active !== false;
-      document.getElementById("setEditUserModal").style.display = "flex";
-    });
-  });
-
-  tbody.querySelectorAll(".resetUserPassBtn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.getElementById("resetTargetUserId").value = btn.dataset.id;
-      document.getElementById("resetTargetUserDesc").innerHTML = `Set a new password for <strong>${btn.dataset.name} (@${btn.dataset.user})</strong> with 2-time confirmation.`;
-      document.getElementById("adminNewPass").value = "";
-      document.getElementById("adminConfirmPass").value = "";
-      const aInd = document.getElementById("adminPassMatchInd");
-      if (aInd) aInd.innerHTML = "";
-      document.getElementById("setAdminResetModal").style.display = "flex";
-    });
-  });
-
-  tbody.querySelectorAll(".sendUserOtpBtn").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      const uid = btn.dataset.id;
-      const uemail = btn.dataset.email;
-      if (!confirm(`Send a password reset OTP email to ${uemail}?`)) return;
-
-      const origHtml = btn.innerHTML;
-      btn.disabled = true;
-      btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-
-      try {
-        const res = await fetch(`${API_BASE}/auth?action=admin-send-user-otp`, {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({ target_user_id: uid })
-        });
-        const data = await res.json();
-        if (data.success) {
-          showToast(data.message || "OTP sent successfully to user!", "success");
-        } else {
-          showToast(data.error || "Failed to send OTP", "error");
-        }
-      } catch (err) {
-        showToast("Error: " + err.message, "error");
-      } finally {
-        btn.disabled = false;
-        btn.innerHTML = origHtml;
-      }
-    });
-  });
+  fetchAdminUsers();
 }
 
 // ═══════════════════════════════════════════════════════════════

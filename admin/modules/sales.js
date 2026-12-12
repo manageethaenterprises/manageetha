@@ -9795,7 +9795,7 @@ async function loadHistorySubTab() {
           </tr>
         </thead>
         <tbody id="salesHistoryTableBody">
-          <tr><td colspan="10" style="text-align:center;padding:20px;"><div class="spinner"></div> Fetching sales history...</td></tr>
+          <tr><td colspan="11" style="text-align:center;padding:20px;"><div class="spinner"></div> Fetching sales history...</td></tr>
         </tbody>
       </table>
     </div>
@@ -9806,42 +9806,38 @@ async function loadHistorySubTab() {
   `;
 
   try {
-    const res = await fetch(`${API_BASE}/sales?action=list&company_id=${compId}`, { headers: authHeaders() });
-    const data = await res.json();
-    if (!data.success || !data.sales) return;
+    const userObj = window.currentUser || (typeof getUserRole === 'function' ? { role: getUserRole() } : null);
+    const isSuper = Boolean(userObj && (userObj.role === "superadmin" || userObj.username === "superadmin"));
+    let salesHistorySearchTimer = null;
 
-    const allSales = data.sales || [];
-    function renderSalesTable(filterText = "") {
-      const query = filterText.toLowerCase().trim();
-      const filtered = query ? allSales.filter(s => {
-        const challan = String(s.challan_number || s.id || "").toLowerCase();
-        const cust = String(s.customer_name || s.customer_name_ref || "").toLowerCase();
-        const phone = String(s.customer_phone || "").toLowerCase();
-        const village = String(s.village || "").toLowerCase();
-        const mandal = String(s.mandal || "").toLowerCase();
-        const comp = String(s.company_name || "").toLowerCase();
-        return challan.includes(query) || cust.includes(query) || phone.includes(query) || village.includes(query) || mandal.includes(query) || comp.includes(query) || matchSaleItemsQuery(s.items_summary, query);
-      }) : allSales;
+    const salesHistoryPager = window.createServerPagedTable({
+      tbody: "salesHistoryTableBody",
+      paginationContainer: "salesHistoryPagination",
+      infoContainer: "salesHistoryInfo",
+      pageSize: 10,
+      emptyHtml: `<tr><td colspan="11" style="text-align:center;padding:20px;color:var(--text3);">No sales or Delivery Challans found.</td></tr>`,
+      fetchPage: async (page, limit, signal) => {
+        const q = (document.getElementById("salesHistorySearchInp")?.value || "").trim();
+        const res = await fetch(`${API_BASE}/sales?action=list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed to fetch sales history");
+        return {
+          items: data.sales || [],
+          total: data.pagination?.total ?? (data.sales || []).length,
+          meta: data
+        };
+      },
+      renderRow: (s) => {
+        const paid = parseFloat(s.paid_amount || 0);
+        const grand = parseFloat(s.grand_total || 0);
+        const pending = Math.max(0, grand - paid);
+        const isPaid = pending <= 0.01;
+        const maxVal = Math.max(parseFloat(s.max_item_rate || 0), parseFloat(s.grand_total || 0), parseFloat(s.taxable_amount || 0));
+        const hasHighValueItem = maxVal > 10000 || (s.items_summary || []).some(it => Math.max(parseFloat(it.rate || 0), parseFloat(it.total || 0)) > 10000);
+        const showDcBtn = !s.is_custom && hasHighValueItem;
+        const activeQuery = (document.getElementById("salesHistorySearchInp")?.value || "").trim();
 
-      window.renderPaginatedTable({
-        data: filtered,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "salesHistoryTableBody",
-        paginationContainer: "salesHistoryPagination",
-        infoContainer: "salesHistoryInfo",
-        renderRow: (s) => {
-          const userObj = window.currentUser || (typeof getUserRole === 'function' ? { role: getUserRole() } : null);
-          const isSuper = Boolean(userObj && (userObj.role === "superadmin" || userObj.username === "superadmin"));
-          const paid = parseFloat(s.paid_amount || 0);
-          const grand = parseFloat(s.grand_total || 0);
-          const pending = Math.max(0, grand - paid);
-          const isPaid = pending <= 0.01;
-          const maxVal = Math.max(parseFloat(s.max_item_rate || 0), parseFloat(s.grand_total || 0), parseFloat(s.taxable_amount || 0));
-          const hasHighValueItem = maxVal > 10000 || (s.items_summary || []).some(it => Math.max(parseFloat(it.rate || 0), parseFloat(it.total || 0)) > 10000);
-          const showDcBtn = !s.is_custom && hasHighValueItem;
-
-          return `
+        return `
           <tr>
             <td><span class="badge badge-purple">#${esc(s.challan_number || s.id)}</span></td>
             <td><span class="badge badge-outline" style="font-weight:600;">${esc(s.company_name || 'Main')}</span></td>
@@ -9851,7 +9847,7 @@ async function loadHistorySubTab() {
               ${s.village ? `<div style="font-size:12px;color:var(--text3);">${esc(s.village)}, ${esc(s.mandal || '')}</div>` : ''}
             </td>
             <td>
-              ${renderItemsSummaryChipsHtml(s.items_summary, document.getElementById("salesHistorySearchInp")?.value || "")}
+              ${renderItemsSummaryChipsHtml(s.items_summary, activeQuery)}
             </td>
             <td><span class="badge badge-info">${esc(s.supply_type || 'Direct Sale')}</span></td>
             <td style="font-weight:700;color:var(--text1);">
@@ -9878,79 +9874,81 @@ async function loadHistorySubTab() {
             </td>
           </tr>
         `;
-        },
-        onRender: () => {
-          const tbody = document.getElementById("salesHistoryTableBody");
-          if (!tbody) return;
-          tbody.querySelectorAll(".editDcHistoryBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              openEditDcModal(btn.dataset.id, () => loadHistorySubTab());
-            });
+      },
+      onRender: () => {
+        const tbody = document.getElementById("salesHistoryTableBody");
+        if (!tbody) return;
+        tbody.querySelectorAll(".editDcHistoryBtn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            openEditDcModal(btn.dataset.id, () => salesHistoryPager.reload(salesHistoryPager.getCurrentPage()));
           });
-          if (!tbody) return;
-          tbody.querySelectorAll(".printDcBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const sId = btn.dataset.id;
-              const printWin = window.open('', '_blank', 'width=900,height=1000');
-              if (printWin) {
-                try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#15803d;'><h2>⏳ Loading Delivery Challan...</h2></body></html>"); } catch (e) { }
-              }
-              setButtonLoading(btn, true, "Loading...");
-              try {
-                const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
-                const d = await r.json();
-                if (d.success) {
-                  printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
-                } else {
-                  if (printWin) printWin.close();
-                  showToast("Failed to fetch DC details", "error");
-                }
-              } catch (e) {
+        });
+        tbody.querySelectorAll(".printDcBtn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const sId = btn.dataset.id;
+            const printWin = window.open('', '_blank', 'width=900,height=1000');
+            if (printWin) {
+              try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#15803d;'><h2>⏳ Loading Delivery Challan...</h2></body></html>"); } catch (e) { }
+            }
+            setButtonLoading(btn, true, "Loading...");
+            try {
+              const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
+              const d = await r.json();
+              if (d.success) {
+                printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
+              } else {
                 if (printWin) printWin.close();
                 showToast("Failed to fetch DC details", "error");
-              } finally {
-                setButtonLoading(btn, false);
               }
-            });
+            } catch (e) {
+              if (printWin) printWin.close();
+              showToast("Failed to fetch DC details", "error");
+            } finally {
+              setButtonLoading(btn, false);
+            }
           });
+        });
 
-          tbody.querySelectorAll(".printInvBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const sId = btn.dataset.id;
-              const printWin = window.open('', '_blank', 'width=950,height=1050');
-              if (printWin) {
-                try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#4f46e5;'><h2>⏳ Loading Tax Invoice...</h2></body></html>"); } catch (e) { }
-              }
-              setButtonLoading(btn, true, "Loading...");
-              try {
-                const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
-                const d = await r.json();
-                if (d.success) {
-                  printTaxInvoice(d.sale, d.items, d.payments, d.returns, printWin);
-                } else {
-                  if (printWin) printWin.close();
-                  showToast("Failed to fetch Invoice details", "error");
-                }
-              } catch (e) {
+        tbody.querySelectorAll(".printInvBtn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const sId = btn.dataset.id;
+            const printWin = window.open('', '_blank', 'width=950,height=1050');
+            if (printWin) {
+              try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#4f46e5;'><h2>⏳ Loading Tax Invoice...</h2></body></html>"); } catch (e) { }
+            }
+            setButtonLoading(btn, true, "Loading...");
+            try {
+              const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
+              const d = await r.json();
+              if (d.success) {
+                printTaxInvoice(d.sale, d.items, d.payments, d.returns, printWin);
+              } else {
                 if (printWin) printWin.close();
                 showToast("Failed to fetch Invoice details", "error");
-              } finally {
-                setButtonLoading(btn, false);
               }
-            });
+            } catch (e) {
+              if (printWin) printWin.close();
+              showToast("Failed to fetch Invoice details", "error");
+            } finally {
+              setButtonLoading(btn, false);
+            }
           });
+        });
 
-          tbody.querySelectorAll(".recordPayBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              openRecordPaymentModal(btn.dataset.id, () => loadHistorySubTab());
-            });
+        tbody.querySelectorAll(".recordPayBtn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            openRecordPaymentModal(btn.dataset.id, () => salesHistoryPager.reload(salesHistoryPager.getCurrentPage()));
           });
-        }
-      });
-    }
+        });
+      }
+    });
 
-    renderSalesTable();
-    document.getElementById("salesHistorySearchInp")?.addEventListener("input", (e) => renderSalesTable(e.target.value));
+    document.getElementById("salesHistorySearchInp")?.addEventListener("input", () => {
+      clearTimeout(salesHistorySearchTimer);
+      salesHistorySearchTimer = setTimeout(() => salesHistoryPager.reload(1), 250);
+    });
+
+    await salesHistoryPager.reload(1);
 
   } catch (err) {
     showToast("Fetch sales error: " + err.message, "error");
@@ -10039,6 +10037,10 @@ async function loadInvoicesSubTab() {
           </tbody>
         </table>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px 0;flex-wrap:wrap;gap:8px;">
+        <div id="pendingDcsInfo"></div>
+        <div id="pendingDcsPagination" class="pagination"></div>
+      </div>
     </div>
 
     <!-- SECTION 2: RAISED TAX INVOICES & CUSTOM INVOICES -->
@@ -10077,35 +10079,62 @@ async function loadInvoicesSubTab() {
     </div>
   `;
 
-  let allPendingSales = [];
-  let allInvoices = [];
-  let renderPendingFn = () => {};
-  let renderInvoicesFn = () => {};
+  const seenDatalistOpts = new Map();
+  let dlFetchController = null;
+  let dlFetchTimer = null;
+  let dlFetchedInitial = false;
 
-  function populateProductSkuDatalist() {
+  function renderSkuDatalistDom() {
     const dl = document.getElementById("invProductSkuDatalist");
     if (!dl) return;
-    const seenVals = new Set();
-    const opts = [];
-    const collectFrom = (rows) => {
-      (rows || []).forEach(row => {
-        (row.items_summary || []).forEach(it => {
-          const sku = (it.display_sku || it.sku || '').trim();
-          const name = (it.product_name || it.description || '').trim();
-          if (sku && !seenVals.has(sku.toLowerCase())) {
-            seenVals.add(sku.toLowerCase());
-            opts.push(`<option value="${esc(sku)}">${esc(name ? `${sku} — ${name}` : sku)}</option>`);
+    dl.innerHTML = Array.from(seenDatalistOpts.values()).slice(0, 250).join("");
+  }
+
+  function appendProductSkuDatalistRows(rows) {
+    let added = false;
+    (rows || []).forEach(row => {
+      (row.items_summary || []).forEach(it => {
+        const sku = (it.display_sku || it.sku || '').trim();
+        const name = (it.product_name || it.description || '').trim();
+        if (sku && !seenDatalistOpts.has(`s:${sku.toLowerCase()}`) && seenDatalistOpts.size < 250) {
+          seenDatalistOpts.set(`s:${sku.toLowerCase()}`, `<option value="${esc(sku)}">${esc(name ? `${sku} — ${name}` : sku)}</option>`);
+          added = true;
+        }
+        if (name && !seenDatalistOpts.has(`n:${name.toLowerCase()}`) && seenDatalistOpts.size < 250) {
+          seenDatalistOpts.set(`n:${name.toLowerCase()}`, `<option value="${esc(name)}">${esc(sku ? `${name} (${sku})` : name)}</option>`);
+          added = true;
+        }
+      });
+    });
+    if (added) renderSkuDatalistDom();
+  }
+
+  async function lazySuggestSkuProducts(queryText = "") {
+    if (dlFetchController) {
+      try { dlFetchController.abort(); } catch (_) {}
+    }
+    dlFetchController = new AbortController();
+    try {
+      const url = `${API_BASE}/inventory?action=products&company_id=${compId}&page=1&limit=25&search=${encodeURIComponent(queryText.trim())}`;
+      const r = await fetch(url, { headers: authHeaders(), signal: dlFetchController.signal });
+      const d = await r.json();
+      if (d.success && Array.isArray(d.products)) {
+        let added = false;
+        d.products.forEach(p => {
+          const sku = (p.sku || (p.id ? `SKU-${p.id}` : '')).trim();
+          const name = (p.name || '').trim();
+          if (sku && !seenDatalistOpts.has(`s:${sku.toLowerCase()}`) && seenDatalistOpts.size < 250) {
+            seenDatalistOpts.set(`s:${sku.toLowerCase()}`, `<option value="${esc(sku)}">${esc(name ? `${sku} — ${name}` : sku)}</option>`);
+            added = true;
           }
-          if (name && !seenVals.has(name.toLowerCase())) {
-            seenVals.add(name.toLowerCase());
-            opts.push(`<option value="${esc(name)}">${esc(sku ? `${name} (${sku})` : name)}</option>`);
+          if (name && !seenDatalistOpts.has(`n:${name.toLowerCase()}`) && seenDatalistOpts.size < 250) {
+            seenDatalistOpts.set(`n:${name.toLowerCase()}`, `<option value="${esc(name)}">${esc(sku ? `${name} (${sku})` : name)}</option>`);
+            added = true;
           }
         });
-      });
-    };
-    collectFrom(allPendingSales);
-    collectFrom(allInvoices);
-    dl.innerHTML = opts.slice(0, 250).join("");
+        if (added) renderSkuDatalistDom();
+      }
+    } catch (_) {}
   }
 
   function getActiveGlobalFilters() {
@@ -10121,22 +10150,8 @@ async function loadInvoicesSubTab() {
     return Boolean(row && row.challan_number && String(row.challan_number).trim() !== "" && String(row.challan_number).toLowerCase() !== "null");
   }
 
-  function matchesGlobalFilters(row, dateField, filters) {
-    if (filters.skuQ && !matchSaleItemsQuery(row.items_summary, filters.skuQ)) return false;
-    if (filters.fromDate || filters.toDate) {
-      const ymd = toLocalYmd(row[dateField] || row.sale_date || row.invoice_date || row.created_at);
-      if (filters.fromDate && (!ymd || ymd < filters.fromDate)) return false;
-      if (filters.toDate && (!ymd || ymd > filters.toDate)) return false;
-    }
-    if (filters.deliveryStatus && filters.deliveryStatus !== "all") {
-      const isDelivered = hasRowRaisedDc(row);
-      if (filters.deliveryStatus === "delivered" && !isDelivered) return false;
-      if (filters.deliveryStatus === "pending" && isDelivered) return false;
-    }
-    return true;
-  }
-
-  function updateGlobalProductBuyerSummary() {
+  let buyerSummaryController = null;
+  async function updateGlobalProductBuyerSummary() {
     const clearBtn = document.getElementById("invClearProdSkuBtn");
     const summaryEl = document.getElementById("invBuyerMatchSummary");
     const filters = getActiveGlobalFilters();
@@ -10145,81 +10160,518 @@ async function loadInvoicesSubTab() {
     if (clearBtn) clearBtn.style.display = anyFilterActive ? "inline-flex" : "none";
     if (!summaryEl) return;
 
+    if (buyerSummaryController) {
+      try { buyerSummaryController.abort(); } catch (_) {}
+      buyerSummaryController = null;
+    }
+
     if (!anyFilterActive) {
       summaryEl.style.display = "none";
       summaryEl.innerHTML = "";
       return;
     }
 
-    const matchedPending = allPendingSales.filter(s => matchesGlobalFilters(s, "sale_date", filters));
-    const matchedInvs = allInvoices.filter(i => matchesGlobalFilters(i, "invoice_date", filters));
-    const buyerMap = new Map();
-    let totalUnits = 0;
+    buyerSummaryController = new AbortController();
+    const params = new URLSearchParams({
+      action: "buyer-summary",
+      company_id: String(compId),
+      delivery_status: filters.deliveryStatus || "all"
+    });
+    if (q) params.set("sku_q", q);
+    if (filters.fromDate) params.set("from_date", filters.fromDate);
+    if (filters.toDate) params.set("to_date", filters.toDate);
 
-    const deliveredCount = matchedPending.filter(hasRowRaisedDc).length + matchedInvs.filter(hasRowRaisedDc).length;
-    const pendingDeliveryCount = (matchedPending.length + matchedInvs.length) - deliveredCount;
+    try {
+      const res = await fetch(`${API_BASE}/sales?${params.toString()}`, {
+        headers: authHeaders(),
+        signal: buyerSummaryController.signal
+      });
+      const d = await res.json();
+      if (!d.success) return;
 
-    const addMatch = (row, docLabel) => {
-      const custName = (row.customer_name || 'Counter Customer').trim();
-      const phone = (row.customer_phone || row.cell_phone || '').trim();
-      const key = `${custName.toLowerCase()}|${phone}`;
-      const matchedItems = q
-        ? (row.items_summary || []).filter(it => matchSaleItemsQuery([it], q))
-        : (row.items_summary || []);
-      const qty = matchedItems.reduce((s, it) => s + (parseInt(it.quantity || 1, 10) || 1), 0);
-      totalUnits += qty;
-      if (!buyerMap.has(key)) {
-        buyerMap.set(key, { name: custName, phone, qty: 0, docs: [] });
+      const buyers = d.buyers || [];
+      const invCount = d.invoice_count || 0;
+      const openCount = d.pending_order_count || 0;
+      const deliveredCount = d.delivered_count || 0;
+      const pendingDeliveryCount = d.pending_delivery_count || 0;
+      const totalUnits = d.total_units || 0;
+      const customerCount = d.customer_count ?? buyers.length;
+
+      summaryEl.style.display = "block";
+      if (invCount === 0 && openCount === 0) {
+        summaryEl.innerHTML = `<span style="color:var(--danger);font-weight:700;">No orders or invoices found matching the selected filters.</span>`;
+        return;
       }
-      const entry = buyerMap.get(key);
-      entry.qty += qty;
-      if (docLabel) entry.docs.push(docLabel);
-    };
 
-    matchedPending.forEach(s => addMatch(s, s.challan_number ? `DC #${s.challan_number}` : `Order #${s.id}`));
-    matchedInvs.forEach(i => addMatch(i, i.invoice_number || `INV-${i.id}`));
+      const buyerChips = q ? buyers.slice(0, 12).map(b => `
+        <span style="display:inline-flex;align-items:center;gap:5px;background:var(--bg-secondary);border:1px solid rgba(99,102,241,0.3);border-radius:20px;padding:3px 10px;font-size:11.5px;">
+          <strong>${esc(b.name)}</strong>
+          ${b.phone ? `<span style="color:var(--text3);">(${esc(b.phone)})</span>` : ''}
+          <span class="badge badge-purple" style="font-size:10px;padding:0 5px;">${b.qty} qty</span>
+          <span style="font-size:10.5px;color:var(--primary);font-family:monospace;">${esc((b.docs || []).slice(0, 2).join(', '))}${(b.docs || []).length > 2 ? ` +${b.docs.length - 2}` : ''}</span>
+        </span>
+      `).join("") : "";
 
-    const buyers = Array.from(buyerMap.values());
-    summaryEl.style.display = "block";
-    if (matchedPending.length === 0 && matchedInvs.length === 0) {
-      summaryEl.innerHTML = `<span style="color:var(--danger);font-weight:700;">No orders or invoices found matching the selected filters.</span>`;
-      return;
-    }
-
-    const buyerChips = q ? buyers.slice(0, 12).map(b => `
-      <span style="display:inline-flex;align-items:center;gap:5px;background:var(--bg-secondary);border:1px solid rgba(99,102,241,0.3);border-radius:20px;padding:3px 10px;font-size:11.5px;">
-        <strong>${esc(b.name)}</strong>
-        ${b.phone ? `<span style="color:var(--text3);">(${esc(b.phone)})</span>` : ''}
-        <span class="badge badge-purple" style="font-size:10px;padding:0 5px;">${b.qty} qty</span>
-        <span style="font-size:10.5px;color:var(--primary);font-family:monospace;">${esc(b.docs.slice(0, 2).join(', '))}${b.docs.length > 2 ? ` +${b.docs.length - 2}` : ''}</span>
-      </span>
-    `).join("") : "";
-
-    summaryEl.innerHTML = `
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;${q ? 'margin-bottom:6px;' : ''}">
-        <span class="badge badge-success" style="font-size:11.5px;">👥 ${buyers.length} Customer${buyers.length !== 1 ? 's' : ''}</span>
-        <span class="badge badge-info" style="font-size:11.5px;">🧾 ${matchedInvs.length} Invoice${matchedInvs.length !== 1 ? 's' : ''}</span>
-        <span class="badge badge-warning" style="font-size:11.5px;">🚛 ${matchedPending.length} Open Order${matchedPending.length !== 1 ? 's' : ''}</span>
-        <span class="badge badge-purple" style="font-size:11.5px;">🚚 Delivered (DC): ${deliveredCount}</span>
-        <span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:11.5px;font-weight:700;">⏳ Pending Delivery (No DC): ${pendingDeliveryCount}</span>
-        ${q ? `<span style="font-weight:700;color:var(--text2);">Total Units Sold: ${totalUnits}</span>` : ''}
-      </div>
-      ${q ? `
-        <div style="display:flex;flex-wrap:wrap;gap:6px;">
-          ${buyerChips}
-          ${buyers.length > 12 ? `<span style="font-size:11px;color:var(--text3);align-self:center;">+${buyers.length - 12} more buyers listed below...</span>` : ''}
+      summaryEl.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;${q ? 'margin-bottom:6px;' : ''}">
+          <span class="badge badge-success" style="font-size:11.5px;">👥 ${customerCount} Customer${customerCount !== 1 ? 's' : ''}</span>
+          <span class="badge badge-info" style="font-size:11.5px;">🧾 ${invCount} Invoice${invCount !== 1 ? 's' : ''}</span>
+          <span class="badge badge-warning" style="font-size:11.5px;">🚛 ${openCount} Open Order${openCount !== 1 ? 's' : ''}</span>
+          <span class="badge badge-purple" style="font-size:11.5px;">🚚 Delivered (DC): ${deliveredCount}</span>
+          <span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:11.5px;font-weight:700;">⏳ Pending Delivery (No DC): ${pendingDeliveryCount}</span>
+          ${q ? `<span style="font-weight:700;color:var(--text2);">Total Units Sold: ${totalUnits}</span>` : ''}
         </div>
-      ` : ''}
-    `;
+        ${q ? `
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            ${buyerChips}
+            ${customerCount > 12 ? `<span style="font-size:11px;color:var(--text3);align-self:center;">+${customerCount - 12} more buyers listed below...</span>` : ''}
+          </div>
+        ` : ''}
+      `;
+    } catch (e) {
+      if (e && e.name !== "AbortError") {
+        console.warn("Buyer summary error:", e);
+      }
+    }
   }
 
+  let pendingPageMap = new Map();
+  let pendingDcSearchTimer = null;
+  let invSearchTimer = null;
+  let globalFilterTimer = null;
+
+  const pendingDcsPager = window.createServerPagedTable({
+    tbody: "pendingDcsTableBody",
+    paginationContainer: "pendingDcsPagination",
+    infoContainer: "pendingDcsInfo",
+    pageSize: 10,
+    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3);">No matching pending orders / Delivery Challans found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const filters = getActiveGlobalFilters();
+      const q = (document.getElementById("pendingDcSearchInp")?.value || "").trim();
+      const params = new URLSearchParams({
+        action: "pending-dcs",
+        company_id: String(compId),
+        page: String(page),
+        limit: String(limit),
+        delivery_status: filters.deliveryStatus || "all"
+      });
+      if (q) params.set("search", q);
+      if (filters.skuQ) params.set("sku_q", filters.skuQ);
+      if (filters.fromDate) params.set("from_date", filters.fromDate);
+      if (filters.toDate) params.set("to_date", filters.toDate);
+
+      const res = await fetch(`${API_BASE}/sales?${params.toString()}`, { headers: authHeaders(), signal });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to fetch pending orders");
+      const rows = data.pending_dcs || data.sales || [];
+      return {
+        items: rows,
+        total: data.pagination?.total ?? rows.length,
+        meta: data
+      };
+    },
+    onDataLoaded: (meta, items) => {
+      appendProductSkuDatalistRows(items);
+    },
+    renderRow: (s) => {
+      const filters = getActiveGlobalFilters();
+      const q = (document.getElementById("pendingDcSearchInp")?.value || "").toLowerCase().trim();
+      const activeHighlightQ = filters.skuQ.toLowerCase() || q;
+      const hasDc = hasRowRaisedDc(s);
+      const pGrand = parseFloat(s.grand_total || 0);
+      const pPaid = parseFloat(s.paid_amount || 0);
+      const pPending = Math.max(0, pGrand - pPaid);
+      const isFullyPaid = pPending <= 0.01;
+      const canRaiseDirectDc = isFullyPaid || isSuper;
+      const dcBadge = hasDc
+        ? `<span class="badge badge-purple" style="font-weight:700;">DC #${esc(s.challan_number)}</span><div style="margin-top:4px;"><span class="badge badge-success" style="font-size:10px;font-weight:700;">🚚 Delivered</span></div>`
+        : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;">Order #${esc(s.id)} (DC Pending)</span>`;
+
+      return `
+        <tr>
+          <td>${dcBadge}</td>
+          <td><span class="badge badge-outline">${esc(s.company_name || 'Main')}</span></td>
+          <td>${formatDate(s.sale_date)}</td>
+          <td>
+            <div style="font-weight:600;color:var(--text1);">${esc(s.customer_name || 'Counter Customer')}</div>
+            <div style="font-size:11px;color:var(--text3);">${esc(s.cell_phone || '')}</div>
+          </td>
+          <td>${renderItemsSummaryChipsHtml(s.items_summary, activeHighlightQ)}</td>
+          <td><span class="badge badge-info">${esc(s.supply_type || 'Direct Sale')}</span></td>
+          <td style="font-weight:700;color:var(--primary);">
+            ${formatCurrency(s.grand_total)}
+            ${parseFloat(s.discount_amount || 0) > 0 ? `<div style="font-size:10.5px;color:var(--warning);font-weight:600;">(-${formatCurrency(s.discount_amount)} disc)</div>` : ''}
+          </td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${hasDc ? `
+                <button class="btn btn-sm btn-primary printPendingDcBtn" data-saleid="${s.id}">
+                  🚚 Print DC
+                </button>
+              ` : (canRaiseDirectDc ? `
+                <button class="btn btn-sm btn-success raiseDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:700;" title="${(!isFullyPaid && isSuper) ? `Superadmin Override: Pending Balance of ${formatCurrency(pPending)}` : 'Generate Delivery Challan (Fully Paid)'}">
+                  🚚 Raise DC${(!isFullyPaid && isSuper) ? ' (Superadmin)' : ''}
+                </button>
+              ` : `
+                <button class="btn btn-sm btn-outline-secondary" disabled title="Tax Invoice must be raised first before issuing Delivery Challan when there is a pending balance of ${formatCurrency(pPending)} (Only Superadmin can bypass)" style="cursor:not-allowed;opacity:0.65;font-weight:600;font-size:11.5px;">
+                  🔒 DC Locked (Invoice Required)
+                </button>
+              `)}
+              <button class="btn btn-sm btn-info raiseTaxInvBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;border:none;font-weight:700;">
+                🧾 Raise Tax Invoice
+              </button>
+              ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-warning editPendingDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
+              ${isSuper ? `<button class="btn btn-sm btn-danger deleteSaleDcBtn" data-saleid="${s.id}" data-dcno="${esc(s.challan_number || ('Order #' + s.id))}">🗑️ Delete</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: (items) => {
+      pendingPageMap = new Map((items || []).map(x => [String(x.id), x]));
+      const pendingTbody = document.getElementById("pendingDcsTableBody");
+      if (!pendingTbody) return;
+
+      const refreshBoth = () => {
+        pendingDcsPager.reload(pendingDcsPager.getCurrentPage());
+        invPager.reload(invPager.getCurrentPage());
+        updateGlobalProductBuyerSummary();
+      };
+
+      pendingTbody.querySelectorAll(".editPendingDcBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          openEditDcModal(btn.dataset.saleid, refreshBoth);
+        });
+      });
+
+      pendingTbody.querySelectorAll(".raiseDcBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const saleObj = pendingPageMap.get(String(btn.dataset.saleid));
+          if (saleObj) openRaiseDcModal(saleObj, refreshBoth);
+        });
+      });
+
+      pendingTbody.querySelectorAll(".printPendingDcBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sId = btn.dataset.saleid;
+          if (!sId) return;
+          const printWin = window.open('', '_blank', 'width=900,height=1000');
+          if (printWin) {
+            try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#15803d;'><h2>⏳ Loading Delivery Challan...</h2></body></html>"); } catch (e) { }
+          }
+          setButtonLoading(btn, true, "Loading...");
+          try {
+            const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
+            const d = await r.json();
+            if (d.success) {
+              printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
+            } else {
+              if (printWin) printWin.close();
+              showToast("Failed to fetch DC details", "error");
+            }
+          } catch (e) {
+            if (printWin) printWin.close();
+            showToast("Failed to fetch DC details", "error");
+          } finally {
+            setButtonLoading(btn, false);
+          }
+        });
+      });
+
+      pendingTbody.querySelectorAll(".raiseTaxInvBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const saleObj = pendingPageMap.get(String(btn.dataset.saleid));
+          if (saleObj) openRaiseInvoiceModal(saleObj, refreshBoth);
+        });
+      });
+
+      pendingTbody.querySelectorAll(".deleteSaleDcBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sId = btn.dataset.saleid;
+          const dcNo = btn.dataset.dcno;
+          if (!sId) return;
+          if (!confirm(`Are you sure you want to delete ${dcNo}?\nThis action cannot be undone.`)) return;
+
+          setButtonLoading(btn, true, "Deleting...");
+          try {
+            const res = await fetch(`${API_BASE}/sales?action=delete-dc&id=${sId}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const data = await res.json();
+            if (data.success) {
+              showToast(data.message || "Record deleted successfully!", "success");
+              refreshBoth();
+            } else {
+              showToast(data.error || "Failed to delete record", "error");
+              setButtonLoading(btn, false);
+            }
+          } catch (err) {
+            showToast("Delete error: " + err.message, "error");
+            setButtonLoading(btn, false);
+          }
+        });
+      });
+    }
+  });
+
+  const invPager = window.createServerPagedTable({
+    tbody: "invTableBody",
+    paginationContainer: "invoicesPagination",
+    infoContainer: "invoicesInfo",
+    pageSize: 10,
+    emptyHtml: `<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--text3);">No invoices found matching filters.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const filters = getActiveGlobalFilters();
+      const q = (document.getElementById("invSearchInp")?.value || "").trim();
+      const params = new URLSearchParams({
+        action: "invoices-list",
+        company_id: String(compId),
+        page: String(page),
+        limit: String(limit),
+        delivery_status: filters.deliveryStatus || "all"
+      });
+      if (q) params.set("search", q);
+      if (filters.skuQ) params.set("sku_q", filters.skuQ);
+      if (filters.fromDate) params.set("from_date", filters.fromDate);
+      if (filters.toDate) params.set("to_date", filters.toDate);
+
+      const res = await fetch(`${API_BASE}/sales?${params.toString()}`, { headers: authHeaders(), signal });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to fetch invoices");
+      const rows = data.invoices || [];
+      return {
+        items: rows,
+        total: data.pagination?.total ?? rows.length,
+        meta: data
+      };
+    },
+    onDataLoaded: (meta, items) => {
+      appendProductSkuDatalistRows(items);
+    },
+    renderRow: (i) => {
+      const filters = getActiveGlobalFilters();
+      const query = (document.getElementById("invSearchInp")?.value || "").toLowerCase().trim();
+      const activeHighlightQ = filters.skuQ.toLowerCase() || query;
+      const paid = parseFloat(i.paid_amount || 0);
+      const grand = parseFloat(i.grand_total || 0);
+      const pending = Math.max(0, grand - paid);
+      const isPaid = pending <= 0.01;
+      const isEligibleForDc = pending <= 10000;
+      const isCounterSale = i.party_type === 'counter' || (i.customer_name && String(i.customer_name).trim().toLowerCase() === 'counter customer');
+      const hasDc = hasRowRaisedDc(i);
+      const showPrintDcBtn = !i.is_custom && !isCounterSale && hasDc;
+      const showRaiseDcBtn = !i.is_custom && !isCounterSale && !hasDc && i.sale_id;
+      const hasInvoiceNo = i.invoice_number && String(i.invoice_number).trim() !== '';
+
+      const custPhone = i.customer_phone || i.cell_phone || '';
+      const pTypeKey = String(i.party_type || (isCounterSale ? 'counter' : 'customer')).toLowerCase();
+      const pTypeLabel = pTypeKey === 'counter' ? '⚡ Counter' : (pTypeKey === 'dealer' ? '🏢 Dealer' : (pTypeKey === 'supplier' ? '🏭 Supplier' : '👤 Customer'));
+      const bTypeLabel = i.billing_type || i.supply_type || 'Direct Sale';
+      const dcDeliveryBadge = hasDc
+        ? `<span class="badge badge-success" style="font-size:10px;padding:1px 6px;font-weight:700;" title="Delivery Challan #${esc(i.challan_number)} raised — Delivered">🚚 DC #${esc(i.challan_number)} • Delivered</span>`
+        : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;font-size:10px;padding:1px 7px;" title="Delivery Challan not raised yet">DC Pending</span>`;
+
+      return `
+        <tr>
+          <td>
+            <span class="badge badge-purple">${esc(i.invoice_number || 'N/A')}</span>
+            ${i.is_custom ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;text-transform:uppercase;">${esc(i.custom_type || 'Custom')}</span>` : ''}
+            ${i.is_manual_number ? `<span class="badge badge-warning" style="margin-left:4px;font-size:9.5px;" title="Manual Invoice # Override">Manual</span>` : ''}
+            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+              ${!i.is_custom ? dcDeliveryBadge : (hasDc ? dcDeliveryBadge : '')}
+              <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;">${pTypeLabel}</span>
+              <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;color:var(--primary);border-color:rgba(99,102,241,0.35);" title="Series: ${esc(i.series_key || 'all::all')}">${esc(bTypeLabel)}</span>
+            </div>
+          </td>
+          <td><span class="badge badge-outline" style="font-weight:600;">${esc(i.company_name || 'Main')}</span></td>
+          <td>${formatDate(i.invoice_date)}</td>
+          <td>
+            <div style="font-weight:600;color:var(--text1);">${esc(i.customer_name || 'Counter Customer')}</div>
+            ${custPhone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(custPhone)}</div>` : ''}
+          </td>
+          <td>${renderItemsSummaryChipsHtml(i.items_summary, activeHighlightQ)}</td>
+          <td style="font-weight:700;color:var(--text1);">
+            ${formatCurrency(grand)}
+            ${parseFloat(i.discount_amount || 0) > 0 ? `<div style="font-size:10.5px;color:var(--warning);font-weight:600;">(-${formatCurrency(i.discount_amount)} disc)</div>` : ''}
+          </td>
+          <td style="font-weight:700;color:var(--success);">${formatCurrency(paid)}</td>
+          <td style="font-weight:700;color:${pending > 0 ? 'var(--danger)' : 'var(--success)'};">
+            ${formatCurrency(pending)}
+          </td>
+          <td>
+            <span class="badge ${isPaid ? 'badge-success' : (paid > 0 ? 'badge-warning' : 'badge-danger')}">
+              ${isPaid ? 'Fully Paid ✅' : (paid > 0 ? 'Part Paid ⏳' : 'Unpaid ⚠️')}
+            </span>
+            ${i.return_count > 0 ? `<span class="badge badge-danger" style="margin-left:4px;background:#dc3545;color:#fff;" title="Total refunded: ₹${parseFloat(i.total_refunded || 0).toFixed(2)}">↩️ Returned (${i.return_count})</span>` : ''}
+          </td>
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${hasInvoiceNo ? `<button class="btn btn-sm btn-info printInvFromInvBtn" data-saleid="${i.sale_id}">🧾 Print Tax Invoice</button>` : ''}
+              ${showPrintDcBtn ? `<button class="btn btn-sm btn-primary printDcFromInvBtn" data-saleid="${i.sale_id}">🚚 Print DC</button>` : ''}
+              ${showRaiseDcBtn ? (
+                (isEligibleForDc || isSuper) ? `
+                  <button class="btn btn-sm btn-success raiseDcFromInvBtn" data-sale='${JSON.stringify({ id: i.sale_id, customer_name: i.customer_name, cell_phone: custPhone, grand_total: grand, paid_amount: paid, company_id: i.company_id, sale_date: i.invoice_date, invoice_number: i.invoice_number }).replace(/'/g, "&apos;")}' style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:700;" title="${(!isEligibleForDc && isSuper) ? `Superadmin Override: Pending Balance of ${formatCurrency(pending)} (> ₹10,000)` : 'Generate Delivery Challan'}">
+                    🚚 Raise DC${(!isEligibleForDc && isSuper) ? ' (Superadmin)' : ''}
+                  </button>
+                ` : `
+                  <button class="btn btn-sm btn-outline-danger" disabled title="Cannot issue Delivery Challan: Outstanding balance of ${formatCurrency(pending)} exceeds ₹10,000 threshold. (Only Superadmin can bypass)" style="cursor:not-allowed;opacity:0.75;font-weight:600;font-size:11.5px;">
+                    🔒 DC Locked (Bal: ${formatCurrency(pending)})
+                  </button>
+                `
+              ) : ''}
+              ${pending > 0 ? `<button class="btn btn-sm btn-success recordPayInvBtn" data-saleid="${i.sale_id}">💳 Record Payment</button>` : ''}
+              ${isSuper ? `<button class="btn btn-sm btn-warning editInvBtn" data-invid="${i.id}" data-saleid="${i.sale_id || ''}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Tax Invoice (Superadmin Only)">✏️ Edit Invoice</button>` : ''}
+              ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-outline-warning editDcFromInvBtn" data-saleid="${i.sale_id}" style="font-weight:700;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
+              ${isSuper ? `<button class="btn btn-sm btn-danger deleteInvBtn" data-invid="${i.id}" data-invno="${esc(i.invoice_number)}">🗑️ Delete</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: () => {
+      const tbody = document.getElementById("invTableBody");
+      if (!tbody) return;
+
+      const refreshInvoicesAndSummary = () => {
+        invPager.reload(invPager.getCurrentPage());
+        pendingDcsPager.reload(pendingDcsPager.getCurrentPage());
+        updateGlobalProductBuyerSummary();
+      };
+
+      tbody.querySelectorAll(".editInvBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          openEditInvoiceModal(btn.dataset.invid, btn.dataset.saleid, refreshInvoicesAndSummary);
+        });
+      });
+
+      tbody.querySelectorAll(".editDcFromInvBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          openEditDcModal(btn.dataset.saleid, refreshInvoicesAndSummary);
+        });
+      });
+
+      tbody.querySelectorAll(".raiseDcFromInvBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const saleObj = JSON.parse(btn.dataset.sale);
+          openRaiseDcModal(saleObj, refreshInvoicesAndSummary);
+        });
+      });
+
+      tbody.querySelectorAll(".printInvFromInvBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sId = btn.dataset.saleid;
+          if (!sId) return;
+          const printWin = window.open('', '_blank', 'width=950,height=1050');
+          if (printWin) {
+            try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#4f46e5;'><h2>⏳ Loading Tax Invoice...</h2></body></html>"); } catch (e) { }
+          }
+          setButtonLoading(btn, true, "Loading...");
+          try {
+            const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
+            const d = await r.json();
+            if (d.success) {
+              if (d.sale && d.sale.is_custom) {
+                printCustomInvoice(d.sale, d.items, printWin);
+              } else {
+                printTaxInvoice(d.sale, d.items, d.payments, d.returns, printWin);
+              }
+            } else {
+              if (printWin) printWin.close();
+              showToast("Failed to fetch Invoice details", "error");
+            }
+          } catch (e) {
+            if (printWin) printWin.close();
+            showToast("Failed to fetch Invoice details", "error");
+          } finally {
+            setButtonLoading(btn, false);
+          }
+        });
+      });
+
+      tbody.querySelectorAll(".printDcFromInvBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sId = btn.dataset.saleid;
+          if (!sId) return;
+          const printWin = window.open('', '_blank', 'width=900,height=1000');
+          if (printWin) {
+            try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#15803d;'><h2>⏳ Loading Delivery Challan...</h2></body></html>"); } catch (e) { }
+          }
+          setButtonLoading(btn, true, "Loading...");
+          try {
+            const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
+            const d = await r.json();
+            if (d.success) {
+              printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
+            } else {
+              if (printWin) printWin.close();
+              showToast("Failed to fetch DC details", "error");
+            }
+          } catch (e) {
+            if (printWin) printWin.close();
+            showToast("Failed to fetch DC details", "error");
+          } finally {
+            setButtonLoading(btn, false);
+          }
+        });
+      });
+
+      tbody.querySelectorAll(".recordPayInvBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          openRecordPaymentModal(btn.dataset.saleid, refreshInvoicesAndSummary);
+        });
+      });
+
+      tbody.querySelectorAll(".deleteInvBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const invId = btn.dataset.invid;
+          const invNo = btn.dataset.invno;
+          if (!invId) return;
+          if (!confirm(`Are you sure you want to delete Invoice ${invNo}?\nRemaining invoices will be automatically re-sequenced based on previous invoices.`)) return;
+
+          setButtonLoading(btn, true, "Deleting...");
+          try {
+            const res = await fetch(`${API_BASE}/sales?action=delete-invoice&id=${invId}`, {
+              method: "POST",
+              headers: authHeaders()
+            });
+            const data = await res.json();
+            if (data.success) {
+              showToast(data.message || "Invoice deleted and re-sequenced successfully!", "success");
+              refreshInvoicesAndSummary();
+            } else {
+              showToast(data.error || "Failed to delete invoice", "error");
+              setButtonLoading(btn, false);
+            }
+          } catch (err) {
+            showToast("Delete invoice error: " + err.message, "error");
+            setButtonLoading(btn, false);
+          }
+        });
+      });
+    }
+  });
+
   const triggerAllInvoiceFilters = () => {
-    renderPendingFn(document.getElementById("pendingDcSearchInp")?.value || "");
-    renderInvoicesFn(document.getElementById("invSearchInp")?.value || "");
+    pendingDcsPager.reload(1);
+    invPager.reload(1);
     updateGlobalProductBuyerSummary();
   };
 
-  document.getElementById("invProductSkuFilterInp")?.addEventListener("input", triggerAllInvoiceFilters);
+  const skuInpEl = document.getElementById("invProductSkuFilterInp");
+  skuInpEl?.addEventListener("focus", () => {
+    if (!dlFetchedInitial) {
+      dlFetchedInitial = true;
+      lazySuggestSkuProducts(skuInpEl.value || "");
+    }
+  });
+  skuInpEl?.addEventListener("input", () => {
+    clearTimeout(globalFilterTimer);
+    globalFilterTimer = setTimeout(triggerAllInvoiceFilters, 250);
+    clearTimeout(dlFetchTimer);
+    dlFetchTimer = setTimeout(() => lazySuggestSkuProducts(skuInpEl.value || ""), 200);
+  });
   document.getElementById("invFromDateFilter")?.addEventListener("change", triggerAllInvoiceFilters);
   document.getElementById("invToDateFilter")?.addEventListener("change", triggerAllInvoiceFilters);
   document.getElementById("invDeliveryStatusFilter")?.addEventListener("change", triggerAllInvoiceFilters);
@@ -10235,412 +10687,39 @@ async function loadInvoicesSubTab() {
     triggerAllInvoiceFilters();
   });
 
-  // Fetch Pending DCs
-  try {
-    const pendingRes = await fetch(`${API_BASE}/sales?action=pending-dcs&company_id=${compId}`, { headers: authHeaders() });
-    const pendingData = await pendingRes.json();
-    const pendingTbody = document.getElementById("pendingDcsTableBody");
+  document.getElementById("pendingDcSearchInp")?.addEventListener("input", () => {
+    clearTimeout(pendingDcSearchTimer);
+    pendingDcSearchTimer = setTimeout(() => pendingDcsPager.reload(1), 250);
+  });
+  document.getElementById("invSearchInp")?.addEventListener("input", () => {
+    clearTimeout(invSearchTimer);
+    invSearchTimer = setTimeout(() => invPager.reload(1), 250);
+  });
 
-    if (pendingTbody) {
-      allPendingSales = (pendingData.success && (pendingData.pending_dcs || pendingData.sales)) ? (pendingData.pending_dcs || pendingData.sales) : [];
-      function renderPendingDcs(filterQuery = "") {
-        const q = filterQuery.toLowerCase().trim();
-        const filters = getActiveGlobalFilters();
-        const activeHighlightQ = filters.skuQ.toLowerCase() || q;
-        const filteredPending = allPendingSales.filter(s => {
-          if (!matchesGlobalFilters(s, "sale_date", filters)) return false;
-          if (!q) return true;
-          const dcNo = String(s.challan_number || s.id || "").toLowerCase();
-          const cust = String(s.customer_name || "").toLowerCase();
-          const phone = String(s.cell_phone || "").toLowerCase();
-          const comp = String(s.company_name || "").toLowerCase();
-          const supply = String(s.supply_type || "").toLowerCase();
-          return dcNo.includes(q) || cust.includes(q) || phone.includes(q) || comp.includes(q) || supply.includes(q) || matchSaleItemsQuery(s.items_summary, q);
+  document.getElementById("btnCreateCustomInvoice")?.addEventListener("click", function () {
+    const btn = this;
+    if (btn.disabled) return;
+    setButtonLoading(btn, true, "Loading...");
+    setTimeout(() => {
+      try {
+        openCustomInvoiceModal(() => {
+          invPager.reload(1);
+          updateGlobalProductBuyerSummary();
         });
-
-        if (filteredPending.length > 0) {
-          pendingTbody.innerHTML = filteredPending.map(s => {
-            const hasDc = hasRowRaisedDc(s);
-            const pGrand = parseFloat(s.grand_total || 0);
-            const pPaid = parseFloat(s.paid_amount || 0);
-            const pPending = Math.max(0, pGrand - pPaid);
-            const isFullyPaid = pPending <= 0.01;
-            const canRaiseDirectDc = isFullyPaid || isSuper;
-            const dcBadge = hasDc
-              ? `<span class="badge badge-purple" style="font-weight:700;">DC #${esc(s.challan_number)}</span><div style="margin-top:4px;"><span class="badge badge-success" style="font-size:10px;font-weight:700;">🚚 Delivered</span></div>`
-              : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;">Order #${esc(s.id)} (DC Pending)</span>`;
-
-            return `
-            <tr>
-              <td>${dcBadge}</td>
-              <td><span class="badge badge-outline">${esc(s.company_name || 'Main')}</span></td>
-              <td>${formatDate(s.sale_date)}</td>
-              <td>
-                <div style="font-weight:600;color:var(--text1);">${esc(s.customer_name || 'Counter Customer')}</div>
-                <div style="font-size:11px;color:var(--text3);">${esc(s.cell_phone || '')}</div>
-              </td>
-              <td>${renderItemsSummaryChipsHtml(s.items_summary, activeHighlightQ)}</td>
-              <td><span class="badge badge-info">${esc(s.supply_type || 'Direct Sale')}</span></td>
-              <td style="font-weight:700;color:var(--primary);">
-                ${formatCurrency(s.grand_total)}
-                ${parseFloat(s.discount_amount || 0) > 0 ? `<div style="font-size:10.5px;color:var(--warning);font-weight:600;">(-${formatCurrency(s.discount_amount)} disc)</div>` : ''}
-              </td>
-              <td>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  ${hasDc ? `
-                    <button class="btn btn-sm btn-primary printPendingDcBtn" data-saleid="${s.id}">
-                      🚚 Print DC
-                    </button>
-                  ` : (canRaiseDirectDc ? `
-                    <button class="btn btn-sm btn-success raiseDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:700;" title="${(!isFullyPaid && isSuper) ? `Superadmin Override: Pending Balance of ${formatCurrency(pPending)}` : 'Generate Delivery Challan (Fully Paid)'}">
-                      🚚 Raise DC${(!isFullyPaid && isSuper) ? ' (Superadmin)' : ''}
-                    </button>
-                  ` : `
-                    <button class="btn btn-sm btn-outline-secondary" disabled title="Tax Invoice must be raised first before issuing Delivery Challan when there is a pending balance of ${formatCurrency(pPending)} (Only Superadmin can bypass)" style="cursor:not-allowed;opacity:0.65;font-weight:600;font-size:11.5px;">
-                      🔒 DC Locked (Invoice Required)
-                    </button>
-                  `)}
-                  <button class="btn btn-sm btn-info raiseTaxInvBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;border:none;font-weight:700;">
-                    🧾 Raise Tax Invoice
-                  </button>
-                  ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-warning editPendingDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
-                  ${isSuper ? `<button class="btn btn-sm btn-danger deleteSaleDcBtn" data-saleid="${s.id}" data-dcno="${esc(s.challan_number || ('Order #' + s.id))}">🗑️ Delete</button>` : ''}
-                </div>
-              </td>
-            </tr>
-          `;
-          }).join("");
-
-          pendingTbody.querySelectorAll(".editPendingDcBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              openEditDcModal(btn.dataset.saleid, () => loadInvoicesSubTab());
-            });
-          });
-
-          pendingTbody.querySelectorAll(".raiseDcBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const saleObj = allPendingSales.find(x => String(x.id) === String(btn.dataset.saleid));
-              if (saleObj) openRaiseDcModal(saleObj, () => loadInvoicesSubTab());
-            });
-          });
-
-          pendingTbody.querySelectorAll(".printPendingDcBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const sId = btn.dataset.saleid;
-              if (!sId) return;
-              const printWin = window.open('', '_blank', 'width=900,height=1000');
-              if (printWin) {
-                try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#15803d;'><h2>⏳ Loading Delivery Challan...</h2></body></html>"); } catch (e) { }
-              }
-              setButtonLoading(btn, true, "Loading...");
-              try {
-                const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
-                const d = await r.json();
-                if (d.success) {
-                  printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
-                } else {
-                  if (printWin) printWin.close();
-                  showToast("Failed to fetch DC details", "error");
-                }
-              } catch (e) {
-                if (printWin) printWin.close();
-                showToast("Failed to fetch DC details", "error");
-              } finally {
-                setButtonLoading(btn, false);
-              }
-            });
-          });
-
-          pendingTbody.querySelectorAll(".raiseTaxInvBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const saleObj = allPendingSales.find(x => String(x.id) === String(btn.dataset.saleid));
-              if (saleObj) openRaiseInvoiceModal(saleObj, () => loadInvoicesSubTab());
-            });
-          });
-
-          pendingTbody.querySelectorAll(".deleteSaleDcBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const sId = btn.dataset.saleid;
-              const dcNo = btn.dataset.dcno;
-              if (!sId) return;
-              if (!confirm(`Are you sure you want to delete ${dcNo}?\nThis action cannot be undone.`)) return;
-
-              setButtonLoading(btn, true, "Deleting...");
-              try {
-                const res = await fetch(`${API_BASE}/sales?action=delete-dc&id=${sId}`, {
-                  method: "POST",
-                  headers: authHeaders()
-                });
-                const data = await res.json();
-                if (data.success) {
-                  showToast(data.message || "Record deleted successfully!", "success");
-                  loadInvoicesSubTab();
-                } else {
-                  showToast(data.error || "Failed to delete record", "error");
-                  setButtonLoading(btn, false);
-                }
-              } catch (err) {
-                showToast("Delete error: " + err.message, "error");
-                setButtonLoading(btn, false);
-              }
-            });
-          });
-        } else {
-          pendingTbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3);">${allPendingSales.length === 0 ? 'No pending orders or Delivery Challans waiting for Tax Invoice. All have invoices raised!' : 'No matching pending orders / Delivery Challans found.'}</td></tr>`;
-        }
+      } catch (err) {
+        console.error("Custom invoice modal error:", err);
+        showToast("Failed to open modal: " + err.message, "error");
+      } finally {
+        setTimeout(() => setButtonLoading(btn, false), 350);
       }
-
-      renderPendingFn = renderPendingDcs;
-      renderPendingDcs(document.getElementById("pendingDcSearchInp")?.value || "");
-      populateProductSkuDatalist();
-      updateGlobalProductBuyerSummary();
-      document.getElementById("pendingDcSearchInp")?.addEventListener("input", (e) => renderPendingDcs(e.target.value));
-    }
-  } catch (e) { }
+    }, 50);
+  });
 
   try {
-    const res = await fetch(`${API_BASE}/sales?action=invoices-list&company_id=${compId}`, { headers: authHeaders() });
-    const data = await res.json();
-    if (!data.success || !data.invoices) return;
-
-    allInvoices = data.invoices || [];
-    function renderInvoicesTable(filterText = "") {
-      const query = filterText.toLowerCase().trim();
-      const filters = getActiveGlobalFilters();
-      const activeHighlightQ = filters.skuQ.toLowerCase() || query;
-      const filtered = allInvoices.filter(i => {
-        if (!matchesGlobalFilters(i, "invoice_date", filters)) return false;
-        if (!query) return true;
-        const invNo = String(i.invoice_number || "").toLowerCase();
-        const cust = String(i.customer_name || "").toLowerCase();
-        const phone = String(i.customer_phone || i.cell_phone || "").toLowerCase();
-        const comp = String(i.company_name || "").toLowerCase();
-        return invNo.includes(query) || cust.includes(query) || phone.includes(query) || comp.includes(query) || matchSaleItemsQuery(i.items_summary, query);
-      });
-
-      window.renderPaginatedTable({
-        data: filtered,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "invTableBody",
-        paginationContainer: "invoicesPagination",
-        infoContainer: "invoicesInfo",
-        renderRow: (i) => {
-          const paid = parseFloat(i.paid_amount || 0);
-          const grand = parseFloat(i.grand_total || 0);
-          const pending = Math.max(0, grand - paid);
-          const isPaid = pending <= 0.01;
-          const isEligibleForDc = pending <= 10000;
-          const maxVal = Math.max(parseFloat(i.max_item_rate || 0), parseFloat(i.grand_total || 0), parseFloat(i.taxable_total || 0));
-          const isCounterSale = i.party_type === 'counter' || (i.customer_name && String(i.customer_name).trim().toLowerCase() === 'counter customer');
-          const hasDc = hasRowRaisedDc(i);
-          const showPrintDcBtn = !i.is_custom && !isCounterSale && hasDc;
-          const showRaiseDcBtn = !i.is_custom && !isCounterSale && !hasDc && i.sale_id;
-          const hasInvoiceNo = i.invoice_number && String(i.invoice_number).trim() !== '';
-
-          const custPhone = i.customer_phone || i.cell_phone || '';
-          const pTypeKey = String(i.party_type || (isCounterSale ? 'counter' : 'customer')).toLowerCase();
-          const pTypeLabel = pTypeKey === 'counter' ? '⚡ Counter' : (pTypeKey === 'dealer' ? '🏢 Dealer' : (pTypeKey === 'supplier' ? '🏭 Supplier' : '👤 Customer'));
-          const bTypeLabel = i.billing_type || i.supply_type || 'Direct Sale';
-          const dcDeliveryBadge = hasDc
-            ? `<span class="badge badge-success" style="font-size:10px;padding:1px 6px;font-weight:700;" title="Delivery Challan #${esc(i.challan_number)} raised — Delivered">🚚 DC #${esc(i.challan_number)} • Delivered</span>`
-            : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;font-size:10px;padding:1px 7px;" title="Delivery Challan not raised yet">DC Pending</span>`;
-
-          return `
-          <tr>
-            <td>
-              <span class="badge badge-purple">${esc(i.invoice_number || 'N/A')}</span>
-              ${i.is_custom ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;text-transform:uppercase;">${esc(i.custom_type || 'Custom')}</span>` : ''}
-              ${i.is_manual_number ? `<span class="badge badge-warning" style="margin-left:4px;font-size:9.5px;" title="Manual Invoice # Override">Manual</span>` : ''}
-              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
-                ${!i.is_custom ? dcDeliveryBadge : (hasDc ? dcDeliveryBadge : '')}
-                <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;">${pTypeLabel}</span>
-                <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;color:var(--primary);border-color:rgba(99,102,241,0.35);" title="Series: ${esc(i.series_key || 'all::all')}">${esc(bTypeLabel)}</span>
-              </div>
-            </td>
-            <td><span class="badge badge-outline" style="font-weight:600;">${esc(i.company_name || 'Main')}</span></td>
-            <td>${formatDate(i.invoice_date)}</td>
-            <td>
-              <div style="font-weight:600;color:var(--text1);">${esc(i.customer_name || 'Counter Customer')}</div>
-              ${custPhone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(custPhone)}</div>` : ''}
-            </td>
-            <td>${renderItemsSummaryChipsHtml(i.items_summary, activeHighlightQ)}</td>
-            <td style="font-weight:700;color:var(--text1);">
-              ${formatCurrency(grand)}
-              ${parseFloat(i.discount_amount || 0) > 0 ? `<div style="font-size:10.5px;color:var(--warning);font-weight:600;">(-${formatCurrency(i.discount_amount)} disc)</div>` : ''}
-            </td>
-            <td style="font-weight:700;color:var(--success);">${formatCurrency(paid)}</td>
-            <td style="font-weight:700;color:${pending > 0 ? 'var(--danger)' : 'var(--success)'};">
-              ${formatCurrency(pending)}
-            </td>
-            <td>
-              <span class="badge ${isPaid ? 'badge-success' : (paid > 0 ? 'badge-warning' : 'badge-danger')}">
-                ${isPaid ? 'Fully Paid ✅' : (paid > 0 ? 'Part Paid ⏳' : 'Unpaid ⚠️')}
-              </span>
-              ${i.return_count > 0 ? `<span class="badge badge-danger" style="margin-left:4px;background:#dc3545;color:#fff;" title="Total refunded: ₹${parseFloat(i.total_refunded || 0).toFixed(2)}">↩️ Returned (${i.return_count})</span>` : ''}
-            </td>
-            <td>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${hasInvoiceNo ? `<button class="btn btn-sm btn-info printInvFromInvBtn" data-saleid="${i.sale_id}">🧾 Print Tax Invoice</button>` : ''}
-                ${showPrintDcBtn ? `<button class="btn btn-sm btn-primary printDcFromInvBtn" data-saleid="${i.sale_id}">🚚 Print DC</button>` : ''}
-                ${showRaiseDcBtn ? (
-                  (isEligibleForDc || isSuper) ? `
-                    <button class="btn btn-sm btn-success raiseDcFromInvBtn" data-sale='${JSON.stringify({ id: i.sale_id, customer_name: i.customer_name, cell_phone: custPhone, grand_total: grand, paid_amount: paid, company_id: i.company_id, sale_date: i.invoice_date, invoice_number: i.invoice_number }).replace(/'/g, "&apos;")}' style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:700;" title="${(!isEligibleForDc && isSuper) ? `Superadmin Override: Pending Balance of ${formatCurrency(pending)} (> ₹10,000)` : 'Generate Delivery Challan'}">
-                      🚚 Raise DC${(!isEligibleForDc && isSuper) ? ' (Superadmin)' : ''}
-                    </button>
-                  ` : `
-                    <button class="btn btn-sm btn-outline-danger" disabled title="Cannot issue Delivery Challan: Outstanding balance of ${formatCurrency(pending)} exceeds ₹10,000 threshold. (Only Superadmin can bypass)" style="cursor:not-allowed;opacity:0.75;font-weight:600;font-size:11.5px;">
-                      🔒 DC Locked (Bal: ${formatCurrency(pending)})
-                    </button>
-                  `
-                ) : ''}
-                ${pending > 0 ? `<button class="btn btn-sm btn-success recordPayInvBtn" data-saleid="${i.sale_id}">💳 Record Payment</button>` : ''}
-                ${isSuper ? `<button class="btn btn-sm btn-warning editInvBtn" data-invid="${i.id}" data-saleid="${i.sale_id || ''}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Tax Invoice (Superadmin Only)">✏️ Edit Invoice</button>` : ''}
-                ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-outline-warning editDcFromInvBtn" data-saleid="${i.sale_id}" style="font-weight:700;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
-                ${isSuper ? `<button class="btn btn-sm btn-danger deleteInvBtn" data-invid="${i.id}" data-invno="${esc(i.invoice_number)}">🗑️ Delete</button>` : ''}
-              </div>
-            </td>
-          </tr>
-        `;
-        },
-        onRender: () => {
-          const tbody = document.getElementById("invTableBody");
-          if (!tbody) return;
-
-          tbody.querySelectorAll(".editInvBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              openEditInvoiceModal(btn.dataset.invid, btn.dataset.saleid, () => loadInvoicesSubTab());
-            });
-          });
-
-          tbody.querySelectorAll(".editDcFromInvBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              openEditDcModal(btn.dataset.saleid, () => loadInvoicesSubTab());
-            });
-          });
-
-          tbody.querySelectorAll(".raiseDcFromInvBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const saleObj = JSON.parse(btn.dataset.sale);
-              openRaiseDcModal(saleObj, () => loadInvoicesSubTab());
-            });
-          });
-          tbody.querySelectorAll(".printInvFromInvBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const sId = btn.dataset.saleid;
-              if (!sId) return;
-              const printWin = window.open('', '_blank', 'width=950,height=1050');
-              if (printWin) {
-                try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#4f46e5;'><h2>⏳ Loading Tax Invoice...</h2></body></html>"); } catch (e) { }
-              }
-              setButtonLoading(btn, true, "Loading...");
-              try {
-                const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
-                const d = await r.json();
-                if (d.success) {
-                  if (d.sale && d.sale.is_custom) {
-                    printCustomInvoice(d.sale, d.items, printWin);
-                  } else {
-                    printTaxInvoice(d.sale, d.items, d.payments, d.returns, printWin);
-                  }
-                } else {
-                  if (printWin) printWin.close();
-                  showToast("Failed to fetch Invoice details", "error");
-                }
-              } catch (e) {
-                if (printWin) printWin.close();
-                showToast("Failed to fetch Invoice details", "error");
-              } finally {
-                setButtonLoading(btn, false);
-              }
-            });
-          });
-
-          tbody.querySelectorAll(".printDcFromInvBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const sId = btn.dataset.saleid;
-              if (!sId) return;
-              const printWin = window.open('', '_blank', 'width=900,height=1000');
-              if (printWin) {
-                try { printWin.document.write("<html><body style='font-family:sans-serif;text-align:center;padding:50px;color:#15803d;'><h2>⏳ Loading Delivery Challan...</h2></body></html>"); } catch (e) { }
-              }
-              setButtonLoading(btn, true, "Loading...");
-              try {
-                const r = await fetch(`${API_BASE}/sales?action=get-details&id=${sId}`, { headers: authHeaders() });
-                const d = await r.json();
-                if (d.success) {
-                  printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
-                } else {
-                  if (printWin) printWin.close();
-                  showToast("Failed to fetch DC details", "error");
-                }
-              } catch (e) {
-                if (printWin) printWin.close();
-                showToast("Failed to fetch DC details", "error");
-              } finally {
-                setButtonLoading(btn, false);
-              }
-            });
-          });
-
-          tbody.querySelectorAll(".recordPayInvBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              openRecordPaymentModal(btn.dataset.saleid, () => loadInvoicesSubTab());
-            });
-          });
-
-          tbody.querySelectorAll(".deleteInvBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const invId = btn.dataset.invid;
-              const invNo = btn.dataset.invno;
-              if (!invId) return;
-              if (!confirm(`Are you sure you want to delete Invoice ${invNo}?\nRemaining invoices will be automatically re-sequenced based on previous invoices.`)) return;
-
-              setButtonLoading(btn, true, "Deleting...");
-              try {
-                const res = await fetch(`${API_BASE}/sales?action=delete-invoice&id=${invId}`, {
-                  method: "POST",
-                  headers: authHeaders()
-                });
-                const data = await res.json();
-                if (data.success) {
-                  showToast(data.message || "Invoice deleted and re-sequenced successfully!", "success");
-                  loadInvoicesSubTab();
-                } else {
-                  showToast(data.error || "Failed to delete invoice", "error");
-                  setButtonLoading(btn, false);
-                }
-              } catch (err) {
-                showToast("Delete invoice error: " + err.message, "error");
-                setButtonLoading(btn, false);
-              }
-            });
-          });
-        }
-      });
-    }
-
-    renderInvoicesFn = renderInvoicesTable;
-    populateProductSkuDatalist();
-    renderInvoicesTable(document.getElementById("invSearchInp")?.value || "");
-    updateGlobalProductBuyerSummary();
-    document.getElementById("invSearchInp")?.addEventListener("input", (e) => renderInvoicesTable(e.target.value));
-    document.getElementById("btnCreateCustomInvoice")?.addEventListener("click", function () {
-      const btn = this;
-      if (btn.disabled) return;
-      setButtonLoading(btn, true, "Loading...");
-      setTimeout(() => {
-        try {
-          openCustomInvoiceModal(() => loadInvoicesSubTab());
-        } catch (err) {
-          console.error("Custom invoice modal error:", err);
-          showToast("Failed to open modal: " + err.message, "error");
-        } finally {
-          setTimeout(() => setButtonLoading(btn, false), 350);
-        }
-      }, 50);
-    });
-
+    await Promise.allSettled([
+      pendingDcsPager.reload(1),
+      invPager.reload(1)
+    ]);
   } catch (err) {
     showToast("Fetch invoices error: " + err.message, "error");
   }
@@ -10686,34 +10765,29 @@ async function loadPaymentReceiptsSubTab() {
   `;
 
   try {
-    const res = await fetch(`${API_BASE}/sales?action=receipts-list&company_id=${compId}`, { headers: authHeaders() });
-    const data = await res.json();
-    if (!data.success || !data.receipts) return;
+    let receiptsSearchTimer = null;
 
-    const allReceipts = data.receipts || [];
-    function renderReceiptsTable(filterText = "") {
-      const query = filterText.toLowerCase().trim();
-      const filtered = query ? allReceipts.filter(r => {
-        const rcptNo = String(r.receipt_number || ('RCP-' + String(r.id).padStart(3, '0'))).toLowerCase();
-        const invNo = String(r.invoice_number || ('DC #' + (r.challan_number || r.sale_id))).toLowerCase();
-        const cust = String(r.customer_name || "").toLowerCase();
-        const comp = String(r.company_name || "").toLowerCase();
-        const mode = String(r.payment_mode || "").toLowerCase();
-        const notes = String(r.notes || r.transaction_ref || "").toLowerCase();
-        return rcptNo.includes(query) || invNo.includes(query) || cust.includes(query) || comp.includes(query) || mode.includes(query) || notes.includes(query);
-      }) : allReceipts;
+    const receiptsPager = window.createServerPagedTable({
+      tbody: "receiptsTableBody",
+      paginationContainer: "receiptsPagination",
+      infoContainer: "receiptsInfo",
+      pageSize: 10,
+      emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No payment receipts found.</td></tr>`,
+      fetchPage: async (page, limit, signal) => {
+        const q = (document.getElementById("receiptsSearchInp")?.value || "").trim();
+        const res = await fetch(`${API_BASE}/sales?action=receipts-list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed to fetch payment receipts");
+        return {
+          items: data.receipts || [],
+          total: data.pagination?.total ?? (data.receipts || []).length,
+          meta: data
+        };
+      },
+      renderRow: (r) => {
+        const amt = parseFloat(r.amount || 0);
 
-      window.renderPaginatedTable({
-        data: filtered,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "receiptsTableBody",
-        paginationContainer: "receiptsPagination",
-        infoContainer: "receiptsInfo",
-        renderRow: (r) => {
-          const amt = parseFloat(r.amount || 0);
-
-          return `
+        return `
           <tr>
             <td><span class="badge badge-purple" style="font-weight:700;">${esc(r.receipt_number || ('RCP-' + String(r.id).padStart(3, '0')))}</span></td>
             <td><span class="badge badge-info">${esc(r.invoice_number || ('DC #' + (r.challan_number || r.sale_id)))}</span></td>
@@ -10734,59 +10808,62 @@ async function loadPaymentReceiptsSubTab() {
             </td>
           </tr>
         `;
-        },
-        onRender: () => {
-          const tbody = document.getElementById("receiptsTableBody");
-          if (!tbody) return;
+      },
+      onRender: () => {
+        const tbody = document.getElementById("receiptsTableBody");
+        if (!tbody) return;
 
-          tbody.querySelectorAll(".printReceiptBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const item = JSON.parse(btn.dataset.item);
-              let returnsArr = [];
-              if (item.sale_id) {
-                try {
-                  const detailsRes = await fetch(`${API_BASE}/sales?action=get-details&id=${item.sale_id}`, { headers: authHeaders() });
-                  const detailsData = await detailsRes.json();
-                  if (detailsData.success && detailsData.returns) {
-                    returnsArr = detailsData.returns;
-                  }
-                } catch (e) { }
-              }
-              printPaymentReceipt(item, returnsArr);
-            });
-          });
-
-          tbody.querySelectorAll(".deleteRcptBtn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              const rcptId = btn.dataset.rcptid;
-              const rcptNo = btn.dataset.rcptno;
-              const amt = btn.dataset.amt;
-              if (!rcptId) return;
-              if (!confirm(`Are you sure you want to delete Payment Receipt ${rcptNo} (Amount: ₹${amt})?\nRemaining payment receipts will be automatically re-sequenced and customer pending balance recalculated.`)) return;
-
+        tbody.querySelectorAll(".printReceiptBtn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const item = JSON.parse(btn.dataset.item);
+            let returnsArr = [];
+            if (item.sale_id) {
               try {
-                const res = await fetch(`${API_BASE}/sales?action=delete-payment&id=${rcptId}`, {
-                  method: "POST",
-                  headers: authHeaders()
-                });
-                const data = await res.json();
-                if (data.success) {
-                  showToast(data.message || "Payment receipt deleted successfully!", "success");
-                  loadPaymentReceiptsSubTab();
-                } else {
-                  showToast(data.error || "Failed to delete payment receipt", "error");
+                const detailsRes = await fetch(`${API_BASE}/sales?action=get-details&id=${item.sale_id}`, { headers: authHeaders() });
+                const detailsData = await detailsRes.json();
+                if (detailsData.success && detailsData.returns) {
+                  returnsArr = detailsData.returns;
                 }
-              } catch (err) {
-                showToast("Delete receipt error: " + err.message, "error");
-              }
-            });
+              } catch (e) { }
+            }
+            printPaymentReceipt(item, returnsArr);
           });
-        }
-      });
-    }
+        });
 
-    renderReceiptsTable();
-    document.getElementById("receiptsSearchInp")?.addEventListener("input", (e) => renderReceiptsTable(e.target.value));
+        tbody.querySelectorAll(".deleteRcptBtn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const rcptId = btn.dataset.rcptid;
+            const rcptNo = btn.dataset.rcptno;
+            const amt = btn.dataset.amt;
+            if (!rcptId) return;
+            if (!confirm(`Are you sure you want to delete Payment Receipt ${rcptNo} (Amount: ₹${amt})?\nRemaining payment receipts will be automatically re-sequenced and customer pending balance recalculated.`)) return;
+
+            try {
+              const res = await fetch(`${API_BASE}/sales?action=delete-payment&id=${rcptId}`, {
+                method: "POST",
+                headers: authHeaders()
+              });
+              const data = await res.json();
+              if (data.success) {
+                showToast(data.message || "Payment receipt deleted successfully!", "success");
+                receiptsPager.reload(receiptsPager.getCurrentPage());
+              } else {
+                showToast(data.error || "Failed to delete payment receipt", "error");
+              }
+            } catch (err) {
+              showToast("Delete receipt error: " + err.message, "error");
+            }
+          });
+        });
+      }
+    });
+
+    document.getElementById("receiptsSearchInp")?.addEventListener("input", () => {
+      clearTimeout(receiptsSearchTimer);
+      receiptsSearchTimer = setTimeout(() => receiptsPager.reload(1), 250);
+    });
+
+    await receiptsPager.reload(1);
 
   } catch (err) {
     showToast("Fetch payment receipts error: " + err.message, "error");
@@ -11026,194 +11103,191 @@ async function loadReturnsSubTab() {
 
   const searchInp = document.getElementById("returnSearchInp");
   const btnSearch = document.getElementById("btnSearchSoldItems");
-  const tbodySold = document.getElementById("soldItemsTableBody");
+  let soldSearchTimer = null;
 
-  const executeSearch = async (queryStr = null) => {
-    const q = queryStr !== null ? queryStr : (searchInp.value || "").trim();
-    tbodySold.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;"><div class="spinner"></div> Fetching sold items...</td></tr>`;
+  const returnsHistoryPager = window.createServerPagedTable({
+    tbody: "returnsHistoryTableBody",
+    paginationContainer: "returnsHistoryPagination",
+    infoContainer: "returnsHistoryInfo",
+    pageSize: 10,
+    emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No product returns recorded yet.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const rRes = await fetch(`${API_BASE}/sales?action=list-returns&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+      const rData = await rRes.json();
+      if (!rData.success) throw new Error(rData.error || "Failed to fetch returns history");
+      return {
+        items: rData.returns || [],
+        total: rData.pagination?.total ?? (rData.returns || []).length,
+        meta: rData
+      };
+    },
+    renderRow: (r) => {
+      const cash = parseFloat(r.cash_amount || 0);
+      const upi = parseFloat(r.upi_amount || 0);
+      const bank = parseFloat(r.bank_amount || 0);
+      const refundTotal = parseFloat(r.refund_amount || 0);
 
-    try {
-      const res = await fetch(`${API_BASE}/sales?action=search-sold-items&q=${encodeURIComponent(q)}&company_id=${compId}`, { headers: authHeaders() });
+      const breakdownParts = [];
+      if (cash > 0) breakdownParts.push(`💵 Cash: ₹${cash.toFixed(2)}`);
+      if (upi > 0) breakdownParts.push(`📱 UPI: ₹${upi.toFixed(2)} ${r.upi_ref ? `(Ref: ${esc(r.upi_ref)})` : ''}`);
+      if (bank > 0) breakdownParts.push(`🏦 Bank: ₹${bank.toFixed(2)} ${r.bank_ref ? `(Ref: ${esc(r.bank_ref)})` : ''}`);
+
+      return `
+        <tr>
+          <td><span class="badge badge-danger" style="font-weight:700;">${esc(r.return_number)}</span></td>
+          <td><span class="badge badge-outline">${esc(r.company_name || 'Main')}</span></td>
+          <td>${formatDate(r.return_date || r.created_at)}</td>
+          <td>
+            <div style="font-weight:600;">${esc(r.customer_name || 'Customer')}</div>
+            <div style="font-size:11px;color:var(--text3);">${esc(r.customer_phone || '')}</div>
+          </td>
+          <td>
+            <div style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</div>
+            ${r.serial_number ? `<div style="font-size:11px;color:var(--text3);">S/N: ${esc(r.serial_number)}</div>` : ''}
+          </td>
+          <td style="font-weight:700;color:var(--danger);">${r.quantity_returned}</td>
+          <td>
+            <div style="font-weight:700;color:var(--text1);">${formatCurrency(refundTotal)}</div>
+            <div style="font-size:11px;color:var(--text3);">${breakdownParts.join('<br>') || 'Direct Refund'}</div>
+          </td>
+          <td style="font-size:12px;max-width:180px;">${esc(r.reason || 'N/A')}</td>
+          <td>
+            <button class="btn btn-sm btn-primary printReturnReceiptBtn" data-id="${r.id}">
+              🖨️ Print Receipts (2 Copies)
+            </button>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: () => {
+      const tb = document.getElementById("returnsHistoryTableBody");
+      if (!tb) return;
+      tb.querySelectorAll(".printReturnReceiptBtn").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const retId = btn.dataset.id;
+          setButtonLoading(btn, true, "Loading...");
+          try {
+            const res = await fetch(`${API_BASE}/sales?action=get-return-details&id=${retId}`, { headers: authHeaders() });
+            const data = await res.json();
+            if (data.success) {
+              printSalesReturnReceipt(data.return_data, data.sale_data, data.product_data, data.company_data);
+            } else {
+              showToast("Failed to fetch return details for printing", "error");
+            }
+          } catch (e) {
+            showToast("Print error: " + e.message, "error");
+          } finally {
+            setButtonLoading(btn, false);
+          }
+        });
+      });
+    }
+  });
+
+  const soldItemsPager = window.createServerPagedTable({
+    tbody: "soldItemsTableBody",
+    paginationContainer: "soldItemsPagination",
+    infoContainer: "soldItemsInfo",
+    pageSize: 10,
+    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3);">No sold items found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const q = (searchInp?.value || "").trim();
+      const res = await fetch(`${API_BASE}/sales?action=search-sold-items&q=${encodeURIComponent(q)}&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success || !data.items) {
-        tbodySold.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text3);">No sold items found.</td></tr>`;
-        return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch sold items");
+      return {
+        items: data.items || [],
+        total: data.pagination?.total ?? (data.items || []).length,
+        meta: data
+      };
+    },
+    renderRow: (item) => {
+      const daysSinceSale = getDaysSinceSale(item.sale_date);
+      const isEligible = daysSinceSale <= 10;
+      const isAlreadyReturned = (item.is_returned || (item.returned_qty && item.returned_qty >= item.quantity));
+
+      let actionHtml = '';
+      if (isAlreadyReturned) {
+        actionHtml = `
+          <button class="btn btn-sm btn-secondary opacity-75" disabled title="This product item has already been returned" style="cursor:not-allowed;">
+            ↩️ Returned ${item.return_number ? `(#${esc(item.return_number)})` : ''}
+          </button>
+        `;
+      } else if (isEligible) {
+        actionHtml = `
+          <button class="btn btn-sm btn-danger initReturnBtn" data-item='${JSON.stringify(item).replace(/'/g, "&apos;")}' title="Purchased ${daysSinceSale} days ago (${10 - daysSinceSale} days remaining in return window)">
+            ↩️ Initiate Return
+          </button>
+        `;
+      } else if (isSuper) {
+        actionHtml = `
+          <button class="btn btn-sm btn-warning initReturnBtn" data-item='${JSON.stringify(item).replace(/'/g, "&apos;")}' style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border:none;font-weight:700;" title="Purchased ${daysSinceSale} days ago (>10 days limit). Superadmin authorized override.">
+            👑 Override Return (${daysSinceSale}d)
+          </button>
+        `;
+      } else {
+        actionHtml = `
+          <span class="badge" style="background:#fee2e2;color:#991b1b;border:1px solid #fecaca;padding:5px 8px;font-size:11px;font-weight:700;display:inline-block;" title="Return period expired (${daysSinceSale} days since purchase. Eligible only within 10 days). Only Superadmin can authorize returns after 10 days.">
+            🚫 Return Expired (${daysSinceSale}d ago)
+          </span>
+        `;
       }
 
-      window.renderPaginatedTable({
-        data: data.items,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "soldItemsTableBody",
-        paginationContainer: "soldItemsPagination",
-        infoContainer: "soldItemsInfo",
-        renderRow: (item) => {
-          const daysSinceSale = getDaysSinceSale(item.sale_date);
-          const isEligible = daysSinceSale <= 10;
-          const isAlreadyReturned = (item.is_returned || (item.returned_qty && item.returned_qty >= item.quantity));
-
-          let actionHtml = '';
-          if (isAlreadyReturned) {
-            actionHtml = `
-              <button class="btn btn-sm btn-secondary opacity-75" disabled title="This product item has already been returned" style="cursor:not-allowed;">
-                ↩️ Returned ${item.return_number ? `(#${esc(item.return_number)})` : ''}
-              </button>
-            `;
-          } else if (isEligible) {
-            actionHtml = `
-              <button class="btn btn-sm btn-danger initReturnBtn" data-item='${JSON.stringify(item).replace(/'/g, "&apos;")}' title="Purchased ${daysSinceSale} days ago (${10 - daysSinceSale} days remaining in return window)">
-                ↩️ Initiate Return
-              </button>
-            `;
-          } else if (isSuper) {
-            actionHtml = `
-              <button class="btn btn-sm btn-warning initReturnBtn" data-item='${JSON.stringify(item).replace(/'/g, "&apos;")}' style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#fff;border:none;font-weight:700;" title="Purchased ${daysSinceSale} days ago (>10 days limit). Superadmin authorized override.">
-                👑 Override Return (${daysSinceSale}d)
-              </button>
-            `;
-          } else {
-            actionHtml = `
-              <span class="badge" style="background:#fee2e2;color:#991b1b;border:1px solid #fecaca;padding:5px 8px;font-size:11px;font-weight:700;display:inline-block;" title="Return period expired (${daysSinceSale} days since purchase. Eligible only within 10 days). Only Superadmin can authorize returns after 10 days.">
-                🚫 Return Expired (${daysSinceSale}d ago)
-              </span>
-            `;
+      return `
+        <tr>
+          <td><span class="badge badge-purple">#${esc(item.invoice_number || item.challan_number || item.sale_id)}</span></td>
+          <td><span class="badge badge-outline">${esc(item.company_name || 'Main')}</span></td>
+          <td>
+            <div style="font-weight:600;">${formatDate(item.sale_date)}</div>
+            <div style="font-size:10.5px;color:${isEligible ? 'var(--success)' : 'var(--danger)'};font-weight:700;margin-top:2px;">
+              ${daysSinceSale === 0 ? 'Today (Eligible)' : (isEligible ? `${daysSinceSale}d ago (Eligible)` : `${daysSinceSale}d ago (Expired)`)}
+            </div>
+          </td>
+          <td>
+            <div style="font-weight:600;">${esc(item.customer_name || 'Counter Customer')}</div>
+            <div style="font-size:11px;color:var(--text3);">${esc(item.cell_phone || '')}</div>
+          </td>
+          <td>
+            <div style="font-weight:600;color:var(--primary);">${esc(item.product_name || 'Product')}</div>
+            ${item.serial_number ? `<div style="font-size:11px;color:var(--text3);">S/N: ${esc(item.serial_number)}</div>` : ''}
+          </td>
+          <td style="font-weight:700;">${item.quantity}</td>
+          <td>${formatCurrency(item.rate)}</td>
+          <td>${actionHtml}</td>
+        </tr>
+      `;
+    },
+    onRender: () => {
+      const tb = document.getElementById("soldItemsTableBody");
+      if (!tb) return;
+      tb.querySelectorAll(".initReturnBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const itemData = JSON.parse(btn.dataset.item);
+          const daysSince = getDaysSinceSale(itemData.sale_date);
+          if (daysSince > 10 && !isSuper) {
+            return showToast(`🚫 Cannot process return: Product was purchased ${daysSince} days ago (Policy: 10 days). Only Superadmin can authorize returns beyond 10 days.`, "error");
           }
-
-          return `
-          <tr>
-            <td><span class="badge badge-purple">#${esc(item.invoice_number || item.challan_number || item.sale_id)}</span></td>
-            <td><span class="badge badge-outline">${esc(item.company_name || 'Main')}</span></td>
-            <td>
-              <div style="font-weight:600;">${formatDate(item.sale_date)}</div>
-              <div style="font-size:10.5px;color:${isEligible ? 'var(--success)' : 'var(--danger)'};font-weight:700;margin-top:2px;">
-                ${daysSinceSale === 0 ? 'Today (Eligible)' : (isEligible ? `${daysSinceSale}d ago (Eligible)` : `${daysSinceSale}d ago (Expired)`)}
-              </div>
-            </td>
-            <td>
-              <div style="font-weight:600;">${esc(item.customer_name || 'Counter Customer')}</div>
-              <div style="font-size:11px;color:var(--text3);">${esc(item.cell_phone || '')}</div>
-            </td>
-            <td>
-              <div style="font-weight:600;color:var(--primary);">${esc(item.product_name || 'Product')}</div>
-              ${item.serial_number ? `<div style="font-size:11px;color:var(--text3);">S/N: ${esc(item.serial_number)}</div>` : ''}
-            </td>
-            <td style="font-weight:700;">${item.quantity}</td>
-            <td>${formatCurrency(item.rate)}</td>
-            <td>${actionHtml}</td>
-          </tr>
-        `;
-        },
-        onRender: () => {
-          const tb = document.getElementById("soldItemsTableBody");
-          if (!tb) return;
-          tb.querySelectorAll(".initReturnBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const itemData = JSON.parse(btn.dataset.item);
-              const daysSince = getDaysSinceSale(itemData.sale_date);
-              if (daysSince > 10 && !isSuper) {
-                return showToast(`🚫 Cannot process return: Product was purchased ${daysSince} days ago (Policy: 10 days). Only Superadmin can authorize returns beyond 10 days.`, "error");
-              }
-              openReturnProductModal(itemData, () => {
-                loadReturnsSubTab();
-              });
-            });
-          });
-        }
-      });
-
-    } catch (err) {
-      tbodySold.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--danger);padding:16px;">Search error: ${err.message}</td></tr>`;
-    }
-  };
-
-  btnSearch.addEventListener("click", () => executeSearch());
-  searchInp.addEventListener("keyup", (e) => { if (e.key === "Enter") executeSearch(); });
-
-  // Auto-fetch all sold items by default on initial page load
-  executeSearch("");
-
-  // Load Recent Returns History
-  try {
-    const rRes = await fetch(`${API_BASE}/sales?action=list-returns&company_id=${compId}`, { headers: authHeaders() });
-    const rData = await rRes.json();
-    const tbodyRet = document.getElementById("returnsHistoryTableBody");
-    if (!tbodyRet) return;
-
-    if (!rData.success || !rData.returns || rData.returns.length === 0) {
-      tbodyRet.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No product returns recorded yet.</td></tr>`;
-      return;
-    }
-
-    window.renderPaginatedTable({
-      data: rData.returns,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "returnsHistoryTableBody",
-      paginationContainer: "returnsHistoryPagination",
-      infoContainer: "returnsHistoryInfo",
-      renderRow: (r) => {
-        const cash = parseFloat(r.cash_amount || 0);
-        const upi = parseFloat(r.upi_amount || 0);
-        const bank = parseFloat(r.bank_amount || 0);
-        const refundTotal = parseFloat(r.refund_amount || 0);
-
-        const breakdownParts = [];
-        if (cash > 0) breakdownParts.push(`💵 Cash: ₹${cash.toFixed(2)}`);
-        if (upi > 0) breakdownParts.push(`📱 UPI: ₹${upi.toFixed(2)} ${r.upi_ref ? `(Ref: ${esc(r.upi_ref)})` : ''}`);
-        if (bank > 0) breakdownParts.push(`🏦 Bank: ₹${bank.toFixed(2)} ${r.bank_ref ? `(Ref: ${esc(r.bank_ref)})` : ''}`);
-
-        return `
-          <tr>
-            <td><span class="badge badge-danger" style="font-weight:700;">${esc(r.return_number)}</span></td>
-            <td><span class="badge badge-outline">${esc(r.company_name || 'Main')}</span></td>
-            <td>${formatDate(r.return_date || r.created_at)}</td>
-            <td>
-              <div style="font-weight:600;">${esc(r.customer_name || 'Customer')}</div>
-              <div style="font-size:11px;color:var(--text3);">${esc(r.customer_phone || '')}</div>
-            </td>
-            <td>
-              <div style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</div>
-              ${r.serial_number ? `<div style="font-size:11px;color:var(--text3);">S/N: ${esc(r.serial_number)}</div>` : ''}
-            </td>
-            <td style="font-weight:700;color:var(--danger);">${r.quantity_returned}</td>
-            <td>
-              <div style="font-weight:700;color:var(--text1);">${formatCurrency(refundTotal)}</div>
-              <div style="font-size:11px;color:var(--text3);">${breakdownParts.join('<br>') || 'Direct Refund'}</div>
-            </td>
-            <td style="font-size:12px;max-width:180px;">${esc(r.reason || 'N/A')}</td>
-            <td>
-              <button class="btn btn-sm btn-primary printReturnReceiptBtn" data-id="${r.id}">
-                🖨️ Print Receipts (2 Copies)
-              </button>
-            </td>
-          </tr>
-        `;
-      },
-      onRender: () => {
-        const tb = document.getElementById("returnsHistoryTableBody");
-        if (!tb) return;
-        tb.querySelectorAll(".printReturnReceiptBtn").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            const retId = btn.dataset.id;
-            setButtonLoading(btn, true, "Loading...");
-            try {
-              const res = await fetch(`${API_BASE}/sales?action=get-return-details&id=${retId}`, { headers: authHeaders() });
-              const data = await res.json();
-              if (data.success) {
-                printSalesReturnReceipt(data.return_data, data.sale_data, data.product_data, data.company_data);
-              } else {
-                showToast("Failed to fetch return details for printing", "error");
-              }
-            } catch (e) {
-              showToast("Print error: " + e.message, "error");
-            } finally {
-              setButtonLoading(btn, false);
-            }
+          openReturnProductModal(itemData, () => {
+            soldItemsPager.reload(soldItemsPager.getCurrentPage());
+            returnsHistoryPager.reload(1);
           });
         });
-      }
-    });
+      });
+    }
+  });
 
+  btnSearch?.addEventListener("click", () => soldItemsPager.reload(1));
+  searchInp?.addEventListener("input", () => {
+    clearTimeout(soldSearchTimer);
+    soldSearchTimer = setTimeout(() => soldItemsPager.reload(1), 250);
+  });
+  searchInp?.addEventListener("keyup", (e) => { if (e.key === "Enter") { clearTimeout(soldSearchTimer); soldItemsPager.reload(1); } });
+
+  try {
+    await Promise.allSettled([
+      soldItemsPager.reload(1),
+      returnsHistoryPager.reload(1)
+    ]);
   } catch (err) {
     showToast("Fetch returns history error: " + err.message, "error");
   }

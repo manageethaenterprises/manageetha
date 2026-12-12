@@ -457,6 +457,202 @@ window.renderPaginatedTable = function(optionsOrData, argRenderRow, argPageSize,
   }
 };
 
+/**
+ * Lookahead-1 Server-Side Paged Table Engine:
+ * - Initially loads Page 1 (e.g. 10 rows).
+ * - Once rendered, silently prefetches ONLY Page 2 (next 10 rows) in background and STOPS.
+ * - Navigating to Page N displays immediately if prefetched, then prefetches ONLY Page N+1 and STOPS.
+ * - Changing search/filters/sorting aborts stale prefetches and resets cleanly to Page 1.
+ */
+window.createServerPagedTable = function(config = {}) {
+  const pageSize = Math.max(1, parseInt(config.pageSize, 10) || 10);
+  const state = {
+    generation: 0,
+    currentPage: 1,
+    total: 0,
+    lastMeta: null,
+    cache: new Map(), // page -> { items, total, meta }
+    inflight: new Map() // page -> { promise, controller }
+  };
+
+  function getEl(target) {
+    if (!target) return null;
+    return typeof target === "string"
+      ? (document.getElementById(target) || document.querySelector(target))
+      : target;
+  }
+
+  function abortUnusedPrefetches(keepPage) {
+    for (const [pg, entry] of state.inflight.entries()) {
+      if (pg !== keepPage) {
+        try { entry.controller.abort(); } catch (_) {}
+        state.inflight.delete(pg);
+      }
+    }
+  }
+
+  function reset() {
+    state.generation++;
+    abortUnusedPrefetches(-1);
+    state.cache.clear();
+    state.inflight.clear();
+    state.currentPage = 1;
+  }
+
+  function fetchOrJoinPage(pageNum, gen) {
+    if (state.cache.has(pageNum)) {
+      return Promise.resolve(state.cache.get(pageNum));
+    }
+    if (state.inflight.has(pageNum)) {
+      return state.inflight.get(pageNum).promise;
+    }
+
+    const controller = new AbortController();
+    const promise = (async () => {
+      try {
+        const res = await config.fetchPage(pageNum, pageSize, controller.signal);
+        if (gen !== state.generation || controller.signal.aborted) {
+          return null;
+        }
+        const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+        const total = res && typeof res.total === "number"
+          ? res.total
+          : (res?.pagination?.total ?? items.length);
+        const normalized = { items, total, meta: res };
+        state.cache.set(pageNum, normalized);
+        return normalized;
+      } finally {
+        const cur = state.inflight.get(pageNum);
+        if (cur && cur.controller === controller) {
+          state.inflight.delete(pageNum);
+        }
+      }
+    })();
+
+    state.inflight.set(pageNum, { promise, controller });
+    return promise;
+  }
+
+  function scheduleNextPrefetch(curPage, totalPages, gen) {
+    const nextPage = curPage + 1;
+    if (nextPage > totalPages) return;
+    if (state.cache.has(nextPage) || state.inflight.has(nextPage)) return;
+
+    setTimeout(() => {
+      if (gen !== state.generation || state.currentPage !== curPage) return;
+      if (state.cache.has(nextPage) || state.inflight.has(nextPage)) return;
+      fetchOrJoinPage(nextPage, gen).catch(() => {});
+    }, 80);
+  }
+
+  function renderResolvedPage(resolved, curPage, gen) {
+    if (!resolved || gen !== state.generation) return;
+    const tbodyEl = getEl(config.tbody);
+    const pagEl = getEl(config.paginationContainer);
+    const infoEl = getEl(config.infoContainer);
+    if (!tbodyEl) return;
+
+    const { items, total, meta } = resolved;
+    state.total = total;
+    state.lastMeta = meta;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.max(1, Math.min(curPage, totalPages));
+    state.currentPage = safePage;
+
+    if (typeof config.onDataLoaded === "function") {
+      config.onDataLoaded(meta, items, safePage, total);
+    }
+
+    if (total === 0 || items.length === 0) {
+      tbodyEl.innerHTML = config.emptyHtml || `<tr><td colspan="100" style="text-align:center;padding:24px;color:var(--text3);">No records found.</td></tr>`;
+      if (pagEl) pagEl.innerHTML = "";
+      if (infoEl) infoEl.innerHTML = `<span style="font-size:12px;color:var(--text3);font-weight:500;">Showing 0 entries</span>`;
+      if (typeof config.onRender === "function") config.onRender([], safePage, meta);
+      return;
+    }
+
+    const startIdx = (safePage - 1) * pageSize;
+    const endIdx = Math.min(total, startIdx + items.length);
+
+    tbodyEl.innerHTML = items.map((item, i) => config.renderRow(item, startIdx + i, meta)).join("");
+
+    if (infoEl) {
+      infoEl.innerHTML = `<span style="font-size:12px;color:var(--text3);font-weight:500;">Showing <strong>${startIdx + 1}</strong> to <strong>${endIdx}</strong> of <strong>${total}</strong> entries</span>`;
+    }
+
+    if (pagEl) {
+      renderPagination(pagEl, safePage, totalPages, (newPage) => {
+        goToPage(newPage);
+      });
+    }
+
+    if (typeof config.onRender === "function") {
+      config.onRender(items, safePage, meta);
+    }
+
+    // Strict 1-page lookahead in background, then STOP until user advances
+    scheduleNextPrefetch(safePage, totalPages, gen);
+  }
+
+  async function goToPage(pageNum = 1) {
+    const targetPage = Math.max(1, parseInt(pageNum, 10) || 1);
+    const gen = state.generation;
+    state.currentPage = targetPage;
+
+    // Cancel any obsolete background prefetch for other pages while keeping targetPage if in-flight
+    abortUnusedPrefetches(targetPage);
+
+    const tbodyEl = getEl(config.tbody);
+    const cached = state.cache.get(targetPage);
+    if (cached) {
+      renderResolvedPage(cached, targetPage, gen);
+      return cached;
+    }
+
+    if (tbodyEl) {
+      tbodyEl.innerHTML = `<tr><td colspan="100" style="text-align:center;padding:24px;color:var(--text3);"><div class="spinner" style="display:inline-block;margin-right:8px;vertical-align:middle;"></div> Loading page ${targetPage}...</td></tr>`;
+    }
+
+    try {
+      const resolved = await fetchOrJoinPage(targetPage, gen);
+      if (!resolved || gen !== state.generation) return null;
+      // Handle rare case where items were deleted and targetPage > new totalPages
+      const maxPage = Math.max(1, Math.ceil((resolved.total || 0) / pageSize));
+      if (targetPage > maxPage) {
+        return goToPage(maxPage);
+      }
+      renderResolvedPage(resolved, targetPage, gen);
+      return resolved;
+    } catch (err) {
+      if (err && err.name === "AbortError") return null;
+      if (tbodyEl && gen === state.generation) {
+        tbodyEl.innerHTML = `<tr><td colspan="100" style="text-align:center;padding:20px;color:var(--danger);">Error loading data: ${esc(err?.message || 'Network error')}</td></tr>`;
+      }
+      return null;
+    }
+  }
+
+  async function reload(page = 1) {
+    reset();
+    return goToPage(page);
+  }
+
+  function getCachedPageItems(page = state.currentPage) {
+    return state.cache.get(page)?.items || [];
+  }
+
+  return {
+    reload,
+    goToPage,
+    reset,
+    getCurrentPage: () => state.currentPage,
+    getTotal: () => state.total,
+    getLastMeta: () => state.lastMeta,
+    getCachedPageItems,
+    _getState: () => state
+  };
+};
+
 window.applyTablePagination = function(tableOrSelector, pageSize = 10, defaultPage = 1) {
   const table = typeof tableOrSelector === "string" ? document.querySelector(tableOrSelector) : tableOrSelector;
   if (!table) return;
@@ -1208,7 +1404,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v7";
+const ERP_MODULE_VERSION = "20261210_v8";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

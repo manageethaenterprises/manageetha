@@ -1,4 +1,5 @@
 const { getSQL } = require("./db");
+const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
@@ -411,30 +412,58 @@ async function handleSettings(req, res) {
         return res.status(403).json({ error: "Access denied. Only Superadmin can manage other user accounts." });
       }
 
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
       const compParam = req.query.company_id;
-      let rows;
-      if (compParam && compParam !== "all") {
-        rows = await sql`
-          SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
-                 u.employee_id, u.is_active, u.created_at, u.last_login_at,
-                 c.name as company_name, c.gstin as company_gstin
+      const filterByComp = Boolean(compParam && compParam !== "all");
+      const cId = filterByComp ? parseInt(compParam, 10) : null;
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM users u
           LEFT JOIN companies c ON u.company_id = c.id
-          WHERE u.company_id = ${parseInt(compParam)}
-          ORDER BY u.id DESC
+          WHERE (${!filterByComp} OR u.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(u.username, '') ILIKE ${searchPat}
+              OR COALESCE(u.full_name, '') ILIKE ${searchPat}
+              OR COALESCE(u.email, '') ILIKE ${searchPat}
+              OR COALESCE(u.phone, '') ILIKE ${searchPat}
+              OR COALESCE(u.role, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
-                 u.employee_id, u.is_active, u.created_at, u.last_login_at,
-                 c.name as company_name, c.gstin as company_gstin
-          FROM users u
-          LEFT JOIN companies c ON u.company_id = c.id
-          ORDER BY u.id DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
 
-      return res.status(200).json({ success: true, users: rows });
+      const rows = await sql`
+        SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
+               u.employee_id, u.is_active, u.created_at, u.last_login_at,
+               c.name as company_name, c.gstin as company_gstin
+        FROM users u
+        LEFT JOIN companies c ON u.company_id = c.id
+        WHERE (${!filterByComp} OR u.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(u.username, '') ILIKE ${searchPat}
+            OR COALESCE(u.full_name, '') ILIKE ${searchPat}
+            OR COALESCE(u.email, '') ILIKE ${searchPat}
+            OR COALESCE(u.phone, '') ILIKE ${searchPat}
+            OR COALESCE(u.role, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY u.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      return res.status(200).json({
+        success: true,
+        users: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ 6. SUPERADMIN: UPDATE ANOTHER USER PROFILE ═══════════════

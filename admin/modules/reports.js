@@ -217,7 +217,9 @@ async function loadGSTReportSubTab() {
       </div>
 
       <!-- TABLE PAGINATION CONTROLS -->
-      <div id="auditorPagination" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-top:16px;font-size:13px;color:var(--text3);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-top:16px;font-size:13px;color:var(--text3);">
+        <div id="auditorInfo"></div>
+        <div id="auditorPagination" class="pagination"></div>
       </div>
     </div>
   `;
@@ -258,42 +260,129 @@ async function loadGSTReportSubTab() {
     });
   });
 
-  let rawTransactions = [];
-  let currentPage = 1;
-  const pageSize = 25;
+  let auditorLoader = null;
+  let auditorSearchTimer = null;
   let activeModuleChip = "all";
+  let lastAuditorMeta = null;
 
   async function fetchTransactions() {
-    const sDate = startInp?.value || firstDayOfMonth;
-    const eDate = endInp?.value || todayStr;
-    const mod = document.getElementById("auditorModuleSelect")?.value || "all";
-    const flow = document.getElementById("auditorFlowSelect")?.value || "all";
-    const tbody = document.getElementById("auditorTableBody");
+    if (!auditorLoader) {
+      auditorLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "auditorTableBody",
+        paginationContainer: "auditorPagination",
+        infoContainer: "auditorInfo",
+        emptyHtml: `<tr><td colspan="12" style="text-align:center;padding:34px;color:var(--text3);">No transactions found matching your criteria.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const sDate = startInp?.value || firstDayOfMonth;
+          const eDate = endInp?.value || todayStr;
+          const mod = document.getElementById("auditorModuleSelect")?.value || "all";
+          const flow = document.getElementById("auditorFlowSelect")?.value || "all";
+          const searchVal = (document.getElementById("auditorSearchInput")?.value || "").trim();
 
-    if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:32px;"><div class="spinner"></div> Fetching transactions across modules...</td></tr>`;
-    }
+          const qs = new URLSearchParams({
+            action: "auditor-transactions",
+            company_id: compId,
+            start_date: sDate,
+            end_date: eDate,
+            module: mod,
+            flow,
+            chip: activeModuleChip,
+            page,
+            limit
+          });
+          if (searchVal) qs.set("search", searchVal);
 
-    try {
-      const url = `${API_BASE}/reports?action=auditor-transactions&company_id=${compId}&start_date=${sDate}&end_date=${eDate}&module=${mod}&flow=${flow}`;
-      const res = await fetch(url, { headers: authHeaders() });
-      const data = await res.json();
+          const url = `${API_BASE}/reports?${qs.toString()}`;
+          const res = await fetch(url, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!res.ok || !data.success) throw new Error(data.error || "Failed to load auditor transactions");
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to load auditor transactions");
-      }
+          const rows = data.rows || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            totals: data.totals || {},
+            moduleSummaries: data.moduleSummaries || {},
+            all_count: data.all_count ?? rows.length
+          };
+        },
+        onDataLoaded: (meta, items, page, total) => {
+          lastAuditorMeta = meta;
+          renderSummaryCards(meta?.totals || {});
+          renderModulePills(meta?.moduleSummaries || {}, meta?.all_count || 0);
+          const countEl = document.getElementById("auditorRecordCount");
+          if (countEl) countEl.textContent = `Showing ${total} of ${meta?.all_count ?? total} transactions`;
+        },
+        renderRow: (r, idx) => {
+          const inAmt = parseFloat(r.amount_in || 0);
+          const outAmt = parseFloat(r.amount_out || 0);
+          const taxable = parseFloat(r.taxable_amount || 0);
+          const gstAmt = parseFloat(r.tax_amount || 0);
+          const hasGstin = r.party_gstin && r.party_gstin.trim() !== "—" && r.party_gstin.trim() !== "" && r.party_gstin.toLowerCase() !== "unregistered";
 
-      rawTransactions = data.rows || [];
-      renderSummaryCards(data.totals || {});
-      renderModulePills(data.moduleSummaries || {});
-      currentPage = 1;
-      renderTransactionsTable();
-
-    } catch (err) {
-      console.error("Auditor transactions error:", err);
-      if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:26px;color:var(--danger);">${esc(err.message)}</td></tr>`;
-      }
+          return `
+            <tr>
+              <td style="white-space:nowrap;font-size:12.5px;font-weight:500;">${formatDate(r.transaction_date)}</td>
+              <td>${getModuleBadge(r.module)}</td>
+              <td style="font-family:monospace;font-size:12px;font-weight:700;color:var(--text1);">${esc(r.ref_no)}</td>
+              <td>
+                <div style="font-weight:600;color:var(--text1);font-size:13px;">${esc(r.party_name || 'N/A')}</div>
+                <div style="font-size:11px;color:var(--text3);margin-top:2px;">${esc(r.description || '')}</div>
+              </td>
+              <td style="font-size:12px;color:var(--text2);">${esc(r.company_name || '—')}</td>
+              <td>
+                ${hasGstin ? `<span class="badge badge-purple" style="font-family:monospace;font-size:11px;">${esc(r.party_gstin)}</span>` : '<span style="color:var(--text3);font-size:11px;">—</span>'}
+              </td>
+              <td style="text-align:right;font-weight:700;color:var(--success);font-size:13px;">
+                ${inAmt > 0 ? formatCurrency(inAmt) : '—'}
+              </td>
+              <td style="text-align:right;font-weight:700;color:var(--danger);font-size:13px;">
+                ${outAmt > 0 ? formatCurrency(outAmt) : '—'}
+              </td>
+              <td style="text-align:right;font-size:12px;color:var(--text2);">
+                ${taxable > 0 ? formatCurrency(taxable) : '—'}
+              </td>
+              <td style="text-align:right;font-size:12px;font-weight:600;color:var(--primary);">
+                ${gstAmt > 0 ? formatCurrency(gstAmt) : '₹0.00'}
+              </td>
+              <td style="font-size:12px;">
+                <span class="badge" style="background:var(--bg-secondary);border:1px solid var(--border);">${esc(r.payment_mode || 'Cash')}</span>
+                ${(() => {
+                  let d = r.denominations;
+                  if (typeof d === 'string') { try { d = JSON.parse(d); } catch(e) { d = null; } }
+                  const hasNotes = d && Object.values(d).some(v => parseInt(v, 10) > 0);
+                  const count = hasNotes ? Object.values(d).reduce((s, v) => s + (parseInt(v, 10) || 0), 0) : 0;
+                  if (hasNotes) {
+                    return `<br><button type="button" class="btn btn-xs view-denom-row-btn" data-row-idx="${idx % 10}" style="margin-top:3px;font-size:10px;padding:1px 6px;background:#f0fdf4;color:#166534;border:1px solid #86efac;border-radius:4px;font-weight:700;cursor:pointer;" title="View exact notes breakdown"><i class="fas fa-coins me-1"></i>Notes (${count})</button>`;
+                  }
+                  return '';
+                })()}
+              </td>
+              <td>
+                <span class="badge ${r.payment_status === 'paid' || r.payment_status === 'completed' || r.payment_status === 'approved' ? 'badge-success' : 'badge-warning'}">
+                  ${esc(r.payment_status || 'completed')}
+                </span>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: (pageItems) => {
+          const tbody = document.getElementById("auditorTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".view-denom-row-btn").forEach(btn => {
+            btn.onclick = () => {
+              const localIdx = parseInt(btn.dataset.rowIdx, 10);
+              const item = (pageItems || [])[localIdx];
+              if (item && typeof window.openSingleTransactionDenomModal === "function") {
+                window.openSingleTransactionDenomModal(item);
+              }
+            };
+          });
+        }
+      });
+    } else {
+      auditorLoader.reload(1);
     }
   }
 
@@ -386,12 +475,12 @@ async function loadGSTReportSubTab() {
     }
   }
 
-  function renderModulePills(ms) {
+  function renderModulePills(ms, allCount = 0) {
     const wrap = document.getElementById("modulePillsWrap");
     if (!wrap) return;
 
     const chips = [
-      { key: "all", label: "🌐 All", count: rawTransactions.length },
+      { key: "all", label: "🌐 All", count: allCount },
       { key: "sales", label: "🛒 Sales", count: ms.sales?.count || 0, total: ms.sales?.total || 0 },
       { key: "services", label: "🔧 Services", count: ms.services?.count || 0, total: ms.services?.total || 0 },
       { key: "expenses", label: "💸 Expenses", count: ms.expenses?.count || 0, total: ms.expenses?.total || 0 },
@@ -415,8 +504,7 @@ async function loadGSTReportSubTab() {
         activeModuleChip = btn.dataset.mod;
         wrap.querySelectorAll(".module-chip").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
-        currentPage = 1;
-        renderTransactionsTable();
+        fetchTransactions();
       });
     });
   }
@@ -432,137 +520,27 @@ async function loadGSTReportSubTab() {
     }
   }
 
-  function renderTransactionsTable() {
-    const tbody = document.getElementById("auditorTableBody");
-    const countEl = document.getElementById("auditorRecordCount");
-    const searchVal = (document.getElementById("auditorSearchInput")?.value || "").toLowerCase().trim();
-
-    let list = rawTransactions;
-
-    // Filter by quick chip if not 'all'
-    if (activeModuleChip !== "all") {
-      list = list.filter(r => r.module === activeModuleChip);
-    }
-
-    // Filter by live search
-    if (searchVal) {
-      list = list.filter(r =>
-        (r.ref_no || "").toLowerCase().includes(searchVal) ||
-        (r.party_name || "").toLowerCase().includes(searchVal) ||
-        (r.party_gstin || "").toLowerCase().includes(searchVal) ||
-        (r.payment_mode || "").toLowerCase().includes(searchVal) ||
-        (r.company_name || "").toLowerCase().includes(searchVal) ||
-        (r.description || "").toLowerCase().includes(searchVal) ||
-        (r.module || "").toLowerCase().includes(searchVal)
-      );
-    }
-
-    if (countEl) countEl.textContent = `Showing ${list.length} of ${rawTransactions.length} transactions`;
-
-    if (!list || list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:34px;color:var(--text3);">No transactions found matching your criteria.</td></tr>`;
-      renderPaginationControls(0, 1);
-      return;
-    }
-
-    // Pagination slice
-    const totalPages = Math.ceil(list.length / pageSize) || 1;
-    if (currentPage > totalPages) currentPage = totalPages;
-    const startIdx = (currentPage - 1) * pageSize;
-    const paged = list.slice(startIdx, startIdx + pageSize);
-
-    tbody.innerHTML = paged.map(r => {
-      const inAmt = parseFloat(r.amount_in || 0);
-      const outAmt = parseFloat(r.amount_out || 0);
-      const taxable = parseFloat(r.taxable_amount || 0);
-      const gstAmt = parseFloat(r.tax_amount || 0);
-
-      const hasGstin = r.party_gstin && r.party_gstin.trim() !== "—" && r.party_gstin.trim() !== "" && r.party_gstin.toLowerCase() !== "unregistered";
-
-      return `
-        <tr>
-          <td style="white-space:nowrap;font-size:12.5px;font-weight:500;">${formatDate(r.transaction_date)}</td>
-          <td>${getModuleBadge(r.module)}</td>
-          <td style="font-family:monospace;font-size:12px;font-weight:700;color:var(--text1);">${esc(r.ref_no)}</td>
-          <td>
-            <div style="font-weight:600;color:var(--text1);font-size:13px;">${esc(r.party_name || 'N/A')}</div>
-            <div style="font-size:11px;color:var(--text3);margin-top:2px;">${esc(r.description || '')}</div>
-          </td>
-          <td style="font-size:12px;color:var(--text2);">${esc(r.company_name || '—')}</td>
-          <td>
-            ${hasGstin ? `<span class="badge badge-purple" style="font-family:monospace;font-size:11px;">${esc(r.party_gstin)}</span>` : '<span style="color:var(--text3);font-size:11px;">—</span>'}
-          </td>
-          <td style="text-align:right;font-weight:700;color:var(--success);font-size:13px;">
-            ${inAmt > 0 ? formatCurrency(inAmt) : '—'}
-          </td>
-          <td style="text-align:right;font-weight:700;color:var(--danger);font-size:13px;">
-            ${outAmt > 0 ? formatCurrency(outAmt) : '—'}
-          </td>
-          <td style="text-align:right;font-size:12px;color:var(--text2);">
-            ${taxable > 0 ? formatCurrency(taxable) : '—'}
-          </td>
-          <td style="text-align:right;font-size:12px;font-weight:600;color:var(--primary);">
-            ${gstAmt > 0 ? formatCurrency(gstAmt) : '₹0.00'}
-          </td>
-          <td style="font-size:12px;">
-            <span class="badge" style="background:var(--bg-secondary);border:1px solid var(--border);">${esc(r.payment_mode || 'Cash')}</span>
-            ${(() => {
-              let d = r.denominations;
-              if (typeof d === 'string') { try { d = JSON.parse(d); } catch(e) { d = null; } }
-              const hasNotes = d && Object.values(d).some(v => parseInt(v, 10) > 0);
-              const count = hasNotes ? Object.values(d).reduce((s, v) => s + (parseInt(v, 10) || 0), 0) : 0;
-              if (hasNotes) {
-                return `<br><button type="button" class="btn btn-xs view-denom-row-btn" data-row-idx="${(currentPage - 1) * pageSize + idx}" style="margin-top:3px;font-size:10px;padding:1px 6px;background:#f0fdf4;color:#166534;border:1px solid #86efac;border-radius:4px;font-weight:700;cursor:pointer;" title="View exact notes breakdown"><i class="fas fa-coins me-1"></i>Notes (${count})</button>`;
-              }
-              return '';
-            })()}
-          </td>
-          <td>
-            <span class="badge ${r.payment_status === 'paid' || r.payment_status === 'completed' || r.payment_status === 'approved' ? 'badge-success' : 'badge-warning'}">
-              ${esc(r.payment_status || 'completed')}
-            </span>
-          </td>
-        </tr>
-      `;
-    }).join("");
-
-    renderPaginationControls(list.length, totalPages);
-
-    tbody.querySelectorAll(".view-denom-row-btn").forEach(btn => {
-      btn.onclick = () => {
-        const idx = parseInt(btn.dataset.rowIdx, 10);
-        const item = list[idx] || rawTransactions[idx];
-        if (item && typeof window.openSingleTransactionDenomModal === "function") {
-          window.openSingleTransactionDenomModal(item);
-        }
-      };
+  async function fetchFullAuditorRowsForExport() {
+    const sDate = startInp?.value || firstDayOfMonth;
+    const eDate = endInp?.value || todayStr;
+    const mod = document.getElementById("auditorModuleSelect")?.value || "all";
+    const flow = document.getElementById("auditorFlowSelect")?.value || "all";
+    const searchVal = (document.getElementById("auditorSearchInput")?.value || "").trim();
+    const qs = new URLSearchParams({
+      action: "auditor-transactions",
+      company_id: compId,
+      start_date: sDate,
+      end_date: eDate,
+      module: mod,
+      flow,
+      chip: activeModuleChip,
+      limit: "all"
     });
-  }
-
-  function renderPaginationControls(totalItems, totalPages) {
-    const pag = document.getElementById("auditorPagination");
-    if (!pag) return;
-
-    if (totalItems <= pageSize) {
-      pag.innerHTML = `<span>Showing all ${totalItems} entries</span>`;
-      return;
-    }
-
-    pag.innerHTML = `
-      <span>Showing <strong>${(currentPage - 1) * pageSize + 1}</strong> to <strong>${Math.min(currentPage * pageSize, totalItems)}</strong> of <strong>${totalItems}</strong> entries</span>
-      <div style="display:flex;gap:6px;align-items:center;">
-        <button class="btn btn-xs btn-secondary" id="auditorPrevBtn" ${currentPage === 1 ? 'disabled' : ''}>← Previous</button>
-        <span style="font-weight:600;padding:2px 8px;font-size:12px;">Page ${currentPage} of ${totalPages}</span>
-        <button class="btn btn-xs btn-secondary" id="auditorNextBtn" ${currentPage === totalPages ? 'disabled' : ''}>Next →</button>
-      </div>
-    `;
-
-    document.getElementById("auditorPrevBtn")?.addEventListener("click", () => {
-      if (currentPage > 1) { currentPage--; renderTransactionsTable(); }
-    });
-    document.getElementById("auditorNextBtn")?.addEventListener("click", () => {
-      if (currentPage < totalPages) { currentPage++; renderTransactionsTable(); }
-    });
+    if (searchVal) qs.set("search", searchVal);
+    const res = await fetch(`${API_BASE}/reports?${qs.toString()}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || "Failed to fetch transactions");
+    return data.rows || [];
   }
 
   // Filter Listeners
@@ -577,69 +555,72 @@ async function loadGSTReportSubTab() {
     fetchTransactions();
   });
   on("auditorFlowSelect", "change", fetchTransactions);
-  on("auditorSearchInput", "input", () => { currentPage = 1; renderTransactionsTable(); });
+  on("auditorSearchInput", "input", () => {
+    clearTimeout(auditorSearchTimer);
+    auditorSearchTimer = setTimeout(() => fetchTransactions(), 280);
+  });
 
-  // Export CSV
-  on("auditorExportCsvBtn", "click", function () {
+  // Export CSV (fetches all matching records on demand)
+  on("auditorExportCsvBtn", "click", async function () {
     const btn = this;
     if (btn.disabled) return;
     setButtonLoading(btn, true, "Exporting CSV...");
-    setTimeout(() => {
-      try {
-        if (!rawTransactions || rawTransactions.length === 0) {
-          showToast("No transactions available to export.", "warning");
-          return;
-        }
-
-        const headers = [
-          "Date", "Module", "Flow", "Ref No", "Party Name", "Party GSTIN",
-          "Company Name", "Company GSTIN", "Inward Amount", "Outward Amount",
-          "Taxable Value", "CGST", "SGST", "IGST", "Total GST", "Payment Mode", "Status", "Description"
-        ];
-
-        let csvContent = headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
-
-        rawTransactions.forEach(r => {
-          const row = [
-            r.transaction_date || "",
-            r.module || "",
-            r.flow_type || "",
-            r.ref_no || "",
-            r.party_name || "",
-            r.party_gstin || "",
-            r.company_name || "",
-            r.company_gstin || "",
-            r.amount_in || 0,
-            r.amount_out || 0,
-            r.taxable_amount || 0,
-            r.cgst || 0,
-            r.sgst || 0,
-            r.igst || 0,
-            r.tax_amount || 0,
-            r.payment_mode || "",
-            r.payment_status || "",
-            r.description || ""
-          ];
-          csvContent += row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",") + "\n";
-        });
-
-        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = `Auditor_Financial_Transactions_${startInp.value}_to_${endInp.value}.csv`;
-        link.click();
-        showToast("Auditor transactions exported to CSV!", "success");
-      } catch (err) {
-        showToast("Export error: " + err.message, "error");
-      } finally {
-        setTimeout(() => setButtonLoading(btn, false), 450);
+    try {
+      const exportRows = await fetchFullAuditorRowsForExport();
+      if (!exportRows || exportRows.length === 0) {
+        showToast("No transactions available to export.", "warning");
+        return;
       }
-    }, 40);
+
+      const headers = [
+        "Date", "Module", "Flow", "Ref No", "Party Name", "Party GSTIN",
+        "Company Name", "Company GSTIN", "Inward Amount", "Outward Amount",
+        "Taxable Value", "CGST", "SGST", "IGST", "Total GST", "Payment Mode", "Status", "Description"
+      ];
+
+      let csvContent = headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
+
+      exportRows.forEach(r => {
+        const row = [
+          r.transaction_date || "",
+          r.module || "",
+          r.flow_type || "",
+          r.ref_no || "",
+          r.party_name || "",
+          r.party_gstin || "",
+          r.company_name || "",
+          r.company_gstin || "",
+          r.amount_in || 0,
+          r.amount_out || 0,
+          r.taxable_amount || 0,
+          r.cgst || 0,
+          r.sgst || 0,
+          r.igst || 0,
+          r.tax_amount || 0,
+          r.payment_mode || "",
+          r.payment_status || "",
+          r.description || ""
+        ];
+        csvContent += row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",") + "\n";
+      });
+
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `Auditor_Financial_Transactions_${startInp.value}_to_${endInp.value}.csv`;
+      link.click();
+      showToast("Auditor transactions exported to CSV!", "success");
+    } catch (err) {
+      showToast("Export error: " + err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
   });
 
   // Dedicated Auditor Statement Print Handler
-  function printAuditorStatement() {
-    if (!rawTransactions || rawTransactions.length === 0) {
+  async function printAuditorStatement() {
+    const printRows = await fetchFullAuditorRowsForExport();
+    if (!printRows || printRows.length === 0) {
       showToast("No transaction records available to print.", "warning");
       return;
     }
@@ -667,7 +648,7 @@ async function loadGSTReportSubTab() {
     let totalIn = 0, totalOut = 0, totalTax = 0, totalTaxable = 0;
     let totalCgst = 0, totalSgst = 0, totalIgst = 0;
 
-    rawTransactions.forEach(r => {
+    printRows.forEach(r => {
       totalIn += parseFloat(r.amount_in || 0);
       totalOut += parseFloat(r.amount_out || 0);
       totalTax += parseFloat(r.tax_amount || 0);
@@ -759,7 +740,7 @@ async function loadGSTReportSubTab() {
             <td class="kpi-label" style="font-size:11.5px;background:#e5e7eb;">Net Financial Balance (Inward - Outward):</td>
             <td class="kpi-val ${net >= 0 ? 'inward-val' : 'outward-val'}" style="font-size:12.5px;background:#e5e7eb;">${formatCurrency(net)}</td>
             <td class="kpi-label">Total Records:</td>
-            <td class="kpi-val">${rawTransactions.length} Transactions</td>
+            <td class="kpi-val">${printRows.length} Transactions</td>
           </tr>
         </table>
 
@@ -781,7 +762,7 @@ async function loadGSTReportSubTab() {
             </tr>
           </thead>
           <tbody>
-            ${rawTransactions.map(r => {
+            ${printRows.map(r => {
               const inAmt = parseFloat(r.amount_in || 0);
               const outAmt = parseFloat(r.amount_out || 0);
               const taxableAmt = parseFloat(r.taxable_amount || 0);
@@ -826,19 +807,17 @@ async function loadGSTReportSubTab() {
   }
 
   // Print Handler
-  on("auditorPrintBtn", "click", function () {
+  on("auditorPrintBtn", "click", async function () {
     const btn = this;
     if (btn.disabled) return;
     setButtonLoading(btn, true, "Preparing Report...");
-    setTimeout(() => {
-      try {
-        printAuditorStatement();
-      } catch (err) {
-        showToast("Print error: " + err.message, "error");
-      } finally {
-        setTimeout(() => setButtonLoading(btn, false), 600);
-      }
-    }, 40);
+    try {
+      await printAuditorStatement();
+    } catch (err) {
+      showToast("Print error: " + err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
   });
 
   // Initial load
@@ -1023,6 +1002,10 @@ async function loadSalesReportSubTab() {
             </table>
           </div>
         </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px;flex-wrap:wrap;gap:8px;">
+          <div id="salesAnalyticsInfo"></div>
+          <div id="salesAnalyticsPagination" class="pagination"></div>
+        </div>
       </div>
     </div>
   `;
@@ -1065,32 +1048,70 @@ async function loadSalesReportSubTab() {
   });
 
   let cachedAnalytics = null;
+  let salesAnalyticsLoader = null;
 
   async function fetchSalesAnalytics() {
-    const sDate = startInp?.value || firstOfMonth;
-    const eDate = endInp?.value || todayStr;
-
-    try {
-      const url = `${API_BASE}/reports?action=sales-analytics&company_id=${compId}&start_date=${sDate}&end_date=${eDate}`;
-      const res = await fetch(url, { headers: authHeaders() });
-      const data = await res.json();
-
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to load sales analytics");
-      }
-
-      cachedAnalytics = data;
-      renderKPIs(data.kpis || {});
-      renderPaymentModes(data.paymentModes || [], data.kpis?.totalRevenue || 0);
-      renderChannels(data.partyTypeBreakdown || {}, data.kpis?.totalRevenue || 0);
-      renderTopProducts(data.topProducts || []);
-      renderBranches(data.companyBreakdown || [], data.kpis?.totalRevenue || 0);
-      renderDailyTimeline(data.dailyTrend || []);
-      renderSalesTable(data.recentSales || []);
-
-    } catch (err) {
-      console.error("Sales analytics error:", err);
-      showToast("Error loading sales analytics: " + err.message, "error");
+    if (!salesAnalyticsLoader) {
+      salesAnalyticsLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "salesAnalyticsTableBody",
+        paginationContainer: "salesAnalyticsPagination",
+        infoContainer: "salesAnalyticsInfo",
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:26px;color:var(--text3);">No sales recorded in selected timeframe.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const sDate = startInp?.value || firstOfMonth;
+          const eDate = endInp?.value || todayStr;
+          const url = `${API_BASE}/reports?action=sales-analytics&company_id=${compId}&start_date=${sDate}&end_date=${eDate}&page=${page}&limit=${limit}`;
+          const res = await fetch(url, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!res.ok || !data.success) throw new Error(data.error || "Failed to load sales analytics");
+          const rows = data.recentSales || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            analyticsData: data
+          };
+        },
+        onDataLoaded: (meta, items, page, total) => {
+          const data = meta?.analyticsData;
+          if (!data) return;
+          cachedAnalytics = data;
+          if (page === 1) {
+            renderKPIs(data.kpis || {});
+            renderPaymentModes(data.paymentModes || [], data.kpis?.totalRevenue || 0);
+            renderChannels(data.partyTypeBreakdown || {}, data.kpis?.totalRevenue || 0);
+            renderTopProducts(data.topProducts || []);
+            renderBranches(data.companyBreakdown || [], data.kpis?.totalRevenue || 0);
+            renderDailyTimeline(data.dailyTrend || []);
+          }
+          const countEl = document.getElementById("salesRegistryCount");
+          if (countEl) countEl.textContent = `Showing ${total} orders`;
+        },
+        renderRow: (s) => `
+          <tr>
+            <td style="font-size:12.5px;white-space:nowrap;font-weight:500;">${formatDate(s.sale_date)}</td>
+            <td style="font-family:monospace;font-size:12px;font-weight:700;color:var(--text1);">SALE-${s.id}</td>
+            <td style="font-weight:600;color:var(--text1);">${esc(s.customer_name || 'Counter Sale')}</td>
+            <td>
+              <span class="badge ${s.party_type === 'dealer' ? 'badge-purple' : 'badge-primary'}" style="font-size:11px;">
+                ${s.party_type === 'dealer' ? '🏢 Dealer' : '👤 Retail'}
+              </span>
+            </td>
+            <td style="font-size:12px;color:var(--text2);">${esc(s.company_name || '—')}</td>
+            <td style="font-size:12px;"><span class="badge" style="background:var(--bg-secondary);">${esc(s.payment_mode || 'Cash')}</span></td>
+            <td>
+              <span class="badge ${s.payment_status === 'paid' || s.payment_status === 'completed' ? 'badge-success' : 'badge-warning'}">
+                ${esc(s.payment_status || 'completed')}
+              </span>
+            </td>
+            <td style="text-align:right;font-weight:700;color:var(--success);font-size:13px;">
+              ${formatCurrency(s.grand_total || 0)}
+            </td>
+          </tr>
+        `
+      });
+    } else {
+      salesAnalyticsLoader.reload(1);
     }
   }
 
@@ -1355,51 +1376,63 @@ async function loadSalesReportSubTab() {
   // Filter Listeners
   on("salesAnalyticsFilterBtn", "click", fetchSalesAnalytics);
 
-  // Export Sales CSV
-  on("exportSalesAnalyticsCsvBtn", "click", () => {
-    if (!cachedAnalytics || !cachedAnalytics.recentSales || cachedAnalytics.recentSales.length === 0) {
-      showToast("No sales data to export.", "warning");
-      return;
+  // Export Sales CSV (fetches all matching sales on demand)
+  on("exportSalesAnalyticsCsvBtn", "click", async () => {
+    try {
+      const sDate = startInp?.value || firstOfMonth;
+      const eDate = endInp?.value || todayStr;
+      const res = await fetch(`${API_BASE}/reports?action=sales-analytics&company_id=${compId}&start_date=${sDate}&end_date=${eDate}&limit=all`, { headers: authHeaders() });
+      const data = await res.json();
+      const allSales = (data && data.success) ? (data.recentSales || []) : (cachedAnalytics?.recentSales || []);
+      if (allSales.length === 0) {
+        showToast("No sales data to export.", "warning");
+        return;
+      }
+
+      const headers = ["ID", "Date", "Customer / Dealer", "Channel", "Branch", "Payment Mode", "Payment Status", "Taxable", "Tax", "Paid", "Pending", "Grand Total"];
+      let csvContent = headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
+
+      allSales.forEach(s => {
+        const row = [
+          s.id || "",
+          s.sale_date || "",
+          s.customer_name || "",
+          s.party_type || "customer",
+          s.company_name || "",
+          s.payment_mode || "",
+          s.payment_status || "",
+          s.taxable_amount || 0,
+          s.tax_amount || 0,
+          s.paid_amount || 0,
+          s.pending_amount || 0,
+          s.grand_total || 0
+        ];
+        csvContent += row.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",") + "\n";
+      });
+
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `Sales_Analytics_${sDate}_to_${eDate}.csv`;
+      link.click();
+      showToast("Sales analytics exported to CSV!", "success");
+    } catch (err) {
+      showToast("Export error: " + err.message, "error");
     }
-
-    const headers = ["ID", "Date", "Customer / Dealer", "Channel", "Branch", "Payment Mode", "Payment Status", "Taxable", "Tax", "Paid", "Pending", "Grand Total"];
-    let csvContent = headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
-
-    cachedAnalytics.recentSales.forEach(s => {
-      const row = [
-        s.id || "",
-        s.sale_date || "",
-        s.customer_name || "",
-        s.party_type || "customer",
-        s.company_name || "",
-        s.payment_mode || "",
-        s.payment_status || "",
-        s.taxable_amount || 0,
-        s.tax_amount || 0,
-        s.paid_amount || 0,
-        s.pending_amount || 0,
-        s.grand_total || 0
-      ];
-      csvContent += row.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",") + "\n";
-    });
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `Sales_Analytics_${startInp.value}_to_${endInp.value}.csv`;
-    link.click();
-    showToast("Sales analytics exported to CSV!", "success");
   });
 
   // Dedicated Sales Analytics Statement Print Handler
-  function printSalesAnalyticsReport() {
-    if (!cachedAnalytics || !cachedAnalytics.kpis) {
+  async function printSalesAnalyticsReport() {
+    const sDate = startInp?.value || firstOfMonth;
+    const eDate = endInp?.value || todayStr;
+    const res = await fetch(`${API_BASE}/reports?action=sales-analytics&company_id=${compId}&start_date=${sDate}&end_date=${eDate}&limit=all`, { headers: authHeaders() });
+    const fullData = await res.json();
+    const src = (fullData && fullData.success) ? fullData : cachedAnalytics;
+    if (!src || !src.kpis) {
       showToast("No sales analytics data to print.", "warning");
       return;
     }
 
-    const sDate = startInp?.value || "";
-    const eDate = endInp?.value || "";
     let compName = "Consolidated Sales Analytics";
     let compGstin = "";
     if (compId !== "all" && window.currentCompanies) {
@@ -1413,11 +1446,11 @@ async function loadSalesReportSubTab() {
       compGstin = window.currentUser.company_gstin || "";
     }
 
-    const k = cachedAnalytics.kpis || {};
-    const modes = cachedAnalytics.paymentModes || [];
-    const topProds = cachedAnalytics.topProducts || [];
-    const channels = cachedAnalytics.channels || [];
-    const sales = cachedAnalytics.recentSales || [];
+    const k = src.kpis || {};
+    const modes = src.paymentModes || [];
+    const topProds = src.topProducts || [];
+    const channels = src.channels || [];
+    const sales = src.recentSales || [];
 
     const printWindow = window.open("", "_blank", "width=1100,height=900");
     if (!printWindow) {

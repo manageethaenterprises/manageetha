@@ -1,5 +1,11 @@
 const { getSQL } = require("../shared/db");
 const { getNextFamilyAdvanceNumber, getNextFamilyAdvanceReceiptNumber } = require("../shared/companyFamily");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSearchQuery,
+  applyPagedSliceFallback
+} = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -333,7 +339,15 @@ module.exports = async function handler(req, res) {
         );
       }
 
-      return res.status(200).json({ success: true, payroll: rows, month });
+      const pg = parsePaginationParams(req, 10);
+      const sliced = pg.isPaged ? applyPagedSliceFallback(rows, pg) : { rows, pagination: undefined };
+
+      return res.status(200).json({
+        success: true,
+        payroll: sliced.rows,
+        month,
+        pagination: sliced.pagination
+      });
     }
 
     // ═══════════════ PROCESS MONTHLY SALARIES ═══════════════
@@ -927,26 +941,65 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ SALARY ADVANCES ═══════════════
     else if (action === "advance-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT a.*, e.name as employee_name, e.employee_code, e.department, c.name as company_name
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : safeInt(compQuery, 1);
+
+      let totalCount = 0;
+      let summary = null;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT
+            COUNT(*)::int as total,
+            COALESCE(SUM(CASE WHEN a.repayment_status != 'cancelled' THEN COALESCE(a.amount, 0) ELSE 0 END), 0) as total_granted,
+            COALESCE(SUM(CASE WHEN a.repayment_status != 'cancelled' THEN COALESCE(a.total_repaid, 0) ELSE 0 END), 0) as total_repaid,
+            COALESCE(SUM(CASE WHEN a.repayment_status != 'cancelled' THEN GREATEST(0, COALESCE(a.outstanding, COALESCE(a.amount, 0) - COALESCE(a.total_repaid, 0))) ELSE 0 END), 0) as total_outstanding,
+            COUNT(*) FILTER (WHERE a.repayment_status = 'active' AND GREATEST(0, COALESCE(a.outstanding, COALESCE(a.amount, 0) - COALESCE(a.total_repaid, 0))) > 0)::int as active_count
           FROM employee_advances a
           JOIN employees e ON a.employee_id = e.id
           LEFT JOIN companies c ON a.company_id = c.id
-          ORDER BY a.created_at DESC, a.id DESC
+          WHERE (${isAll} OR a.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(e.name, '') ILIKE ${searchPat}
+              OR COALESCE(e.employee_code, '') ILIKE ${searchPat}
+              OR COALESCE(a.receipt_number, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT a.*, e.name as employee_name, e.employee_code, e.department, c.name as company_name
-          FROM employee_advances a
-          JOIN employees e ON a.employee_id = e.id
-          LEFT JOIN companies c ON a.company_id = c.id
-          WHERE a.company_id = ${safeInt(compQuery, 1)}
-          ORDER BY a.created_at DESC, a.id DESC
-        `;
+        const cRow = cntRows[0] || {};
+        totalCount = cRow.total || 0;
+        summary = {
+          total_granted: parseFloat(cRow.total_granted || 0),
+          total_repaid: parseFloat(cRow.total_repaid || 0),
+          total_outstanding: parseFloat(cRow.total_outstanding || 0),
+          active_count: parseInt(cRow.active_count || 0, 10)
+        };
       }
-      return res.status(200).json({ success: true, advances: rows });
+
+      const rows = await sql`
+        SELECT a.*, e.name as employee_name, e.employee_code, e.department, c.name as company_name
+        FROM employee_advances a
+        JOIN employees e ON a.employee_id = e.id
+        LEFT JOIN companies c ON a.company_id = c.id
+        WHERE (${isAll} OR a.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(e.name, '') ILIKE ${searchPat}
+            OR COALESCE(e.employee_code, '') ILIKE ${searchPat}
+            OR COALESCE(a.receipt_number, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        advances: rows,
+        summary,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "advance-create") {
@@ -1084,34 +1137,75 @@ module.exports = async function handler(req, res) {
         `;
       } catch (e) {}
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT l.*, e.name as employee_name, e.department, e.designation, e.user_id,
-                 COALESCE(lt.name, l.leave_type, 'Leave') as leave_type,
-                 COALESCE(lt.name, l.leave_type, 'Leave') as leave_type_name,
-                 c.name as company_name
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const statusFilter = String(req.query.status || 'all').toLowerCase().trim();
+      const empFilterId = req.query.employee_id ? safeInt(req.query.employee_id, null) : null;
+      const cId = isAll ? null : safeInt(compQuery, 1);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM leave_applications l
           JOIN employees e ON l.employee_id = e.id
           LEFT JOIN leave_types lt ON l.leave_type_id = lt.id
           LEFT JOIN companies c ON l.company_id = c.id
-          ORDER BY l.created_at DESC
+          WHERE (${isAll} OR l.company_id = ${cId})
+            AND (${empFilterId === null} OR l.employee_id = ${empFilterId})
+            AND (${statusFilter === 'all'} OR LOWER(COALESCE(l.status, 'pending')) = ${statusFilter})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(e.name, '') ILIKE ${searchPat}
+              OR COALESCE(lt.name, l.leave_type, '') ILIKE ${searchPat}
+              OR COALESCE(l.reason, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT l.*, e.name as employee_name, e.department, e.designation, e.user_id,
-                 COALESCE(lt.name, l.leave_type, 'Leave') as leave_type,
-                 COALESCE(lt.name, l.leave_type, 'Leave') as leave_type_name,
-                 c.name as company_name
-          FROM leave_applications l
-          JOIN employees e ON l.employee_id = e.id
-          LEFT JOIN leave_types lt ON l.leave_type_id = lt.id
-          LEFT JOIN companies c ON l.company_id = c.id
-          WHERE l.company_id = ${safeInt(compQuery, 1)}
-          ORDER BY l.created_at DESC
+        totalCount = cntRows[0]?.total || 0;
+      }
+
+      const rows = await sql`
+        SELECT l.*, e.name as employee_name, e.department, e.designation, e.user_id,
+               COALESCE(lt.name, l.leave_type, 'Leave') as leave_type,
+               COALESCE(lt.name, l.leave_type, 'Leave') as leave_type_name,
+               c.name as company_name
+        FROM leave_applications l
+        JOIN employees e ON l.employee_id = e.id
+        LEFT JOIN leave_types lt ON l.leave_type_id = lt.id
+        LEFT JOIN companies c ON l.company_id = c.id
+        WHERE (${isAll} OR l.company_id = ${cId})
+          AND (${empFilterId === null} OR l.employee_id = ${empFilterId})
+          AND (${statusFilter === 'all'} OR LOWER(COALESCE(l.status, 'pending')) = ${statusFilter})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(e.name, '') ILIKE ${searchPat}
+            OR COALESCE(lt.name, l.leave_type, '') ILIKE ${searchPat}
+            OR COALESCE(l.reason, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY l.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      let employeeYearLeaves = null;
+      if (empFilterId !== null && pg.isPaged) {
+        const curYear = new Date().getFullYear();
+        employeeYearLeaves = await sql`
+          SELECT leave_type, total_days, status, start_date, created_at
+          FROM leave_applications
+          WHERE employee_id = ${empFilterId}
+            AND EXTRACT(YEAR FROM COALESCE(start_date, created_at::date)) = ${curYear}
         `;
       }
-      return res.status(200).json({ success: true, leaves: rows });
+
+      return res.status(200).json({
+        success: true,
+        leaves: rows,
+        employee_year_leaves: employeeYearLeaves,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "leave-apply" || action === "apply-leave") {

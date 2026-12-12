@@ -5,6 +5,11 @@ const {
   applyNoIndexSecurityHeaders,
   parseStoredDataUrlForDownload
 } = require("../shared/uploadSecurity");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSearchQuery
+} = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -42,32 +47,36 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ CAPITAL MANAGEMENT ═══════════════
     if (action === "capital-get") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
-                 ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
-                 (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
-                 c.name as company_name, u.username as changed_by_user
+      const pg = parsePaginationParams(req, 10);
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM capital_entries ce
-          LEFT JOIN companies c ON ce.company_id = c.id
-          LEFT JOIN users u ON ce.changed_by = u.id
-          ORDER BY ce.created_at DESC
+          WHERE (${isAll} OR ce.company_id = ${cId})
         `;
-      } else {
-        rows = await sql`
-          SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
-                 ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
-                 (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
-                 c.name as company_name, u.username as changed_by_user
-          FROM capital_entries ce
-          LEFT JOIN companies c ON ce.company_id = c.id
-          LEFT JOIN users u ON ce.changed_by = u.id
-          WHERE ce.company_id = ${parseInt(compQuery)}
-          ORDER BY ce.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, capital_history: rows });
+
+      const rows = await sql`
+        SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
+               ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
+               (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
+               c.name as company_name, u.username as changed_by_user
+        FROM capital_entries ce
+        LEFT JOIN companies c ON ce.company_id = c.id
+        LEFT JOIN users u ON ce.changed_by = u.id
+        WHERE (${isAll} OR ce.company_id = ${cId})
+        ORDER BY ce.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        capital_history: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "capital-set") {
@@ -160,44 +169,65 @@ module.exports = async function handler(req, res) {
         } catch (colErr) {}
       }
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT e.id, e.company_id, e.expense_date, e.category, e.dealer_receiver,
-                 e.dealer_receiver_number, e.dealer_receiver_email, e.dealer_receiver_company,
-                 e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
-                 e.bank_account, e.bank_account_id, e.description, e.approval_status,
-                 e.approved_by, e.receipt_number, e.created_by, e.created_at,
-                 (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
-                 COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
-                 c.name as company_name, u.username as created_by_user
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM expenses e
-          LEFT JOIN purchases p ON e.receipt_number = ('EXP-PUR-' || p.id::text)
-          LEFT JOIN sales s ON e.receipt_number = ('EXP-INC-' || s.id::text)
           LEFT JOIN companies c ON e.company_id = c.id
-          LEFT JOIN users u ON e.created_by = u.id
-          ORDER BY e.expense_date DESC, e.id DESC
+          WHERE (${isAll} OR e.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(e.receipt_number, '') ILIKE ${searchPat}
+              OR COALESCE(e.category, '') ILIKE ${searchPat}
+              OR COALESCE(e.dealer_receiver, '') ILIKE ${searchPat}
+              OR COALESCE(e.gstin, '') ILIKE ${searchPat}
+              OR COALESCE(e.payment_mode, '') ILIKE ${searchPat}
+              OR COALESCE(e.description, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT e.id, e.company_id, e.expense_date, e.category, e.dealer_receiver,
-                 e.dealer_receiver_number, e.dealer_receiver_email, e.dealer_receiver_company,
-                 e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
-                 e.bank_account, e.bank_account_id, e.description, e.approval_status,
-                 e.approved_by, e.receipt_number, e.created_by, e.created_at,
-                 (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
-                 COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
-                 c.name as company_name, u.username as created_by_user
-          FROM expenses e
-          LEFT JOIN purchases p ON e.receipt_number = ('EXP-PUR-' || p.id::text)
-          LEFT JOIN sales s ON e.receipt_number = ('EXP-INC-' || s.id::text)
-          LEFT JOIN companies c ON e.company_id = c.id
-          LEFT JOIN users u ON e.created_by = u.id
-          WHERE e.company_id = ${parseInt(compQuery)}
-          ORDER BY e.expense_date DESC, e.id DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, expenses: rows });
+
+      const rows = await sql`
+        SELECT e.id, e.company_id, e.expense_date, e.category, e.dealer_receiver,
+               e.dealer_receiver_number, e.dealer_receiver_email, e.dealer_receiver_company,
+               e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
+               e.bank_account, e.bank_account_id, e.description, e.approval_status,
+               e.approved_by, e.receipt_number, e.created_by, e.created_at,
+               (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
+               COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
+               c.name as company_name, u.username as created_by_user
+        FROM expenses e
+        LEFT JOIN purchases p ON e.receipt_number = ('EXP-PUR-' || p.id::text)
+        LEFT JOIN sales s ON e.receipt_number = ('EXP-INC-' || s.id::text)
+        LEFT JOIN companies c ON e.company_id = c.id
+        LEFT JOIN users u ON e.created_by = u.id
+        WHERE (${isAll} OR e.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(e.receipt_number, '') ILIKE ${searchPat}
+            OR COALESCE(e.category, '') ILIKE ${searchPat}
+            OR COALESCE(e.dealer_receiver, '') ILIKE ${searchPat}
+            OR COALESCE(e.gstin, '') ILIKE ${searchPat}
+            OR COALESCE(e.payment_mode, '') ILIKE ${searchPat}
+            OR COALESCE(e.description, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY e.expense_date DESC, e.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        expenses: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "expense-create") {
@@ -284,13 +314,30 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ LOANS MANAGEMENT ═══════════════
     else if (action === "loans-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`SELECT l.*, c.name as company_name FROM loans l LEFT JOIN companies c ON l.company_id = c.id ORDER BY l.created_at DESC`;
-      } else {
-        rows = await sql`SELECT l.*, c.name as company_name FROM loans l LEFT JOIN companies c ON l.company_id = c.id WHERE l.company_id = ${parseInt(compQuery)} ORDER BY l.created_at DESC`;
+      const pg = parsePaginationParams(req, 10);
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total FROM loans l WHERE (${isAll} OR l.company_id = ${cId})
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, loans: rows });
+
+      const rows = await sql`
+        SELECT l.*, c.name as company_name
+        FROM loans l
+        LEFT JOIN companies c ON l.company_id = c.id
+        WHERE (${isAll} OR l.company_id = ${cId})
+        ORDER BY l.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        loans: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "loan-create") {
@@ -491,6 +538,13 @@ module.exports = async function handler(req, res) {
         } catch (e) {}
       }
 
+      const pg = parsePaginationParams(req, 10);
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`SELECT COUNT(*)::int as total FROM bank_statements WHERE bank_account_id = ${bankAccId}`;
+        totalCount = cntRows[0]?.total || 0;
+      }
+
       const statements = await sql`
         SELECT s.id, s.bank_account_id, s.company_id, s.statement_period_from, s.statement_period_to,
                s.file_name, s.notes, s.uploaded_by, s.uploaded_at,
@@ -500,9 +554,14 @@ module.exports = async function handler(req, res) {
         LEFT JOIN users u ON s.uploaded_by = u.id
         WHERE s.bank_account_id = ${bankAccId}
         ORDER BY s.uploaded_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
 
-      return res.status(200).json({ success: true, statements });
+      return res.status(200).json({
+        success: true,
+        statements,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "bank-statement-upload") {
@@ -962,9 +1021,10 @@ module.exports = async function handler(req, res) {
       const bankAccId = parseInt(req.query.bank_account_id || req.body?.bank_account_id);
       if (!bankAccId) return res.status(400).json({ error: "Bank Account ID required" });
 
-      let fromDate = req.query.from_date || req.body?.from_date;
-      let toDate = req.query.to_date || req.body?.to_date;
-      const status = req.query.status || req.body?.status || 'all';
+      const pg = parsePaginationParams(req, 10);
+      let fromDate = (req.query.from_date || req.body?.from_date || '').trim() || null;
+      let toDate = (req.query.to_date || req.body?.to_date || '').trim() || null;
+      const status = String(req.query.status || req.body?.status || 'all').toLowerCase().trim();
       const allTime = req.query.all_time === 'true' || req.body?.all_time === true;
 
       // Strict user rule: If no filter, show today's!
@@ -973,103 +1033,51 @@ module.exports = async function handler(req, res) {
         filterToday = true;
       }
 
-      let rows;
-      if (filterToday) {
-        if (status === 'validated') {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status = 'validated'
-              AND t.txn_date = CURRENT_DATE
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        } else if (status === 'held') {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status = 'held'
-              AND t.txn_date = CURRENT_DATE
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        } else {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status IN ('validated', 'held')
-              AND t.txn_date = CURRENT_DATE
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        }
-      } else if (fromDate && toDate) {
-        if (status === 'validated') {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status = 'validated'
-              AND t.txn_date >= ${fromDate} AND t.txn_date <= ${toDate}
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        } else if (status === 'held') {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status = 'held'
-              AND t.txn_date >= ${fromDate} AND t.txn_date <= ${toDate}
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        } else {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status IN ('validated', 'held')
-              AND t.txn_date >= ${fromDate} AND t.txn_date <= ${toDate}
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        }
-      } else {
-        if (status === 'validated') {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status = 'validated'
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        } else if (status === 'held') {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status = 'held'
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        } else {
-          rows = await sql`
-            SELECT t.*, u.username as validated_by_name
-            FROM bank_statement_transactions t
-            LEFT JOIN users u ON t.validated_by = u.id
-            WHERE t.bank_account_id = ${bankAccId}
-              AND t.status IN ('validated', 'held')
-            ORDER BY t.txn_date DESC, t.id DESC
-          `;
-        }
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM bank_statement_transactions t
+          WHERE t.bank_account_id = ${bankAccId}
+            AND (
+              (${status === 'validated'} AND t.status = 'validated')
+              OR (${status === 'held'} AND t.status = 'held')
+              OR (${status !== 'validated' && status !== 'held'} AND t.status IN ('validated', 'held'))
+            )
+            AND (
+              (${filterToday} AND t.txn_date = CURRENT_DATE)
+              OR (${!filterToday && Boolean(fromDate && toDate)} AND t.txn_date >= ${fromDate}::date AND t.txn_date <= ${toDate}::date)
+              OR (${!filterToday && !(fromDate && toDate)})
+            )
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
 
-      return res.status(200).json({ success: true, transactions: rows, is_today_default: filterToday });
+      const rows = await sql`
+        SELECT t.*, u.username as validated_by_name
+        FROM bank_statement_transactions t
+        LEFT JOIN users u ON t.validated_by = u.id
+        WHERE t.bank_account_id = ${bankAccId}
+          AND (
+            (${status === 'validated'} AND t.status = 'validated')
+            OR (${status === 'held'} AND t.status = 'held')
+            OR (${status !== 'validated' && status !== 'held'} AND t.status IN ('validated', 'held'))
+          )
+          AND (
+            (${filterToday} AND t.txn_date = CURRENT_DATE)
+            OR (${!filterToday && Boolean(fromDate && toDate)} AND t.txn_date >= ${fromDate}::date AND t.txn_date <= ${toDate}::date)
+            OR (${!filterToday && !(fromDate && toDate)})
+          )
+        ORDER BY t.txn_date DESC, t.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      return res.status(200).json({
+        success: true,
+        transactions: rows,
+        is_today_default: filterToday,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "statement-batch-validate") {
@@ -1197,33 +1205,65 @@ module.exports = async function handler(req, res) {
         } catch (e) {}
       }
 
-      let items;
-      if (isAll) {
-        items = await sql`
-          SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
-                 al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
-                 al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
-                 (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
-                 c.name as company_name, u.username as created_by_user
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const typeFilter = String(req.query.type || 'all').toLowerCase().trim();
+      const catFilter = String(req.query.category || 'all').trim();
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      // Compute full company-scoped summary via SQL regardless of page slice
+      const customSumRows = await sql`
+        SELECT
+          COALESCE(SUM(CASE WHEN type = 'asset' THEN amount ELSE 0 END), 0)::float as total_custom_assets,
+          COALESCE(SUM(CASE WHEN type = 'liability' THEN amount ELSE 0 END), 0)::float as total_custom_liabilities,
+          COALESCE(SUM(CASE WHEN type = 'asset' THEN COALESCE(accumulated_depreciation, 0) ELSE 0 END), 0)::float as total_accumulated_depreciation
+        FROM assets_liabilities
+        WHERE (${isAll} OR company_id = ${cId})
+      `;
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM assets_liabilities al
           LEFT JOIN companies c ON al.company_id = c.id
-          LEFT JOIN users u ON al.created_by = u.id
-          ORDER BY al.as_of_date DESC, al.created_at DESC
+          WHERE (${isAll} OR al.company_id = ${cId})
+            AND (${typeFilter === 'all'} OR al.type = ${typeFilter})
+            AND (${catFilter === 'all'} OR al.category = ${catFilter})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(al.title, '') ILIKE ${searchPat}
+              OR COALESCE(al.reference_number, '') ILIKE ${searchPat}
+              OR COALESCE(al.category, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        items = await sql`
-          SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
-                 al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
-                 al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
-                 (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
-                 c.name as company_name, u.username as created_by_user
-          FROM assets_liabilities al
-          LEFT JOIN companies c ON al.company_id = c.id
-          LEFT JOIN users u ON al.created_by = u.id
-          WHERE al.company_id = ${parseInt(compQuery)}
-          ORDER BY al.as_of_date DESC, al.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
+
+      const items = await sql`
+        SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
+               al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
+               al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
+               (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
+               c.name as company_name, u.username as created_by_user
+        FROM assets_liabilities al
+        LEFT JOIN companies c ON al.company_id = c.id
+        LEFT JOIN users u ON al.created_by = u.id
+        WHERE (${isAll} OR al.company_id = ${cId})
+          AND (${typeFilter === 'all'} OR al.type = ${typeFilter})
+          AND (${catFilter === 'all'} OR al.category = ${catFilter})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(al.title, '') ILIKE ${searchPat}
+            OR COALESCE(al.reference_number, '') ILIKE ${searchPat}
+            OR COALESCE(al.category, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY al.as_of_date DESC, al.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
       // Compute system live assets and liabilities summary
       let totalBankBalance = 0;
@@ -1231,18 +1271,19 @@ module.exports = async function handler(req, res) {
       try {
         const bankSum = isAll
           ? await sql`SELECT SUM(current_balance) as total FROM bank_accounts WHERE is_active = true`
-          : await sql`SELECT SUM(current_balance) as total FROM bank_accounts WHERE company_id = ${parseInt(compQuery)} AND is_active = true`;
+          : await sql`SELECT SUM(current_balance) as total FROM bank_accounts WHERE company_id = ${cId} AND is_active = true`;
         totalBankBalance = parseFloat(bankSum[0]?.total || 0);
 
         const loanSum = isAll
           ? await sql`SELECT SUM(outstanding_principal) as total FROM loans WHERE status = 'active'`
-          : await sql`SELECT SUM(outstanding_principal) as total FROM loans WHERE company_id = ${parseInt(compQuery)} AND status = 'active'`;
+          : await sql`SELECT SUM(outstanding_principal) as total FROM loans WHERE company_id = ${cId} AND status = 'active'`;
         totalLoanBalance = parseFloat(loanSum[0]?.total || 0);
       } catch (e) {}
 
-      const totalCustomAssets = items.filter(i => i.type === 'asset').reduce((acc, i) => acc + parseFloat(i.amount || 0), 0);
-      const totalCustomLiabilities = items.filter(i => i.type === 'liability').reduce((acc, i) => acc + parseFloat(i.amount || 0), 0);
-      const totalAccumulatedDepreciation = items.filter(i => i.type === 'asset').reduce((acc, i) => acc + parseFloat(i.accumulated_depreciation || 0), 0);
+      const sr = customSumRows[0] || {};
+      const totalCustomAssets = parseFloat(sr.total_custom_assets || 0);
+      const totalCustomLiabilities = parseFloat(sr.total_custom_liabilities || 0);
+      const totalAccumulatedDepreciation = parseFloat(sr.total_accumulated_depreciation || 0);
 
       const summary = {
         total_custom_assets: totalCustomAssets,
@@ -1255,7 +1296,12 @@ module.exports = async function handler(req, res) {
         net_worth: (totalCustomAssets + totalBankBalance) - (totalCustomLiabilities + totalLoanBalance)
       };
 
-      return res.status(200).json({ success: true, items, summary });
+      return res.status(200).json({
+        success: true,
+        items,
+        summary,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "save-asset-liability" || action === "asset-liability-create" || action === "asset-liability-update") {

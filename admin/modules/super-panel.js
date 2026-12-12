@@ -390,6 +390,10 @@ async function loadCompaniesSubTab() {
         </tbody>
       </table>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+      <div id="companiesInfo"></div>
+      <div id="companiesPagination" class="pagination"></div>
+    </div>
 
     <!-- ADD/EDIT COMPANY MODAL -->
     <div class="modal-overlay" id="companyModal" style="display:none;">
@@ -622,18 +626,39 @@ async function loadCompaniesSubTab() {
     compParentEl.addEventListener("change", syncParentGstinLock);
   }
 
+  let companiesTableLoader = null;
+
   async function fetchCompanies() {
-    try {
-      const res = await fetch(`${API_BASE}/super?action=companies-list`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      companiesList = data.companies;
-      currentCompanies = companiesList;
-
-      const tbody = document.getElementById("companiesTableBody");
-      if (!tbody) return;
-      tbody.innerHTML = companiesList.map(c => `
+    if (!companiesTableLoader) {
+      companiesTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "companiesTableBody",
+        paginationContainer: "companiesPagination",
+        infoContainer: "companiesInfo",
+        emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No companies found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/super?action=companies-list&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load companies");
+          const rows = data.companies || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            parent_options: data.parent_options || null
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          companiesList = items || [];
+          const parentSel = document.getElementById("compParentId");
+          const optsSource = Array.isArray(meta?.parent_options) ? meta.parent_options : companiesList.filter(c => !c.parent_company_id);
+          if (parentSel) {
+            const cur = parentSel.value;
+            parentSel.innerHTML = `<option value="">-- Standalone (No Parent) --</option>` +
+              optsSource.map(c => `<option value="${c.id}">${esc(c.name)} (${esc(c.gstin || 'No GST')})</option>`).join("");
+            if (cur) parentSel.value = cur;
+          }
+        },
+        renderRow: (c) => `
         <tr>
           <td>#${c.id}</td>
           <td style="font-weight:600;color:var(--text1);">
@@ -662,68 +687,65 @@ async function loadCompaniesSubTab() {
             <button class="btn btn-sm btn-secondary editCompBtn" data-id="${c.id}">✏️ Edit</button>
           </td>
         </tr>
-      `).join("");
-
-      // Update modal parent select options
-      const parentSel = document.getElementById("compParentId");
-      parentSel.innerHTML = `<option value="">-- Standalone (No Parent) --</option>` +
-        companiesList.filter(c => !c.parent_company_id).map(c => `<option value="${c.id}">${esc(c.name)} (${esc(c.gstin || 'No GST')})</option>`).join("");
-
-      // Attach capital toggles
-      document.querySelectorAll(".capitalToggle").forEach(chk => {
-        chk.addEventListener("change", async () => {
-          const compId = chk.dataset.id;
-          const editable = chk.checked;
-          const res = await fetch(`${API_BASE}/super?action=capital-toggle`, {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify({ company_id: compId, capital_editable: editable })
+      `,
+        onRender: (pageItems) => {
+          companiesList = pageItems || [];
+          const tbody = document.getElementById("companiesTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".capitalToggle").forEach(chk => {
+            chk.addEventListener("change", async () => {
+              const compId = chk.dataset.id;
+              const editable = chk.checked;
+              const res = await fetch(`${API_BASE}/super?action=capital-toggle`, {
+                method: "POST",
+                headers: authHeaders(),
+                body: JSON.stringify({ company_id: compId, capital_editable: editable })
+              });
+              const d = await res.json();
+              if (d.success) showToast(d.message, "success");
+              else { showToast(d.error, "error"); chk.checked = !editable; }
+            });
           });
-          const d = await res.json();
-          if (d.success) showToast(d.message, "success");
-          else { showToast(d.error, "error"); chk.checked = !editable; }
-        });
-      });
 
-      // Attach edit buttons
-      document.querySelectorAll(".editCompBtn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const comp = companiesList.find(c => c.id == btn.dataset.id);
-          if (!comp) return;
-          document.getElementById("compModalTitle").textContent = "Edit Company #" + comp.id;
-          document.getElementById("compEditId").value = comp.id;
-          document.getElementById("compName").value = comp.name || "";
-          document.getElementById("compParentId").value = comp.parent_company_id || "";
-          document.getElementById("compTradeName").value = comp.trade_name || "";
-          document.getElementById("compGstin").value = comp.gstin || "";
-          document.getElementById("compPan").value = comp.pan || "";
-          if (document.getElementById("compHsnCode")) document.getElementById("compHsnCode").value = comp.hsn_code || "";
-          if (document.getElementById("compWebsite")) document.getElementById("compWebsite").value = comp.website || "https://manageetha.in";
-          document.getElementById("compAddress").value = comp.address || "";
-          document.getElementById("compCity").value = comp.city || "";
-          document.getElementById("compState").value = comp.state || "";
-          document.getElementById("compStateCode").value = comp.state_code || "";
-          document.getElementById("compPincode").value = comp.pincode || "";
-          document.getElementById("compPhone").value = comp.phone || "";
-          document.getElementById("compEmail").value = comp.email || "";
-          const fInp = document.getElementById("compLogoFileInput");
-          if (fInp) fInp.value = "";
-          compRawLogoSrc = comp.logo_data || null;
-          renderCompLogoPreview(comp.logo_data || "");
-          const termsDet = document.getElementById("compModalTermsDetails");
-          const termsBody = document.getElementById("compModalTermsBody");
-          if (termsDet && termsBody && typeof window.mountPaymentTermsEditor === "function") {
-            termsDet.style.display = "block";
-            termsDet.open = false;
-            window.mountPaymentTermsEditor(termsBody, comp.id, false);
-          }
-          syncParentGstinLock();
-          document.getElementById("companyModal").style.display = "flex";
-        });
+          tbody.querySelectorAll(".editCompBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const comp = companiesList.find(c => c.id == btn.dataset.id);
+              if (!comp) return;
+              document.getElementById("compModalTitle").textContent = "Edit Company #" + comp.id;
+              document.getElementById("compEditId").value = comp.id;
+              document.getElementById("compName").value = comp.name || "";
+              document.getElementById("compParentId").value = comp.parent_company_id || "";
+              document.getElementById("compTradeName").value = comp.trade_name || "";
+              document.getElementById("compGstin").value = comp.gstin || "";
+              document.getElementById("compPan").value = comp.pan || "";
+              if (document.getElementById("compHsnCode")) document.getElementById("compHsnCode").value = comp.hsn_code || "";
+              if (document.getElementById("compWebsite")) document.getElementById("compWebsite").value = comp.website || "https://manageetha.in";
+              document.getElementById("compAddress").value = comp.address || "";
+              document.getElementById("compCity").value = comp.city || "";
+              document.getElementById("compState").value = comp.state || "";
+              document.getElementById("compStateCode").value = comp.state_code || "";
+              document.getElementById("compPincode").value = comp.pincode || "";
+              document.getElementById("compPhone").value = comp.phone || "";
+              document.getElementById("compEmail").value = comp.email || "";
+              const fInp = document.getElementById("compLogoFileInput");
+              if (fInp) fInp.value = "";
+              compRawLogoSrc = comp.logo_data || null;
+              renderCompLogoPreview(comp.logo_data || "");
+              const termsDet = document.getElementById("compModalTermsDetails");
+              const termsBody = document.getElementById("compModalTermsBody");
+              if (termsDet && termsBody && typeof window.mountPaymentTermsEditor === "function") {
+                termsDet.style.display = "block";
+                termsDet.open = false;
+                window.mountPaymentTermsEditor(termsBody, comp.id, false);
+              }
+              syncParentGstinLock();
+              document.getElementById("companyModal").style.display = "flex";
+            });
+          });
+        }
       });
-
-    } catch (err) {
-      showToast("Error fetching companies: " + err.message, "error");
+    } else {
+      companiesTableLoader.reload(1);
     }
   }
 
@@ -1431,24 +1453,29 @@ async function loadUsersSubTab() {
   }
 
   let fetchedUsers = [];
+  let usersTableLoader = null;
 
   async function fetchUsers() {
-    try {
-      const res = await fetch(`${API_BASE}/super?action=users-list&company_id=all`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.users) return;
-
-      fetchedUsers = data.users;
-      const tbody = document.getElementById("usersTableBody");
-      if (!tbody) return;
-
-      window.renderPaginatedTable({
-        data: fetchedUsers,
+    if (!usersTableLoader) {
+      usersTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "usersTableBody",
         paginationContainer: "usersPagination",
         infoContainer: "usersInfo",
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No user accounts found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/super?action=users-list&company_id=all&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load users");
+          const rows = data.users || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          fetchedUsers = items || [];
+        },
         renderRow: (u) => {
           const hasCustom = u.custom_menus_json && typeof u.custom_menus_json === "string" && u.custom_menus_json.trim() !== "" && u.custom_menus_json !== "[]";
           let customCount = 0;
@@ -1493,8 +1520,8 @@ async function loadUsersSubTab() {
           </tr>
         `;
         },
-
-        onRender: () => {
+        onRender: (pageItems) => {
+          fetchedUsers = pageItems || [];
           if (!canManage) return;
           const tb = document.getElementById("usersTableBody");
           if (!tb) return;
@@ -1608,9 +1635,8 @@ async function loadUsersSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch users error: " + err.message, "error");
+    } else {
+      usersTableLoader.reload(1);
     }
   }
 
@@ -3048,93 +3074,112 @@ async function renderWorkManagementUI(container) {
           </tbody>
         </table>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+        <div id="workInfo"></div>
+        <div id="workPagination" class="pagination"></div>
+      </div>
     </div>
   `;
 
+  let workStatusLoader = null;
+
   async function fetchStatus() {
-    try {
-      const res = await fetch(`${API_BASE}/super?action=work-management-status&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
+    if (!workStatusLoader) {
+      workStatusLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "workTableBody",
+        paginationContainer: "workPagination",
+        infoContainer: "workInfo",
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No activity logs found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/super?action=work-management-status&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load status");
+          const rows = data.users || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        renderRow: (u) => {
+          const attBadge = u.attendance_status === 'exempt'
+            ? 'badge-purple'
+            : u.attendance_status === 'present'
+            ? 'badge-success'
+            : u.attendance_status === 'late'
+            ? 'badge-warning'
+            : 'badge-danger';
 
-      const tbody = document.getElementById("workTableBody");
-      if (!tbody) return;
-      tbody.innerHTML = data.users.map(u => {
-        const attBadge = u.attendance_status === 'exempt'
-          ? 'badge-purple'
-          : u.attendance_status === 'present'
-          ? 'badge-success'
-          : u.attendance_status === 'late'
-          ? 'badge-warning'
-          : 'badge-danger';
+          const attLabel = u.attendance_status === 'exempt'
+            ? '⚡ Exempt / Super Admin'
+            : (u.attendance_status ? u.attendance_status.replace(/_/g, ' ').toUpperCase() : 'Not Checked-in');
 
-        const attLabel = u.attendance_status === 'exempt'
-          ? '⚡ Exempt / Super Admin'
-          : (u.attendance_status ? u.attendance_status.replace(/_/g, ' ').toUpperCase() : 'Not Checked-in');
+          const unexpBtn = (u.role !== 'superadmin' && u.employee_id && u.attendance_status !== 'leave')
+            ? `<button class="btn btn-xs btn-outline markUnexpLeaveSuperBtn" data-empid="${u.employee_id}" data-empname="${esc(u.employee_name || u.username)}" data-compid="${u.company_id || ''}" style="font-size:11px;padding:2px 6px;margin-left:6px;" title="Record Unexpected Leave">🚨 Put Leave</button>`
+            : '';
 
-        const unexpBtn = (u.role !== 'superadmin' && u.employee_id && u.attendance_status !== 'leave')
-          ? `<button class="btn btn-xs btn-outline markUnexpLeaveSuperBtn" data-empid="${u.employee_id}" data-empname="${esc(u.employee_name || u.username)}" data-compid="${u.company_id || ''}" style="font-size:11px;padding:2px 6px;margin-left:6px;" title="Record Unexpected Leave">🚨 Put Leave</button>`
-          : '';
+          return `
+            <tr>
+              <td style="font-weight:600;color:var(--text1);">${esc(u.employee_name || u.username)}</td>
+              <td>${esc(u.username)}</td>
+              <td><span class="badge badge-purple">${esc(u.role.replace(/_/g, ' '))}</span></td>
+              <td>${esc(u.company_name || 'Global')}</td>
+              <td><span class="badge ${attBadge}">${esc(attLabel)}</span>${unexpBtn}</td>
+              <td>${esc(u.login_time || '—')}</td>
+              <td>${formatDateTime(u.last_login_at)}</td>
+              <td>
+                <span class="badge ${u.is_online ? 'badge-success' : 'badge-danger'}" style="display:inline-flex;align-items:center;gap:4px;">
+                  <span style="width:8px;height:8px;border-radius:50%;background:${u.is_online ? '#10b981' : '#ef4444'};display:inline-block;"></span>
+                  ${esc(u.status_label)}
+                </span>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tbody = document.getElementById("workTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".markUnexpLeaveSuperBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              const empId = btn.dataset.empid;
+              const empName = btn.dataset.empname || "Employee";
+              const cId = btn.dataset.compid;
+              if (!confirm(`Mark Unexpected Leave for ${empName} today?`)) return;
+              if (btn.disabled) return;
+              const origHtml = btn.innerHTML;
+              btn.disabled = true;
+              btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
 
-        return `
-          <tr>
-            <td style="font-weight:600;color:var(--text1);">${esc(u.employee_name || u.username)}</td>
-            <td>${esc(u.username)}</td>
-            <td><span class="badge badge-purple">${esc(u.role.replace(/_/g, ' '))}</span></td>
-            <td>${esc(u.company_name || 'Global')}</td>
-            <td><span class="badge ${attBadge}">${esc(attLabel)}</span>${unexpBtn}</td>
-            <td>${esc(u.login_time || '—')}</td>
-            <td>${formatDateTime(u.last_login_at)}</td>
-            <td>
-              <span class="badge ${u.is_online ? 'badge-success' : 'badge-danger'}" style="display:inline-flex;align-items:center;gap:4px;">
-                <span style="width:8px;height:8px;border-radius:50%;background:${u.is_online ? '#10b981' : '#ef4444'};display:inline-block;"></span>
-                ${esc(u.status_label)}
-              </span>
-            </td>
-          </tr>
-        `;
-      }).join("");
-
-      tbody.querySelectorAll(".markUnexpLeaveSuperBtn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const empId = btn.dataset.empid;
-          const empName = btn.dataset.empname || "Employee";
-          const cId = btn.dataset.compid;
-          if (!confirm(`Mark Unexpected Leave for ${empName} today?`)) return;
-          if (btn.disabled) return;
-          const origHtml = btn.innerHTML;
-          btn.disabled = true;
-          btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-
-          try {
-            const res = await fetch(`${API_BASE}/attendance?action=unexpected-leave`, {
-              method: "POST",
-              headers: authHeaders(),
-              body: JSON.stringify({
-                company_id: cId,
-                employee_id: empId,
-                remarks: "Unexpected Leave marked by Admin"
-              })
+              try {
+                const res = await fetch(`${API_BASE}/attendance?action=unexpected-leave`, {
+                  method: "POST",
+                  headers: authHeaders(),
+                  body: JSON.stringify({
+                    company_id: cId,
+                    employee_id: empId,
+                    remarks: "Unexpected Leave marked by Admin"
+                  })
+                });
+                const d = await res.json();
+                if (d.success) {
+                  showToast(d.message || `Unexpected Leave recorded for ${empName}!`, "success");
+                  fetchStatus();
+                } else {
+                  showToast(d.error || "Failed to mark unexpected leave", "error");
+                  btn.disabled = false;
+                  btn.innerHTML = origHtml;
+                }
+              } catch (err) {
+                showToast("Error: " + err.message, "error");
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+              }
             });
-            const d = await res.json();
-            if (d.success) {
-              showToast(d.message || `Unexpected Leave recorded for ${empName}!`, "success");
-              fetchStatus();
-            } else {
-              showToast(d.error || "Failed to mark unexpected leave", "error");
-              btn.disabled = false;
-              btn.innerHTML = origHtml;
-            }
-          } catch (err) {
-            showToast("Error: " + err.message, "error");
-            btn.disabled = false;
-            btn.innerHTML = origHtml;
-          }
-        });
+          });
+        }
       });
-
-    } catch (err) {
-      showToast("Failed to fetch work status: " + err.message, "error");
+    } else {
+      workStatusLoader.reload(1);
     }
   }
 
@@ -3205,6 +3250,10 @@ async function renderWorkScheduleUI(container) {
           </tbody>
         </table>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+        <div id="tasksInfo"></div>
+        <div id="tasksPagination" class="pagination"></div>
+      </div>
     </div>
 
     <!-- ASSIGN TASK MODAL -->
@@ -3259,71 +3308,79 @@ async function renderWorkScheduleUI(container) {
     </div>
   `;
 
+  let tasksTableLoader = null;
+
   async function fetchTasks() {
-    try {
-      const dateVal = document.getElementById("scheduleDateFilter") ? document.getElementById("scheduleDateFilter").value : "";
-      const statusVal = document.getElementById("scheduleStatusFilter") ? document.getElementById("scheduleStatusFilter").value : "all";
+    if (!tasksTableLoader) {
+      tasksTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "tasksTableBody",
+        paginationContainer: "tasksPagination",
+        infoContainer: "tasksInfo",
+        emptyHtml: `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:20px;">No work tasks found. Click "+ Assign New Task" to create one.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const dateVal = document.getElementById("scheduleDateFilter") ? document.getElementById("scheduleDateFilter").value : "";
+          const statusVal = document.getElementById("scheduleStatusFilter") ? document.getElementById("scheduleStatusFilter").value : "all";
+          const qs = new URLSearchParams({ action: "tasks-list", company_id: compId, page, limit });
+          if (dateVal) qs.set("date", dateVal);
+          if (statusVal && statusVal !== 'all') qs.set("status", statusVal);
 
-      let queryParams = [`company_id=${compId}`];
-      if (dateVal) queryParams.push(`date=${encodeURIComponent(dateVal)}`);
-      if (statusVal && statusVal !== 'all') queryParams.push(`status=${encodeURIComponent(statusVal)}`);
-      const queryString = queryParams.join('&');
-
-      const res = await fetch(`${API_BASE}/super?action=tasks-list&${queryString}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      const tbody = document.getElementById("tasksTableBody");
-      if (!tbody) return;
-      if (data.tasks.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:20px;">No work tasks found. Click "+ Assign New Task" to create one.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = data.tasks.map(t => {
-        const priorityBadge = t.priority === 'urgent' ? 'badge-error' : t.priority === 'high' ? 'badge-warning' : t.priority === 'medium' ? 'badge-info' : 'badge-neutral';
-        const statusBadge = t.status === 'completed' ? 'badge-success' : t.status === 'in_progress' ? 'badge-warning' : 'badge-info';
-        return `
-          <tr>
-            <td>#${t.id}</td>
-            <td style="font-weight:600;color:var(--text1);">${esc(t.employee_name || 'Unassigned')}</td>
-            <td>${esc(t.company_name || '—')}</td>
-            <td>
-              <div style="font-weight:600;color:var(--text1);">${esc(t.title)}</div>
-              ${t.description ? `<div style="font-size:12px;color:var(--text3);margin-top:2px;">${esc(t.description)}</div>` : ''}
-            </td>
-            <td><span class="badge ${priorityBadge}">${esc(t.priority.toUpperCase())}</span></td>
-            <td>${formatDate(t.due_date)}</td>
-            <td>${esc(t.assigned_by_name || 'Admin')}</td>
-            <td><span class="badge ${statusBadge}">${esc(t.status.replace(/_/g, ' ').toUpperCase())}</span></td>
-            <td>
-              <select class="form-select taskStatusSelect" data-id="${t.id}" style="padding:4px 8px;font-size:12px;">
-                <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>Pending</option>
-                <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>In Progress</option>
-                <option value="completed" ${t.status === 'completed' ? 'selected' : ''}>Completed</option>
-              </select>
-            </td>
-          </tr>
-        `;
-      }).join("");
-
-      tbody.querySelectorAll(".taskStatusSelect").forEach(sel => {
-        sel.addEventListener("change", async () => {
-          const taskId = sel.dataset.id;
-          const status = sel.value;
-          const res = await fetch(`${API_BASE}/super?action=task-update-status`, {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify({ task_id: taskId, status })
+          const res = await fetch(`${API_BASE}/super?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to fetch tasks");
+          const rows = data.tasks || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        renderRow: (t) => {
+          const priorityBadge = t.priority === 'urgent' ? 'badge-error' : t.priority === 'high' ? 'badge-warning' : t.priority === 'medium' ? 'badge-info' : 'badge-neutral';
+          const statusBadge = t.status === 'completed' ? 'badge-success' : t.status === 'in_progress' ? 'badge-warning' : 'badge-info';
+          return `
+            <tr>
+              <td>#${t.id}</td>
+              <td style="font-weight:600;color:var(--text1);">${esc(t.employee_name || 'Unassigned')}</td>
+              <td>${esc(t.company_name || '—')}</td>
+              <td>
+                <div style="font-weight:600;color:var(--text1);">${esc(t.title)}</div>
+                ${t.description ? `<div style="font-size:12px;color:var(--text3);margin-top:2px;">${esc(t.description)}</div>` : ''}
+              </td>
+              <td><span class="badge ${priorityBadge}">${esc(t.priority.toUpperCase())}</span></td>
+              <td>${formatDate(t.due_date)}</td>
+              <td>${esc(t.assigned_by_name || 'Admin')}</td>
+              <td><span class="badge ${statusBadge}">${esc(t.status.replace(/_/g, ' ').toUpperCase())}</span></td>
+              <td>
+                <select class="form-select taskStatusSelect" data-id="${t.id}" style="padding:4px 8px;font-size:12px;">
+                  <option value="pending" ${t.status === 'pending' ? 'selected' : ''}>Pending</option>
+                  <option value="in_progress" ${t.status === 'in_progress' ? 'selected' : ''}>In Progress</option>
+                  <option value="completed" ${t.status === 'completed' ? 'selected' : ''}>Completed</option>
+                </select>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tbody = document.getElementById("tasksTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".taskStatusSelect").forEach(sel => {
+            sel.addEventListener("change", async () => {
+              const taskId = sel.dataset.id;
+              const status = sel.value;
+              const res = await fetch(`${API_BASE}/super?action=task-update-status`, {
+                method: "POST",
+                headers: authHeaders(),
+                body: JSON.stringify({ task_id: taskId, status })
+              });
+              const d = await res.json();
+              if (d.success) { showToast(d.message, "success"); fetchTasks(); }
+              else showToast(d.error, "error");
+            });
           });
-          const d = await res.json();
-          if (d.success) { showToast(d.message, "success"); fetchTasks(); }
-          else showToast(d.error, "error");
-        });
+        }
       });
-
-    } catch (err) {
-      showToast("Error fetching tasks: " + err.message, "error");
+    } else {
+      tasksTableLoader.reload(1);
     }
   }
 

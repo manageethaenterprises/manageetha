@@ -108,7 +108,8 @@ async function loadExpensesSubTab() {
         <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">Operating Expense Register</h3>
         <div style="font-size:12px;color:var(--text3);margin-top:2px;">Track office, operational, and inventory purchase dealer bills. Printable expense vouchers supported.</div>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;max-width:100%;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;max-width:100%;align-items:center;">
+        <input type="text" id="expSearchInp" class="form-input" placeholder="🔍 Search receipt, category, receiver..." style="padding:6px 10px;font-size:12.5px;border-radius:6px;width:230px;">
         <button class="btn btn-secondary" id="printExpBtn" style="white-space:nowrap;">🖨️ Print Expenses Register</button>
         <button class="btn btn-primary" id="addExpBtn" style="white-space:nowrap;">+ Record Expense</button>
       </div>
@@ -215,135 +216,143 @@ async function loadExpensesSubTab() {
     </div>
   `;
 
-  let currentExpensesList = [];
+  let expSearchTimer = null;
+  const loggedUser = getUser() || {};
+  const isSuperAdmin = loggedUser.role === "superadmin";
 
-  async function fetchExpenses() {
-    try {
-      const res = await fetch(`${API_BASE}/accountant?action=expenses-list&company_id=${compId}`, { headers: authHeaders() });
+  const expLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "expTableBody",
+    paginationContainer: "expPagination",
+    infoContainer: "expInfo",
+    emptyHtml: `<tr><td colspan="10" style="text-align:center;padding:20px;color:var(--text3);">No expenses recorded.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const q = (document.getElementById("expSearchInp")?.value || "").trim();
+      const res = await fetch(`${API_BASE}/accountant?action=expenses-list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
-
-      currentExpensesList = data.expenses || [];
+      if (!data.success) throw new Error(data.error || "Failed to fetch expenses");
+      return {
+        items: data.expenses || [],
+        total: data.pagination ? data.pagination.total : (data.expenses || []).length
+      };
+    },
+    renderRow: (e) => `
+      <tr>
+        <td><span class="badge badge-purple">${esc(e.receipt_number)}</span></td>
+        <td style="font-weight:600;">${esc(e.company_name || 'All Companies')}</td>
+        <td style="white-space:nowrap;">${formatDate(e.expense_date)}</td>
+        <td style="white-space:nowrap;">
+          ${e.invoice_date ? `<strong style="color:var(--text1);">${formatDate(e.invoice_date)}</strong>` : `<span style="color:var(--text3);">—</span>`}
+        </td>
+        <td><span class="badge badge-outline" style="font-weight:600;">${esc(e.category)}</span></td>
+        <td style="font-weight:700;color:var(--text1);">
+          ${esc(e.dealer_receiver || '—')}
+          ${e.gstin ? `<div style="font-size:10.5px;color:var(--primary);font-weight:600;margin-top:2px;">GST: ${esc(e.gstin)}</div>` : ''}
+        </td>
+        <td style="font-weight:700;color:var(--danger);">${formatCurrency(e.amount)}</td>
+        <td><span class="badge badge-warning">${esc((e.payment_mode || 'cash').toUpperCase())}</span></td>
+        <td>${esc(e.description || '—')}</td>
+        <td style="white-space:nowrap;min-width:140px;text-align:center;">
+          <div style="display:inline-flex;gap:4px;justify-content:center;">
+            <button class="btn btn-xs btn-primary printExpVoucherBtn" data-id="${e.id}" title="Print 2-Copy Expense Voucher (Receiver & Company on Same Page)">🖨️ Voucher</button>
+            ${isSuperAdmin ? `
+            <button class="btn btn-xs btn-outline editExpBtn" data-id="${e.id}">✏️ Edit</button>
+            <button class="btn btn-xs btn-danger deleteExpBtn" data-id="${e.id}">🗑️ Delete</button>
+            ` : ''}
+          </div>
+        </td>
+      </tr>
+    `,
+    onRender: (pageItems) => {
       const tbody = document.getElementById("expTableBody");
       if (!tbody) return;
-      if (currentExpensesList.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No expenses recorded.</td></tr>`;
-        if (document.getElementById("expInfo")) document.getElementById("expInfo").innerHTML = "";
-        if (document.getElementById("expPagination")) document.getElementById("expPagination").innerHTML = "";
-        return;
-      }
-
-      const loggedUser = getUser() || {};
-      const isSuperAdmin = loggedUser.role === "superadmin";
-
-      window.renderPaginatedTable({
-        data: currentExpensesList,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "expTableBody",
-        paginationContainer: "expPagination",
-        infoContainer: "expInfo",
-        renderRow: (e) => `
-          <tr>
-            <td><span class="badge badge-purple">${esc(e.receipt_number)}</span></td>
-            <td style="font-weight:600;">${esc(e.company_name || 'All Companies')}</td>
-            <td style="white-space:nowrap;">${formatDate(e.expense_date)}</td>
-            <td style="white-space:nowrap;">
-              ${e.invoice_date ? `<strong style="color:var(--text1);">${formatDate(e.invoice_date)}</strong>` : `<span style="color:var(--text3);">—</span>`}
-            </td>
-            <td><span class="badge badge-outline" style="font-weight:600;">${esc(e.category)}</span></td>
-            <td style="font-weight:700;color:var(--text1);">
-              ${esc(e.dealer_receiver || '—')}
-              ${e.gstin ? `<div style="font-size:10.5px;color:var(--primary);font-weight:600;margin-top:2px;">GST: ${esc(e.gstin)}</div>` : ''}
-            </td>
-            <td style="font-weight:700;color:var(--danger);">${formatCurrency(e.amount)}</td>
-            <td><span class="badge badge-warning">${esc((e.payment_mode || 'cash').toUpperCase())}</span></td>
-            <td>${esc(e.description || '—')}</td>
-            <td style="white-space:nowrap;min-width:140px;text-align:center;">
-              <div style="display:inline-flex;gap:4px;justify-content:center;">
-                <button class="btn btn-xs btn-primary printExpVoucherBtn" data-id="${e.id}" title="Print 2-Copy Expense Voucher (Receiver & Company on Same Page)">🖨️ Voucher</button>
-                ${isSuperAdmin ? `
-                <button class="btn btn-xs btn-outline editExpBtn" data-id="${e.id}">✏️ Edit</button>
-                <button class="btn btn-xs btn-danger deleteExpBtn" data-id="${e.id}">🗑️ Delete</button>
-                ` : ''}
-              </div>
-            </td>
-          </tr>
-        `,
-        onRender: () => {
-          tbody.querySelectorAll(".printExpVoucherBtn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const exp = currentExpensesList.find(x => x.id == btn.dataset.id);
-              if (exp) {
-                printExpenseVoucher(exp);
-              }
-            });
-          });
-
-          if (isSuperAdmin) {
-            tbody.querySelectorAll(".editExpBtn").forEach(btn => {
-              btn.addEventListener("click", () => {
-                const exp = currentExpensesList.find(x => x.id == btn.dataset.id);
-                if (exp) {
-                  document.getElementById("eEditingId").value = exp.id;
-                  document.getElementById("expModalTitle").textContent = `Edit Expense #${exp.receipt_number}`;
-                  if (document.getElementById("eExpenseDate")) document.getElementById("eExpenseDate").value = exp.expense_date ? exp.expense_date.split('T')[0] : '';
-                  if (document.getElementById("eInvoiceDate")) document.getElementById("eInvoiceDate").value = exp.invoice_date ? exp.invoice_date.split('T')[0] : '';
-                  document.getElementById("eCategory").value = exp.category || "Inventory Purchase";
-                  document.getElementById("eAmount").value = exp.amount || "";
-                  document.getElementById("edealer").value = exp.dealer_receiver || "";
-                  if (document.getElementById("eGstin")) document.getElementById("eGstin").value = exp.gstin || "";
-                  document.getElementById("eMode").value = exp.payment_mode || "cash";
-                  document.getElementById("eDesc").value = exp.description || "";
-                  document.getElementById("expModal").style.display = "flex";
-                }
-              });
-            });
-
-            tbody.querySelectorAll(".deleteExpBtn").forEach(btn => {
-              btn.addEventListener("click", async () => {
-                const expId = btn.dataset.id;
-                const exp = currentExpensesList.find(x => x.id == expId);
-                if (!confirm(`Are you sure you want to delete expense record #${exp?.receipt_number || expId} for ${formatCurrency(exp?.amount || 0)}?`)) return;
-
-                if (btn.disabled) return;
-                const origHtml = btn.innerHTML;
-                btn.disabled = true;
-                btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-
-                try {
-                  const res = await fetch(`${API_BASE}/accountant?action=expense-delete&id=${expId}`, {
-                    method: "POST",
-                    headers: authHeaders()
-                  });
-                  const d = await res.json();
-                  if (d.success) {
-                    showToast(d.message || "Expense deleted!", "success");
-                    fetchExpenses();
-                  } else {
-                    showToast(d.error || "Failed to delete expense", "error");
-                    btn.disabled = false;
-                    btn.innerHTML = origHtml;
-                  }
-                } catch (err) {
-                  showToast("Delete expense error: " + err.message, "error");
-                  btn.disabled = false;
-                  btn.innerHTML = origHtml;
-                }
-              });
-            });
-          }
-        }
+      tbody.querySelectorAll(".printExpVoucherBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const exp = (pageItems || []).find(x => x.id == btn.dataset.id);
+          if (exp) printExpenseVoucher(exp);
+        });
       });
 
+      if (isSuperAdmin) {
+        tbody.querySelectorAll(".editExpBtn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const exp = (pageItems || []).find(x => x.id == btn.dataset.id);
+            if (exp) {
+              document.getElementById("eEditingId").value = exp.id;
+              document.getElementById("expModalTitle").textContent = `Edit Expense #${exp.receipt_number}`;
+              if (document.getElementById("eExpenseDate")) document.getElementById("eExpenseDate").value = exp.expense_date ? exp.expense_date.split('T')[0] : '';
+              if (document.getElementById("eInvoiceDate")) document.getElementById("eInvoiceDate").value = exp.invoice_date ? exp.invoice_date.split('T')[0] : '';
+              document.getElementById("eCategory").value = exp.category || "Inventory Purchase";
+              document.getElementById("eAmount").value = exp.amount || "";
+              document.getElementById("edealer").value = exp.dealer_receiver || "";
+              if (document.getElementById("eGstin")) document.getElementById("eGstin").value = exp.gstin || "";
+              document.getElementById("eMode").value = exp.payment_mode || "cash";
+              document.getElementById("eDesc").value = exp.description || "";
+              document.getElementById("expModal").style.display = "flex";
+            }
+          });
+        });
+
+        tbody.querySelectorAll(".deleteExpBtn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const expId = btn.dataset.id;
+            const exp = (pageItems || []).find(x => x.id == expId);
+            if (!confirm(`Are you sure you want to delete expense record #${exp?.receipt_number || expId} for ${formatCurrency(exp?.amount || 0)}?`)) return;
+
+            if (btn.disabled) return;
+            const origHtml = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+
+            try {
+              const res = await fetch(`${API_BASE}/accountant?action=expense-delete&id=${expId}`, {
+                method: "POST",
+                headers: authHeaders()
+              });
+              const d = await res.json();
+              if (d.success) {
+                showToast(d.message || "Expense deleted!", "success");
+                fetchExpenses(false);
+              } else {
+                showToast(d.error || "Failed to delete expense", "error");
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+              }
+            } catch (err) {
+              showToast("Delete expense error: " + err.message, "error");
+              btn.disabled = false;
+              btn.innerHTML = origHtml;
+            }
+          });
+        });
+      }
+    }
+  });
+
+  async function fetchExpenses(resetPage = true) {
+    try {
+      await expLoader.reload(resetPage ? 1 : expLoader.getCurrentPage());
     } catch (err) {
       showToast("Fetch expenses error: " + err.message, "error");
     }
   }
 
-  on("printExpBtn", "click", () => {
-    if (currentExpensesList.length === 0) return showToast("No expenses to print", "info");
-    printExpensesReport(currentExpensesList);
+  on("expSearchInp", "input", () => {
+    clearTimeout(expSearchTimer);
+    expSearchTimer = setTimeout(() => fetchExpenses(true), 280);
+  });
+
+  on("printExpBtn", "click", async () => {
+    const q = (document.getElementById("expSearchInp")?.value || "").trim();
+    try {
+      const res = await fetch(`${API_BASE}/accountant?action=expenses-list&company_id=${compId}&limit=all&search=${encodeURIComponent(q)}`, { headers: authHeaders() });
+      const data = await res.json();
+      const list = data.expenses || [];
+      if (list.length === 0) return showToast("No expenses to print", "info");
+      printExpensesReport(list);
+    } catch (err) {
+      showToast("Print error: " + err.message, "error");
+    }
   });
 
   function printExpensesReport(expenses) {
@@ -879,46 +888,42 @@ async function loadCapitalSubTab() {
     </div>
   `;
 
-  async function fetchCapital() {
-    try {
-      const res = await fetch(`${API_BASE}/accountant?action=capital-get&company_id=${compId}`, { headers: authHeaders() });
+  const capLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "capTableBody",
+    paginationContainer: "capPagination",
+    infoContainer: "capInfo",
+    emptyHtml: `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text3);">No capital entries logged.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const res = await fetch(`${API_BASE}/accountant?action=capital-get&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch capital history");
+      return {
+        items: data.capital_history || [],
+        total: data.pagination ? data.pagination.total : (data.capital_history || []).length
+      };
+    },
+    renderRow: (c) => `
+      <tr>
+        <td>${formatDate(c.effective_date)}</td>
+        <td>${formatCurrency(c.old_value)}</td>
+        <td style="font-weight:700;color:var(--success);">${formatCurrency(c.new_value)}</td>
+        <td>${esc(c.reason || '—')}</td>
+        <td>
+          ${(c.has_auditor_report || c.auditor_report_attachment) ? `
+            <button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/accountant?action=view-doc&type=capital&id=${c.id}', 'Auditor_Report_${c.id}')" style="font-size:11px;padding:2px 8px;display:inline-flex;align-items:center;gap:4px;" title="View Auditor Report">
+              📄 View Report
+            </button>
+          ` : '<span style="color:var(--text3);font-size:12px;">—</span>'}
+        </td>
+        <td>${esc(c.changed_by_user || 'Admin')}</td>
+      </tr>
+    `
+  });
 
-      const tbody = document.getElementById("capTableBody");
-      if (!tbody) return;
-      if (data.capital_history.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text3);">No capital entries logged.</td></tr>`;
-        if (document.getElementById("capInfo")) document.getElementById("capInfo").innerHTML = "";
-        if (document.getElementById("capPagination")) document.getElementById("capPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: data.capital_history,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "capTableBody",
-        paginationContainer: "capPagination",
-        infoContainer: "capInfo",
-        renderRow: (c) => `
-          <tr>
-            <td>${formatDate(c.effective_date)}</td>
-            <td>${formatCurrency(c.old_value)}</td>
-            <td style="font-weight:700;color:var(--success);">${formatCurrency(c.new_value)}</td>
-            <td>${esc(c.reason || '—')}</td>
-            <td>
-              ${(c.has_auditor_report || c.auditor_report_attachment) ? `
-                <button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/accountant?action=view-doc&type=capital&id=${c.id}', 'Auditor_Report_${c.id}')" style="font-size:11px;padding:2px 8px;display:inline-flex;align-items:center;gap:4px;" title="View Auditor Report">
-                  📄 View Report
-                </button>
-              ` : '<span style="color:var(--text3);font-size:12px;">—</span>'}
-            </td>
-            <td>${esc(c.changed_by_user || 'Admin')}</td>
-          </tr>
-        `
-      });
-
+  async function fetchCapital(resetPage = true) {
+    try {
+      await capLoader.reload(resetPage ? 1 : capLoader.getCurrentPage());
     } catch (err) {
       showToast("Fetch capital error: " + err.message, "error");
     }
@@ -1013,6 +1018,10 @@ async function loadLoansSubTab() {
         </tbody>
       </table>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+      <div id="loanInfo"></div>
+      <div id="loanPagination" class="pagination"></div>
+    </div>
 
     <!-- LOAN MODAL -->
     <div class="modal-overlay" id="loanModal" style="display:none;">
@@ -1051,41 +1060,37 @@ async function loadLoansSubTab() {
     </div>
   `;
 
-  async function fetchLoans() {
-    try {
-      const res = await fetch(`${API_BASE}/accountant?action=loans-list&company_id=${compId}`, { headers: authHeaders() });
+  const loanLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "loanTableBody",
+    paginationContainer: "loanPagination",
+    infoContainer: "loanInfo",
+    emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No business loans recorded.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const res = await fetch(`${API_BASE}/accountant?action=loans-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (!data.success) return;
+      if (!data.success) throw new Error(data.error || "Failed to fetch loans");
+      return {
+        items: data.loans || [],
+        total: data.pagination ? data.pagination.total : (data.loans || []).length
+      };
+    },
+    renderRow: (l) => `
+      <tr>
+        <td style="font-weight:600;color:var(--text1);">${esc(l.lender_name)}</td>
+        <td>${esc(l.loan_type || 'Business Loan')}</td>
+        <td style="font-weight:600;color:var(--warning);">${formatCurrency(l.principal_amount)}</td>
+        <td>${l.interest_rate}%</td>
+        <td>${l.tenure_months} months</td>
+        <td style="font-weight:600;color:var(--danger);">${formatCurrency(l.emi_amount)}</td>
+        <td><span class="badge badge-success">${esc(l.status.toUpperCase())}</span></td>
+      </tr>
+    `
+  });
 
-      const tbody = document.getElementById("loanTableBody");
-      if (!tbody) return;
-      if (data.loans.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No business loans recorded.</td></tr>`;
-        if (document.getElementById("loanInfo")) document.getElementById("loanInfo").innerHTML = "";
-        if (document.getElementById("loanPagination")) document.getElementById("loanPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: data.loans,
-        pageSize: 10,
-        currentPage: 1,
-        tbody: "loanTableBody",
-        paginationContainer: "loanPagination",
-        infoContainer: "loanInfo",
-        renderRow: (l) => `
-          <tr>
-            <td style="font-weight:600;color:var(--text1);">${esc(l.lender_name)}</td>
-            <td>${esc(l.loan_type || 'Business Loan')}</td>
-            <td style="font-weight:600;color:var(--warning);">${formatCurrency(l.principal_amount)}</td>
-            <td>${l.interest_rate}%</td>
-            <td>${l.tenure_months} months</td>
-            <td style="font-weight:600;color:var(--danger);">${formatCurrency(l.emi_amount)}</td>
-            <td><span class="badge badge-success">${esc(l.status.toUpperCase())}</span></td>
-          </tr>
-        `
-      });
-
+  async function fetchLoans(resetPage = true) {
+    try {
+      await loanLoader.reload(resetPage ? 1 : loanLoader.getCurrentPage());
     } catch (err) {
       showToast("Fetch loans error: " + err.message, "error");
     }
@@ -1925,6 +1930,10 @@ async function loadSettingsSubTab() {
                 </tbody>
               </table>
             </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px;flex-wrap:wrap;gap:8px;">
+              <div id="auditInfo"></div>
+              <div id="auditPagination" class="pagination"></div>
+            </div>
           </div>
         </div>
 
@@ -1984,6 +1993,10 @@ async function loadSettingsSubTab() {
                   <tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text3);"><div class="spinner"></div> Loading statements...</td></tr>
                 </tbody>
               </table>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px;flex-wrap:wrap;gap:8px;">
+              <div id="bankStmtsInfo"></div>
+              <div id="bankStmtsPagination" class="pagination"></div>
             </div>
           </div>
         </div>
@@ -3366,56 +3379,47 @@ async function loadSettingsSubTab() {
     // ═══════════════════════════════════════════════════════════
     let auditList = [];
 
-    async function loadAuditTransactions(isAllTime = false) {
-      const tbody = modal.querySelector("#auditTableBody");
-      const fromDate = modal.querySelector("#auditFromDate").value;
-      const toDate = modal.querySelector("#auditToDate").value;
-      const status = modal.querySelector("#auditStatusFilter").value;
-      const notice = modal.querySelector("#auditDateNotice");
+    let currentAuditAllTime = false;
+    const auditLoader = window.createServerPagedTable({
+      pageSize: 10,
+      tbody: modal.querySelector("#auditTableBody"),
+      paginationContainer: modal.querySelector("#auditPagination"),
+      infoContainer: modal.querySelector("#auditInfo"),
+      emptyHtml: `
+        <tr>
+          <td colspan="12" style="text-align:center;padding:45px 20px;color:var(--text3);">
+            <div style="font-size:32px;margin-bottom:8px;">📋</div>
+            <div style="font-weight:600;font-size:13px;color:var(--text2);">No Transactions Found for Selected Range</div>
+            <div style="font-size:11px;margin-top:4px;">No validated or held transactions recorded for this period. Try selecting "All Time" or upload and validate statements.</div>
+          </td>
+        </tr>
+      `,
+      fetchPage: async (page, limit, signal) => {
+        const fromDate = modal.querySelector("#auditFromDate").value;
+        const toDate = modal.querySelector("#auditToDate").value;
+        const status = modal.querySelector("#auditStatusFilter").value;
+        const notice = modal.querySelector("#auditDateNotice");
 
-      tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:40px;color:var(--text3);"><div class="spinner"></div> Loading transactions...</td></tr>`;
-
-      try {
-        let url = `${API_BASE}/accountant?action=statement-transactions-list&bank_account_id=${acc.id}&status=${status}`;
-        if (isAllTime) {
+        let url = `${API_BASE}/accountant?action=statement-transactions-list&bank_account_id=${acc.id}&status=${status}&page=${page}&limit=${limit}`;
+        if (currentAuditAllTime) {
           url += `&all_time=true`;
-          notice.innerHTML = `Showing <strong>All-Time</strong> transactions.`;
+          if (notice) notice.innerHTML = `Showing <strong>All-Time</strong> transactions.`;
         } else if (fromDate && toDate) {
           url += `&from_date=${fromDate}&to_date=${toDate}`;
-          notice.innerHTML = `Showing transactions from <strong>${fromDate}</strong> to <strong>${toDate}</strong>.`;
+          if (notice) notice.innerHTML = `Showing transactions from <strong>${fromDate}</strong> to <strong>${toDate}</strong>.`;
         } else {
-          notice.innerHTML = `Showing transactions for <strong>Today (${todayStr})</strong>. Adjust dates above to filter.`;
+          if (notice) notice.innerHTML = `Showing transactions for <strong>Today (${todayStr})</strong>. Adjust dates above to filter.`;
         }
 
-        const res = await fetch(url, { headers: authHeaders() });
+        const res = await fetch(url, { headers: authHeaders(), signal });
         const data = await res.json();
-        if (data.success) {
-          auditList = data.transactions || [];
-          renderAuditTable();
-        } else {
-          tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:30px;color:var(--danger);">${esc(data.error || "Failed to load transactions")}</td></tr>`;
-        }
-      } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:30px;color:var(--danger);">Error: ${esc(err.message)}</td></tr>`;
-      }
-    }
-
-    function renderAuditTable() {
-      const tbody = modal.querySelector("#auditTableBody");
-      if (auditList.length === 0) {
-        tbody.innerHTML = `
-          <tr>
-            <td colspan="12" style="text-align:center;padding:45px 20px;color:var(--text3);">
-              <div style="font-size:32px;margin-bottom:8px;">📋</div>
-              <div style="font-weight:600;font-size:13px;color:var(--text2);">No Transactions Found for Selected Range</div>
-              <div style="font-size:11px;margin-top:4px;">No validated or held transactions recorded for this period. Try selecting "All Time" or upload and validate statements.</div>
-            </td>
-          </tr>
-        `;
-        return;
-      }
-
-      tbody.innerHTML = auditList.map((t, idx) => {
+        if (!data.success) throw new Error(data.error || "Failed to load transactions");
+        return {
+          items: data.transactions || [],
+          total: data.pagination ? data.pagination.total : (data.transactions || []).length
+        };
+      },
+      renderRow: (t, idx) => {
         const isHeld = t.status === 'held';
         const isValidated = t.status === 'validated';
         const debitAmt = parseFloat(t.debit_amount || 0);
@@ -3425,7 +3429,6 @@ async function loadSettingsSubTab() {
           ? `<span class="badge" style="background:var(--success);color:#fff;font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:10px;">✅ Validated</span>`
           : `<span class="badge" style="background:var(--warning);color:#fff;font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:10px;">⏳ On Hold</span>`;
 
-        // Action column: For held items, enforce description before validating!
         let actionCol = '';
         if (isHeld) {
           actionCol = `
@@ -3497,79 +3500,89 @@ async function loadSettingsSubTab() {
             <td style="text-align:center;padding:10px 8px;vertical-align:top;white-space:nowrap;">${actionCol}</td>
           </tr>
         `;
-      }).join("");
+      },
+      onRender: () => {
+        const tbody = modal.querySelector("#auditTableBody");
+        if (!tbody) return;
 
-      // Validate Held Transaction with Mandatory Description Enforcement
-      tbody.querySelectorAll(".audit-validate-held-btn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const id = btn.dataset.id;
-          const rowEl = tbody.querySelector(`#audit_row_${id}`);
-          const descInput = rowEl ? rowEl.querySelector(".audit-held-desc-input") : null;
-          const descValue = (descInput ? descInput.value : '').trim();
+        tbody.querySelectorAll(".audit-validate-held-btn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const id = btn.dataset.id;
+            const rowEl = tbody.querySelector(`#audit_row_${id}`);
+            const descInput = rowEl ? rowEl.querySelector(".audit-held-desc-input") : null;
+            const descValue = (descInput ? descInput.value : '').trim();
 
-          // USER MANDATORY REQUIREMENT:
-          // "for hold transactions can be validated after entering the proper description and if the description is not added or empty they cannot be validated in this page"
-          if (!descValue) {
-            alert("Proper description is required to validate a held transaction. Please enter why it is being cleared/validated.");
-            showToast("Proper description is required to validate a held transaction. Description cannot be empty.", "warning");
-            if (descInput) {
-              descInput.focus();
-              descInput.style.borderColor = "var(--danger)";
-              descInput.style.boxShadow = "0 0 0 2px rgba(239,68,68,0.2)";
+            if (!descValue) {
+              alert("Proper description is required to validate a held transaction. Please enter why it is being cleared/validated.");
+              showToast("Proper description is required to validate a held transaction. Description cannot be empty.", "warning");
+              if (descInput) {
+                descInput.focus();
+                descInput.style.borderColor = "var(--danger)";
+                descInput.style.boxShadow = "0 0 0 2px rgba(239,68,68,0.2)";
+              }
+              return;
             }
-            return;
-          }
 
-          btn.disabled = true;
-          btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+            btn.disabled = true;
+            btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
 
-          try {
-            const res = await fetch(`${API_BASE}/accountant?action=statement-transaction-validate`, {
-              method: "POST",
-              headers: authHeaders(),
-              body: JSON.stringify({
-                id: parseInt(id),
-                user_description: descValue
-              })
-            });
-            const d = await res.json();
-            if (d.success) {
-              showToast("Held transaction validated successfully with proper description!", "success");
-              loadAuditTransactions();
-            } else {
-              alert(d.error || "Validation failed");
-              showToast(d.error || "Validation failed", "error");
+            try {
+              const res = await fetch(`${API_BASE}/accountant?action=statement-transaction-validate`, {
+                method: "POST",
+                headers: authHeaders(),
+                body: JSON.stringify({
+                  id: parseInt(id),
+                  user_description: descValue
+                })
+              });
+              const d = await res.json();
+              if (d.success) {
+                showToast("Held transaction validated successfully with proper description!", "success");
+                auditLoader.reload(auditLoader.getCurrentPage());
+              } else {
+                alert(d.error || "Validation failed");
+                showToast(d.error || "Validation failed", "error");
+              }
+            } catch (err) {
+              showToast("Validation error: " + err.message, "error");
+            } finally {
+              btn.disabled = false;
+              btn.innerHTML = `✅ Validate`;
             }
-          } catch (err) {
-            showToast("Validation error: " + err.message, "error");
-          } finally {
-            btn.disabled = false;
-            btn.innerHTML = `✅ Validate`;
-          }
+          });
         });
-      });
 
-      // Delete record from audit view
-      tbody.querySelectorAll(".audit-delete-tx-btn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          if (!confirm("Are you sure you want to delete this statement transaction record?")) return;
-          try {
-            const res = await fetch(`${API_BASE}/accountant?action=statement-transaction-delete&id=${btn.dataset.id}`, {
-              method: "POST",
-              headers: authHeaders()
-            });
-            const d = await res.json();
-            if (d.success) {
-              showToast("Transaction record deleted", "success");
-              loadAuditTransactions();
-            } else {
-              showToast(d.error || "Delete failed", "error");
+        tbody.querySelectorAll(".audit-delete-tx-btn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            if (!confirm("Are you sure you want to delete this statement transaction record?")) return;
+            try {
+              const res = await fetch(`${API_BASE}/accountant?action=statement-transaction-delete&id=${btn.dataset.id}`, {
+                method: "POST",
+                headers: authHeaders()
+              });
+              const d = await res.json();
+              if (d.success) {
+                showToast("Transaction record deleted", "success");
+                auditLoader.reload(auditLoader.getCurrentPage());
+              } else {
+                showToast(d.error || "Delete failed", "error");
+              }
+            } catch (e) {
+              showToast("Delete error: " + e.message, "error");
             }
-          } catch (e) {
-            showToast("Delete error: " + e.message, "error");
-          }
+          });
         });
-      });
+      }
+    });
+
+    async function loadAuditTransactions(isAllTime = false) {
+      currentAuditAllTime = isAllTime;
+      try {
+        await auditLoader.reload(1);
+      } catch (err) {
+        const tbody = modal.querySelector("#auditTableBody");
+        if (tbody) tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:30px;color:var(--danger);">Error: ${esc(err.message)}</td></tr>`;
+      }
     }
 
     // Apply Filter Button
@@ -3610,8 +3623,18 @@ async function loadSettingsSubTab() {
     });
 
     // Export for CA (CSV)
-    modal.querySelector("#exportAuditCsvBtn").addEventListener("click", () => {
-      if (auditList.length === 0) {
+    modal.querySelector("#exportAuditCsvBtn").addEventListener("click", async () => {
+      const fromDate = modal.querySelector("#auditFromDate").value;
+      const toDate = modal.querySelector("#auditToDate").value;
+      const status = modal.querySelector("#auditStatusFilter").value;
+      let url = `${API_BASE}/accountant?action=statement-transactions-list&bank_account_id=${acc.id}&status=${status}&limit=all`;
+      if (currentAuditAllTime) url += `&all_time=true`;
+      else if (fromDate && toDate) url += `&from_date=${fromDate}&to_date=${toDate}`;
+
+      const res = await fetch(url, { headers: authHeaders() });
+      const data = await res.json();
+      const exportList = (data.success && data.transactions) ? data.transactions : [];
+      if (exportList.length === 0) {
         showToast("No records available to export.", "warning");
         return;
       }
@@ -3625,7 +3648,7 @@ async function loadSettingsSubTab() {
 
       const csvRows = [headers.join(",")];
 
-      auditList.forEach(t => {
+      exportList.forEach(t => {
         const row = [
           t.txn_date ? t.txn_date.split('T')[0] : '',
           `"${(t.bank_format || 'Bank').replace(/"/g, '""')}"`,
@@ -3648,8 +3671,8 @@ async function loadSettingsSubTab() {
 
       const blob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8;" });
       const link = document.createElement("a");
-      const url = URL.createObjectURL(blob);
-      link.setAttribute("href", url);
+      const blobUrl = URL.createObjectURL(blob);
+      link.setAttribute("href", blobUrl);
       link.setAttribute("download", `CA_Bank_Reconciliation_${acc.bank_name}_${todayStr}.csv`);
       document.body.appendChild(link);
       link.click();
@@ -3660,81 +3683,94 @@ async function loadSettingsSubTab() {
     // ═══════════════════════════════════════════════════════════
     // STATEMENT DOCUMENTS ARCHIVE (TAB 3)
     // ═══════════════════════════════════════════════════════════
+    const statementsLoader = window.createServerPagedTable({
+      pageSize: 10,
+      tbody: modal.querySelector("#bankStmtsTableBody"),
+      paginationContainer: modal.querySelector("#bankStmtsPagination"),
+      infoContainer: modal.querySelector("#bankStmtsInfo"),
+      emptyHtml: `<tr><td colspan="5" style="text-align:center;padding:30px 20px;color:var(--text3);"><div style="font-size:24px;margin-bottom:6px;">📁</div>No uploaded bank statements found. When you validate statement transactions, the original file is automatically saved and archived here.</td></tr>`,
+      fetchPage: async (page, limit, signal) => {
+        const res = await fetch(`${API_BASE}/accountant?action=bank-statements-list&bank_account_id=${acc.id}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed to fetch statements");
+        return {
+          items: data.statements || [],
+          total: data.pagination ? data.pagination.total : (data.statements || []).length
+        };
+      },
+      onDataLoaded: (meta, items, page, total) => {
+        const countBadge = modal.querySelector("#archiveTabCount");
+        if (countBadge) {
+          countBadge.textContent = total;
+          countBadge.style.display = total > 0 ? "inline-block" : "none";
+        }
+      },
+      renderRow: (s) => {
+        const periodStr = (s.statement_period_from || s.statement_period_to)
+          ? `${s.statement_period_from ? s.statement_period_from.split('T')[0] : 'Start'} to ${s.statement_period_to ? s.statement_period_to.split('T')[0] : 'End'}`
+          : '—';
+        const dateStr = s.uploaded_at ? s.uploaded_at.split('T')[0] : '—';
+
+        return `
+          <tr>
+            <td><strong style="color:var(--text1);font-family:monospace;font-size:11.5px;">${periodStr}</strong></td>
+            <td>
+              <div style="font-weight:600;color:var(--text1);font-size:12px;">${esc(s.file_name)}</div>
+              ${s.notes ? `<div style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(s.notes)}</div>` : ''}
+            </td>
+            <td style="color:var(--text2);font-size:11.5px;">${dateStr}</td>
+            <td style="color:var(--text2);font-size:11.5px;">${esc(s.uploaded_by_name || 'System')}</td>
+            <td style="text-align:center;white-space:nowrap;">
+              <button type="button" class="btn btn-xs btn-secondary view-stmt-file-btn" data-id="${s.id}" style="padding:3px 8px;font-size:11px;margin-right:4px;" title="View or Download File">👁️ View</button>
+              <button type="button" class="btn btn-xs btn-outline-danger delete-stmt-btn" data-id="${s.id}" style="padding:3px 6px;font-size:11px;" title="Delete Statement">🗑️</button>
+            </td>
+          </tr>
+        `;
+      },
+      onRender: (pageItems) => {
+        const tbody = modal.querySelector("#bankStmtsTableBody");
+        if (!tbody) return;
+        tbody.querySelectorAll(".view-stmt-file-btn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const stmt = (pageItems || []).find(x => String(x.id) === String(btn.dataset.id));
+            if (!stmt) return;
+            if (stmt.file_url) {
+              openOrDownloadDataUrl(stmt.file_url, stmt.file_name || 'bank_statement.pdf');
+            } else {
+              window.openSecureErpDocument(`${API_BASE}/accountant?action=view-doc&type=bank_statement&id=${stmt.id}`, stmt.file_name || `bank_statement_${stmt.id}`);
+            }
+          });
+        });
+
+        tbody.querySelectorAll(".delete-stmt-btn").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            if (!confirm("Delete this statement document from the archive repository?")) return;
+            try {
+              const r = await fetch(`${API_BASE}/accountant?action=bank-statement-delete&id=${btn.dataset.id}`, {
+                method: "POST",
+                headers: authHeaders()
+              });
+              const d = await r.json();
+              if (d.success) {
+                showToast(d.message, "success");
+                loadStatementsArchive();
+              } else {
+                showToast(d.error || "Delete failed", "error");
+              }
+            } catch (e) {
+              showToast(e.message, "error");
+            }
+          });
+        });
+      }
+    });
+
     async function loadStatementsArchive() {
       const tbody = modal.querySelector("#bankStmtsTableBody");
       try {
-        const res = await fetch(`${API_BASE}/accountant?action=bank-statements-list&bank_account_id=${acc.id}`, { headers: authHeaders() });
-        const data = await res.json();
-        if (data.success && data.statements) {
-          const countBadge = modal.querySelector("#archiveTabCount");
-          if (countBadge) {
-            countBadge.textContent = data.statements.length;
-            countBadge.style.display = data.statements.length > 0 ? "inline-block" : "none";
-          }
-
-          if (data.statements.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:30px 20px;color:var(--text3);"><div style="font-size:24px;margin-bottom:6px;">📁</div>No uploaded bank statements found. When you validate statement transactions, the original file is automatically saved and archived here.</td></tr>`;
-            return;
-          }
-
-          tbody.innerHTML = data.statements.map(s => {
-            const periodStr = (s.statement_period_from || s.statement_period_to)
-              ? `${s.statement_period_from ? s.statement_period_from.split('T')[0] : 'Start'} to ${s.statement_period_to ? s.statement_period_to.split('T')[0] : 'End'}`
-              : '—';
-            const dateStr = s.uploaded_at ? s.uploaded_at.split('T')[0] : '—';
-
-            return `
-              <tr>
-                <td><strong style="color:var(--text1);font-family:monospace;font-size:11.5px;">${periodStr}</strong></td>
-                <td>
-                  <div style="font-weight:600;color:var(--text1);font-size:12px;">${esc(s.file_name)}</div>
-                  ${s.notes ? `<div style="font-size:10.5px;color:var(--text3);margin-top:2px;">${esc(s.notes)}</div>` : ''}
-                </td>
-                <td style="color:var(--text2);font-size:11.5px;">${dateStr}</td>
-                <td style="color:var(--text2);font-size:11.5px;">${esc(s.uploaded_by_name || 'System')}</td>
-                <td style="text-align:center;white-space:nowrap;">
-                  <button type="button" class="btn btn-xs btn-secondary view-stmt-file-btn" data-id="${s.id}" style="padding:3px 8px;font-size:11px;margin-right:4px;" title="View or Download File">👁️ View</button>
-                  <button type="button" class="btn btn-xs btn-outline-danger delete-stmt-btn" data-id="${s.id}" style="padding:3px 6px;font-size:11px;" title="Delete Statement">🗑️</button>
-                </td>
-              </tr>
-            `;
-          }).join("");
-
-          tbody.querySelectorAll(".view-stmt-file-btn").forEach(btn => {
-            btn.addEventListener("click", () => {
-              const stmt = data.statements.find(x => String(x.id) === String(btn.dataset.id));
-              if (!stmt) return;
-              if (stmt.file_url) {
-                openOrDownloadDataUrl(stmt.file_url, stmt.file_name || 'bank_statement.pdf');
-              } else {
-                window.openSecureErpDocument(`${API_BASE}/accountant?action=view-doc&type=bank_statement&id=${stmt.id}`, stmt.file_name || `bank_statement_${stmt.id}`);
-              }
-            });
-          });
-
-          tbody.querySelectorAll(".delete-stmt-btn").forEach(btn => {
-            btn.addEventListener("click", async () => {
-              if (!confirm("Delete this statement document from the archive repository?")) return;
-              try {
-                const r = await fetch(`${API_BASE}/accountant?action=bank-statement-delete&id=${btn.dataset.id}`, {
-                  method: "POST",
-                  headers: authHeaders()
-                });
-                const d = await r.json();
-                if (d.success) {
-                  showToast(d.message, "success");
-                  loadStatementsArchive();
-                } else {
-                  showToast(d.error || "Delete failed", "error");
-                }
-              } catch (e) {
-                showToast(e.message, "error");
-              }
-            });
-          });
-        }
+        await statementsLoader.reload(1);
       } catch (err) {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--danger);">Error loading statements: ${esc(err.message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--danger);">Error loading statements: ${esc(err.message)}</td></tr>`;
       }
     }
 
@@ -4081,20 +4117,32 @@ async function loadAssetsLiabilitiesSubTab() {
         </tbody>
       </table>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px;flex-wrap:wrap;gap:8px;">
+      <div id="assetsInfo"></div>
+      <div id="assetsPagination" class="pagination"></div>
+    </div>
   `;
 
-  let currentItems = [];
   let currentSummary = {};
   let activeTypeFilter = "all";
+  let assetSearchTimer = null;
 
   if (canManage) {
     document.getElementById("addAssetLiabBtn")?.addEventListener("click", () => {
-      openAddAssetLiabilityModal(null, () => fetchAssetsLiabilities());
+      openAddAssetLiabilityModal(null, () => fetchAssetsLiabilities(false));
     });
   }
 
-  document.getElementById("printAssetsBtn")?.addEventListener("click", () => {
-    printAssetsLiabilitiesStatement(currentItems, currentSummary);
+  document.getElementById("printAssetsBtn")?.addEventListener("click", async () => {
+    try {
+      const res = await fetch(`${API_BASE}/accountant?action=assets-liabilities-list&company_id=${compId}&limit=all`, { headers: authHeaders() });
+      const data = await res.json();
+      if (data.success) {
+        printAssetsLiabilitiesStatement(data.items || [], data.summary || currentSummary);
+      }
+    } catch (err) {
+      showToast("Error loading statement for print: " + err.message, "error");
+    }
   });
 
   const typeBtns = subContent.querySelectorAll(".filter-type-btn");
@@ -4107,67 +4155,51 @@ async function loadAssetsLiabilitiesSubTab() {
       btn.classList.remove("btn-secondary");
       btn.classList.add("btn-primary");
       activeTypeFilter = btn.dataset.type;
-      renderTable();
+      fetchAssetsLiabilities(true);
     });
   });
 
-  document.getElementById("assetCatFilter")?.addEventListener("change", () => renderTable());
-  document.getElementById("assetSearchInp")?.addEventListener("input", () => renderTable());
+  document.getElementById("assetCatFilter")?.addEventListener("change", () => fetchAssetsLiabilities(true));
+  document.getElementById("assetSearchInp")?.addEventListener("input", () => {
+    clearTimeout(assetSearchTimer);
+    assetSearchTimer = setTimeout(() => fetchAssetsLiabilities(true), 280);
+  });
 
-  async function fetchAssetsLiabilities() {
-    try {
-      const res = await fetch(`${API_BASE}/accountant?action=assets-liabilities-list&company_id=${compId}`, {
-        headers: authHeaders()
-      });
+  const assetsLoader = window.createServerPagedTable({
+    pageSize: 10,
+    tbody: "assetsTableBody",
+    paginationContainer: "assetsPagination",
+    infoContainer: "assetsInfo",
+    emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:30px;color:var(--text3);">No asset or liability records found.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const catFilter = document.getElementById("assetCatFilter")?.value || "all";
+      const q = (document.getElementById("assetSearchInp")?.value || "").trim();
+      const url = `${API_BASE}/accountant?action=assets-liabilities-list&company_id=${compId}&page=${page}&limit=${limit}&type=${encodeURIComponent(activeTypeFilter)}&category=${encodeURIComponent(catFilter)}&search=${encodeURIComponent(q)}`;
+      const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
-      if (data.success) {
-        currentItems = data.items || [];
-        currentSummary = data.summary || {};
-
-        document.getElementById("kpiTotalAssets").innerText = formatCurrency(currentSummary.grand_total_assets || 0);
-        document.getElementById("kpiAccumDep").innerText = formatCurrency(currentSummary.total_accumulated_depreciation || 0);
-        document.getElementById("kpiTotalLiabilities").innerText = formatCurrency(currentSummary.grand_total_liabilities || 0);
-        
-        const netWorthEl = document.getElementById("kpiNetWorth");
-        const netVal = currentSummary.net_worth || 0;
+      if (!data.success) throw new Error(data.error || "Failed to load assets & liabilities");
+      return {
+        items: data.items || [],
+        total: data.pagination ? data.pagination.total : (data.items || []).length,
+        summary: data.summary || {}
+      };
+    },
+    onDataLoaded: (meta) => {
+      currentSummary = meta.summary || {};
+      const kAssets = document.getElementById("kpiTotalAssets");
+      const kDep = document.getElementById("kpiAccumDep");
+      const kLiab = document.getElementById("kpiTotalLiabilities");
+      const netWorthEl = document.getElementById("kpiNetWorth");
+      if (kAssets) kAssets.innerText = formatCurrency(currentSummary.grand_total_assets || 0);
+      if (kDep) kDep.innerText = formatCurrency(currentSummary.total_accumulated_depreciation || 0);
+      if (kLiab) kLiab.innerText = formatCurrency(currentSummary.grand_total_liabilities || 0);
+      const netVal = currentSummary.net_worth || 0;
+      if (netWorthEl) {
         netWorthEl.innerText = formatCurrency(netVal);
         netWorthEl.style.color = netVal >= 0 ? "#16a34a" : "#dc2626";
-
-        renderTable();
-      } else {
-        showToast(data.error || "Failed to load assets & liabilities", "error");
       }
-    } catch (err) {
-      showToast("Error fetching assets & liabilities: " + err.message, "error");
-    }
-  }
-
-  function renderTable() {
-    const tbody = document.getElementById("assetsTableBody");
-    if (!tbody) return;
-
-    const catFilter = document.getElementById("assetCatFilter")?.value || "all";
-    const q = (document.getElementById("assetSearchInp")?.value || "").toLowerCase().trim();
-
-    const filtered = currentItems.filter(item => {
-      if (activeTypeFilter !== "all" && item.type !== activeTypeFilter) return false;
-      if (catFilter !== "all" && item.category !== catFilter) return false;
-      if (q) {
-        const titleMatch = (item.title || "").toLowerCase().includes(q);
-        const refMatch = (item.reference_number || "").toLowerCase().includes(q);
-        const catMatch = (item.category || "").toLowerCase().includes(q);
-        const compMatch = (item.company_name || "").toLowerCase().includes(q);
-        if (!titleMatch && !refMatch && !catMatch && !compMatch) return false;
-      }
-      return true;
-    });
-
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:30px;color:var(--text3);">No asset or liability records found.</td></tr>`;
-      return;
-    }
-
-    tbody.innerHTML = filtered.map(item => {
+    },
+    renderRow: (item) => {
       const isAsset = item.type === 'asset';
       const badgeStyle = isAsset 
         ? `background:#f0fdf4;color:#16a34a;border:1px solid #bbf7d0;` 
@@ -4211,19 +4243,20 @@ async function loadAssetsLiabilitiesSubTab() {
           </td>
         </tr>
       `;
-    }).join("");
-
-    if (canManage) {
+    },
+    onRender: (pageItems) => {
+      const tbody = document.getElementById("assetsTableBody");
+      if (!tbody || !canManage) return;
       tbody.querySelectorAll(".edit-asset-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-          const item = currentItems.find(i => i.id == btn.dataset.id);
-          if (item) openAddAssetLiabilityModal(item, () => fetchAssetsLiabilities());
+          const item = (pageItems || []).find(i => i.id == btn.dataset.id);
+          if (item) openAddAssetLiabilityModal(item, () => fetchAssetsLiabilities(false));
         });
       });
 
       tbody.querySelectorAll(".delete-asset-btn").forEach(btn => {
         btn.addEventListener("click", async () => {
-          const item = currentItems.find(i => i.id == btn.dataset.id);
+          const item = (pageItems || []).find(i => i.id == btn.dataset.id);
           if (!item) return;
           if (!confirm(`Are you sure you want to delete "${item.title}" (${item.type.toUpperCase()})?`)) return;
           try {
@@ -4234,7 +4267,7 @@ async function loadAssetsLiabilitiesSubTab() {
             const d = await res.json();
             if (d.success) {
               showToast(d.message, "success");
-              fetchAssetsLiabilities();
+              fetchAssetsLiabilities(false);
             } else {
               showToast(d.error || "Delete failed", "error");
             }
@@ -4244,9 +4277,17 @@ async function loadAssetsLiabilitiesSubTab() {
         });
       });
     }
+  });
+
+  async function fetchAssetsLiabilities(resetPage = true) {
+    try {
+      await assetsLoader.reload(resetPage ? 1 : assetsLoader.getCurrentPage());
+    } catch (err) {
+      showToast("Error fetching assets & liabilities: " + err.message, "error");
+    }
   }
 
-  fetchAssetsLiabilities();
+  fetchAssetsLiabilities(true);
 }
 
 // Modal: Add/Edit Asset or Liability (with Particulars Dropdown + Custom Input & Depreciation Calculator)

@@ -5,6 +5,11 @@ const {
   applyNoIndexSecurityHeaders,
   parseStoredDataUrlForDownload
 } = require("../shared/uploadSecurity");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSearchQuery
+} = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 
@@ -141,35 +146,79 @@ module.exports = async function handler(req, res) {
         console.error("Auto-sync unlinked users error:", syncErr);
       }
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT e.*, c.name as company_name, m.name as manager_name,
-                 u.id as sys_user_id, u.role as user_role, u.is_active as sys_user_active, u.username as sys_username
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || 'created_at').trim();
+      const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM employees e
           LEFT JOIN companies c ON e.company_id = c.id
           LEFT JOIN employees m ON e.reporting_manager_id = m.id
           LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
-          WHERE LOWER(COALESCE(e.name, '')) != 'superadmin'
-            AND LOWER(COALESCE(e.department, '')) != 'superadmin'
-            AND (u.role IS NULL OR LOWER(u.role) != 'superadmin')
-          ORDER BY e.created_at DESC
-        `;
-      } else {
-        const cId = parseInt(compQuery);
-        rows = await sql`
-          SELECT e.*, c.name as company_name, m.name as manager_name,
-                 u.id as sys_user_id, u.role as user_role, u.is_active as sys_user_active, u.username as sys_username
-          FROM employees e
-          LEFT JOIN companies c ON e.company_id = c.id
-          LEFT JOIN employees m ON e.reporting_manager_id = m.id
-          LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
-          WHERE e.company_id = ${cId}
+          WHERE (${isAll} OR e.company_id = ${cId})
             AND LOWER(COALESCE(e.name, '')) != 'superadmin'
-          ORDER BY e.created_at DESC
+            AND LOWER(COALESCE(e.department, '')) != 'superadmin'
+            AND (${!isAll} OR u.role IS NULL OR LOWER(u.role) != 'superadmin')
+            AND (
+              ${searchPat === null}
+              OR COALESCE(e.name, '') ILIKE ${searchPat}
+              OR COALESCE(e.employee_code, '') ILIKE ${searchPat}
+              OR COALESCE(e.department, '') ILIKE ${searchPat}
+              OR COALESCE(e.designation, '') ILIKE ${searchPat}
+              OR COALESCE(e.phone, '') ILIKE ${searchPat}
+              OR COALESCE(e.email, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(u.username, '') ILIKE ${searchPat}
+            )
         `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, employees: rows });
+
+      const rows = await sql`
+        SELECT e.*, c.name as company_name, m.name as manager_name,
+               u.id as sys_user_id, u.role as user_role, u.is_active as sys_user_active, u.username as sys_username
+        FROM employees e
+        LEFT JOIN companies c ON e.company_id = c.id
+        LEFT JOIN employees m ON e.reporting_manager_id = m.id
+        LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
+        WHERE (${isAll} OR e.company_id = ${cId})
+          AND LOWER(COALESCE(e.name, '')) != 'superadmin'
+          AND LOWER(COALESCE(e.department, '')) != 'superadmin'
+          AND (${!isAll} OR u.role IS NULL OR LOWER(u.role) != 'superadmin')
+          AND (
+            ${searchPat === null}
+            OR COALESCE(e.name, '') ILIKE ${searchPat}
+            OR COALESCE(e.employee_code, '') ILIKE ${searchPat}
+            OR COALESCE(e.department, '') ILIKE ${searchPat}
+            OR COALESCE(e.designation, '') ILIKE ${searchPat}
+            OR COALESCE(e.phone, '') ILIKE ${searchPat}
+            OR COALESCE(e.email, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(u.username, '') ILIKE ${searchPat}
+          )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'asc'} THEN e.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'desc'} THEN e.name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'employee_code' && sortDir === 'asc'} THEN e.employee_code END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'employee_code' && sortDir === 'desc'} THEN e.employee_code END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'department' && sortDir === 'asc'} THEN e.department END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'department' && sortDir === 'desc'} THEN e.department END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'basic_salary' && sortDir === 'asc'} THEN COALESCE(e.basic_salary, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'basic_salary' && sortDir === 'desc'} THEN COALESCE(e.basic_salary, 0) END DESC NULLS LAST,
+          e.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        employees: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "create") {
@@ -470,110 +519,118 @@ module.exports = async function handler(req, res) {
 
     else if (action === "dealers-list") {
       await ensureDealersColumns(sql);
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || '').trim();
+      const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+
       const now = new Date();
       let fyStartYear = now.getFullYear();
       if (now.getMonth() < 3) fyStartYear -= 1;
       const fyStartStr = `${fyStartYear}-04-01 00:00:00`;
       const fyEndStr = `${fyStartYear + 1}-03-31 23:59:59`;
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT v.id, v.company_id, v.dealer_code, v.legal_name, v.trade_name, v.gstin, v.pan, v.address,
-                 v.state, v.state_code, v.contact_person, v.phone, v.email, v.bank_details_json,
-                 v.bank_name, v.bank_account_no, v.bank_ifsc, v.bank_branch, v.gst_registration_type,
-                 v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
-                 v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
-                 v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
-                 (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
-                 c.name as company_name, c.parent_company_id as company_parent_id,
-                 COALESCE(v.share_across_branches, true) as share_across_branches,
-            (
-              SELECT COUNT(*)::int FROM sales s
-              WHERE s.dealer_id = v.id
-                 OR (
-                   s.party_type = 'dealer' AND (
-                     (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
-                     OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
-                     OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
-                     OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
-                   )
-                 )
-            ) as total_orders,
-            (
-              SELECT COUNT(*)::int FROM sales s
-              WHERE (
-                  s.dealer_id = v.id
-                  OR (
-                    s.party_type = 'dealer' AND (
-                      (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
-                      OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
-                      OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
-                      OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
-                    )
-                  )
-                )
-                AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp
-            ) as fy_orders_count
-          FROM dealers v
-          LEFT JOIN companies c ON v.company_id = c.id
-          ORDER BY v.created_at DESC
-        `;
-      } else {
-        const reqCompId = parseInt(compQuery, 10) || parseInt(user.company_id, 10) || 1;
-        let familyCompIds = [reqCompId];
+      const reqCompId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || 1);
+      let familyCompIds = reqCompId ? [reqCompId] : [];
+      if (!isAll && reqCompId) {
         try {
           const fam = await getCompanyFamilyInfo(sql, reqCompId);
           if (fam && Array.isArray(fam.familyCompIds) && fam.familyCompIds.length > 0) {
             familyCompIds = fam.familyCompIds.map(x => parseInt(x, 10)).filter(n => !isNaN(n));
           }
         } catch (e) {}
+      }
 
-        rows = await sql`
-          SELECT v.id, v.company_id, v.dealer_code, v.legal_name, v.trade_name, v.gstin, v.pan, v.address,
-                 v.state, v.state_code, v.contact_person, v.phone, v.email, v.bank_details_json,
-                 v.bank_name, v.bank_account_no, v.bank_ifsc, v.bank_branch, v.gst_registration_type,
-                 v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
-                 v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
-                 v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
-                 (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
-                 c.name as company_name, c.parent_company_id as company_parent_id,
-                 COALESCE(v.share_across_branches, true) as share_across_branches,
-            (
-              SELECT COUNT(*)::int FROM sales s
-              WHERE s.dealer_id = v.id
-                 OR (
-                   s.party_type = 'dealer' AND (
-                     (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
-                     OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
-                     OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
-                     OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
-                   )
-                 )
-            ) as total_orders,
-            (
-              SELECT COUNT(*)::int FROM sales s
-              WHERE (
-                  s.dealer_id = v.id
-                  OR (
-                    s.party_type = 'dealer' AND (
-                      (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
-                      OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
-                      OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
-                      OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
-                    )
-                  )
-                )
-                AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp
-            ) as fy_orders_count
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM dealers v
           LEFT JOIN companies c ON v.company_id = c.id
-          WHERE v.company_id = ${reqCompId}
-             OR (COALESCE(v.share_across_branches, true) = true AND (v.company_id = ANY(${familyCompIds}) OR v.company_id IS NULL))
-          ORDER BY CASE WHEN v.company_id = ${reqCompId} THEN 0 ELSE 1 END ASC, v.created_at DESC
+          WHERE (${isAll} OR v.company_id = ${reqCompId} OR (COALESCE(v.share_across_branches, true) = true AND (v.company_id = ANY(${familyCompIds}) OR v.company_id IS NULL)))
+            AND (
+              ${searchPat === null}
+              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+              OR COALESCE(v.trade_name, '') ILIKE ${searchPat}
+              OR COALESCE(v.gstin, '') ILIKE ${searchPat}
+              OR COALESCE(v.contact_person, '') ILIKE ${searchPat}
+              OR COALESCE(v.phone, '') ILIKE ${searchPat}
+              OR COALESCE(v.email, '') ILIKE ${searchPat}
+              OR COALESCE(v.address, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(v.dealer_code, '') ILIKE ${searchPat}
+            )
         `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, dealers: rows });
+
+      const rows = await sql`
+        SELECT v.id, v.company_id, v.dealer_code, v.legal_name, v.trade_name, v.gstin, v.pan, v.address,
+               v.state, v.state_code, v.contact_person, v.phone, v.email, v.bank_details_json,
+               v.bank_name, v.bank_account_no, v.bank_ifsc, v.bank_branch, v.gst_registration_type,
+               v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
+               v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
+               v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
+               (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
+               c.name as company_name, c.parent_company_id as company_parent_id,
+               COALESCE(v.share_across_branches, true) as share_across_branches,
+          (
+            SELECT COUNT(*)::int FROM sales s
+            WHERE s.dealer_id = v.id
+               OR (
+                 s.party_type = 'dealer' AND (
+                   (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
+                   OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
+                   OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
+                   OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
+                 )
+               )
+          ) as total_orders,
+          (
+            SELECT COUNT(*)::int FROM sales s
+            WHERE (
+                s.dealer_id = v.id
+                OR (
+                  s.party_type = 'dealer' AND (
+                    (s.customer_gstin IS NOT NULL AND NULLIF(TRIM(v.gstin), '') IS NOT NULL AND UPPER(TRIM(s.customer_gstin)) = UPPER(TRIM(v.gstin)))
+                    OR (NULLIF(TRIM(v.trade_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.trade_name)))
+                    OR (NULLIF(TRIM(v.legal_name), '') IS NOT NULL AND LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(v.legal_name)))
+                    OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(v.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(v.phone))
+                  )
+                )
+              )
+              AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp
+          ) as fy_orders_count
+        FROM dealers v
+        LEFT JOIN companies c ON v.company_id = c.id
+        WHERE (${isAll} OR v.company_id = ${reqCompId} OR (COALESCE(v.share_across_branches, true) = true AND (v.company_id = ANY(${familyCompIds}) OR v.company_id IS NULL)))
+          AND (
+            ${searchPat === null}
+            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+            OR COALESCE(v.trade_name, '') ILIKE ${searchPat}
+            OR COALESCE(v.gstin, '') ILIKE ${searchPat}
+            OR COALESCE(v.contact_person, '') ILIKE ${searchPat}
+            OR COALESCE(v.phone, '') ILIKE ${searchPat}
+            OR COALESCE(v.email, '') ILIKE ${searchPat}
+            OR COALESCE(v.address, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(v.dealer_code, '') ILIKE ${searchPat}
+          )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'legal_name' && sortDir === 'asc'} THEN v.legal_name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'legal_name' && sortDir === 'desc'} THEN v.legal_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'asc'} THEN c.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'desc'} THEN c.name END DESC NULLS LAST,
+          CASE WHEN ${!isAll} THEN (CASE WHEN v.company_id = ${reqCompId} THEN 0 ELSE 1 END) END ASC NULLS LAST,
+          v.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        dealers: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "dealer-create") {
@@ -718,13 +775,37 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ FINANCERS ═══════════════
     else if (action === "financers-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`SELECT f.*, c.name as company_name FROM financers f LEFT JOIN companies c ON f.company_id = c.id ORDER BY f.name`;
-      } else {
-        rows = await sql`SELECT f.*, c.name as company_name FROM financers f LEFT JOIN companies c ON f.company_id = c.id WHERE f.company_id = ${parseInt(compQuery)} ORDER BY f.name`;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM financers f
+          LEFT JOIN companies c ON f.company_id = c.id
+          WHERE (${isAll} OR f.company_id = ${cId})
+            AND (${searchPat === null} OR COALESCE(f.name, '') ILIKE ${searchPat} OR COALESCE(f.contact_person, '') ILIKE ${searchPat} OR COALESCE(f.phone, '') ILIKE ${searchPat})
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, financers: rows });
+
+      const rows = await sql`
+        SELECT f.*, c.name as company_name
+        FROM financers f
+        LEFT JOIN companies c ON f.company_id = c.id
+        WHERE (${isAll} OR f.company_id = ${cId})
+          AND (${searchPat === null} OR COALESCE(f.name, '') ILIKE ${searchPat} OR COALESCE(f.contact_person, '') ILIKE ${searchPat} OR COALESCE(f.phone, '') ILIKE ${searchPat})
+        ORDER BY f.name
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        financers: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "financer-create") {
@@ -747,35 +828,104 @@ module.exports = async function handler(req, res) {
         await sql`ALTER TABLE customers ADD COLUMN IF NOT EXISTS sales_terms VARCHAR(255);`;
       } catch (e) {}
 
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || 'created_at').trim();
+      const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const statusFilter = String(req.query.status || 'all').toLowerCase().trim();
+      const statusGroup =
+        statusFilter === 'all' ? 'all' :
+        (statusFilter === 'converted' || statusFilter === 'purchased' || statusFilter === 'active') ? 'converted_group' :
+        (statusFilter === 'inactive' || statusFilter === 'closed') ? 'inactive_group' : 'exact';
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
       const now = new Date();
       let fyStartYear = now.getFullYear();
       if (now.getMonth() < 3) fyStartYear -= 1; // Financial year starts in April (Month index 3)
       const fyStartStr = `${fyStartYear}-04-01 00:00:00`;
       const fyEndStr = `${fyStartYear + 1}-03-31 23:59:59`;
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT c.*, comp.name as company_name,
-            (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) as total_purchases,
-            (SELECT COUNT(*)::int FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM customers c
           LEFT JOIN companies comp ON c.company_id = comp.id
-          ORDER BY c.created_at DESC, c.name ASC
+          WHERE (${isAll} OR c.company_id = ${cId})
+            AND (
+              ${statusGroup === 'all'}
+              OR (${statusGroup === 'converted_group'} AND LOWER(COALESCE(c.status, 'inquired')) IN ('converted', 'purchased', 'active'))
+              OR (${statusGroup === 'inactive_group'} AND LOWER(COALESCE(c.status, 'inquired')) IN ('inactive', 'closed'))
+              OR (${statusGroup === 'exact'} AND LOWER(COALESCE(c.status, 'inquired')) = ${statusFilter})
+            )
+            AND (
+              ${searchPat === null}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(c.phone, '') ILIKE ${searchPat}
+              OR COALESCE(c.email, '') ILIKE ${searchPat}
+              OR COALESCE(c.village, '') ILIKE ${searchPat}
+              OR COALESCE(c.mandal, '') ILIKE ${searchPat}
+              OR COALESCE(c.gstin, '') ILIKE ${searchPat}
+              OR COALESCE(comp.name, '') ILIKE ${searchPat}
+              OR COALESCE(c.address, '') ILIKE ${searchPat}
+              OR COALESCE(c.sales_terms, '') ILIKE ${searchPat}
+              OR COALESCE(c.status, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = parseInt(compQuery);
-        rows = await sql`
-          SELECT c.*, comp.name as company_name,
-            (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) as total_purchases,
-            (SELECT COUNT(*)::int FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
-          FROM customers c
-          LEFT JOIN companies comp ON c.company_id = comp.id
-          WHERE c.company_id = ${cId}
-          ORDER BY c.created_at DESC, c.name ASC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, customers: rows });
+
+      const rows = await sql`
+        SELECT c.*, comp.name as company_name,
+          (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) as total_purchases,
+          (SELECT COUNT(*)::int FROM sales s WHERE (s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) AND s.sale_date >= ${fyStartStr}::timestamp AND s.sale_date <= ${fyEndStr}::timestamp) as fy_purchases_count
+        FROM customers c
+        LEFT JOIN companies comp ON c.company_id = comp.id
+        WHERE (${isAll} OR c.company_id = ${cId})
+          AND (
+            ${statusGroup === 'all'}
+            OR (${statusGroup === 'converted_group'} AND LOWER(COALESCE(c.status, 'inquired')) IN ('converted', 'purchased', 'active'))
+            OR (${statusGroup === 'inactive_group'} AND LOWER(COALESCE(c.status, 'inquired')) IN ('inactive', 'closed'))
+            OR (${statusGroup === 'exact'} AND LOWER(COALESCE(c.status, 'inquired')) = ${statusFilter})
+          )
+          AND (
+            ${searchPat === null}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(c.phone, '') ILIKE ${searchPat}
+            OR COALESCE(c.email, '') ILIKE ${searchPat}
+            OR COALESCE(c.village, '') ILIKE ${searchPat}
+            OR COALESCE(c.mandal, '') ILIKE ${searchPat}
+            OR COALESCE(c.gstin, '') ILIKE ${searchPat}
+            OR COALESCE(comp.name, '') ILIKE ${searchPat}
+            OR COALESCE(c.address, '') ILIKE ${searchPat}
+            OR COALESCE(c.sales_terms, '') ILIKE ${searchPat}
+            OR COALESCE(c.status, '') ILIKE ${searchPat}
+          )
+        ORDER BY
+          CASE WHEN ${sortKey === 'name' && sortDir === 'asc'} THEN c.name END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'name' && sortDir === 'desc'} THEN c.name END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'company_name' && sortDir === 'asc'} THEN comp.name END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'company_name' && sortDir === 'desc'} THEN comp.name END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'phone' && sortDir === 'asc'} THEN c.phone END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'phone' && sortDir === 'desc'} THEN c.phone END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'address' && sortDir === 'asc'} THEN c.address END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'address' && sortDir === 'desc'} THEN c.address END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'status' && sortDir === 'asc'} THEN COALESCE(c.status, 'inquired') END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'status' && sortDir === 'desc'} THEN COALESCE(c.status, 'inquired') END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'sales_terms' && sortDir === 'asc'} THEN c.sales_terms END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'sales_terms' && sortDir === 'desc'} THEN c.sales_terms END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'total_purchases' && sortDir === 'asc'} THEN (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) END ASC NULLS LAST,
+          CASE WHEN ${sortKey === 'total_purchases' && sortDir === 'desc'} THEN (SELECT COUNT(*)::int FROM sales s WHERE s.customer_id = c.id OR (s.cell_phone IS NOT NULL AND NULLIF(TRIM(c.phone), '') IS NOT NULL AND TRIM(s.cell_phone) = TRIM(c.phone))) END DESC NULLS LAST,
+          CASE WHEN ${sortKey === 'created_at' && sortDir === 'asc'} THEN c.created_at END ASC NULLS LAST,
+          c.created_at DESC, c.name ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        customers: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "customer-create") {

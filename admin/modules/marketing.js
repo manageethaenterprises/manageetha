@@ -449,75 +449,88 @@ async function loadEmailTemplatesSubTab() {
         </tbody>
       </table>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+      <div id="tplInfo"></div>
+      <div id="tplPagination" class="pagination"></div>
+    </div>
   `;
 
   on("addTemplateBtn", "click", () => openTemplateModal());
 
+  let tplTableLoader = null;
+
   async function fetchTemplates() {
-    try {
-      const res = await fetch(`${API_BASE}/marketing?action=template-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.templates) return;
-
-      const tbody = document.getElementById("tplTableBody");
-      if (!tbody) return;
-
-      if (data.templates.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text3);">No email templates found. Click <strong>+ Create Email Template</strong> to build one.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = data.templates.map(t => `
-        <tr>
-          <td><strong style="color:var(--primary);font-size:13px;">${esc(t.template_name)}</strong></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(t.subject)}</td>
-          <td><span class="badge badge-info">${esc(t.company_name || 'All Companies / Global')}</span></td>
-          <td style="font-size:12px;">${t.updated_at ? new Date(t.updated_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}</td>
-          <td>
-            <div style="display:flex;gap:4px;">
-              <button class="btn btn-sm btn-outline-info previewTplBtn" data-tpl='${JSON.stringify(t).replace(/'/g, "&apos;")}' title="Live Preview">👁️ Preview</button>
-              <button class="btn btn-sm btn-outline editTplBtn" data-tpl='${JSON.stringify(t).replace(/'/g, "&apos;")}' title="Edit Template">✏️ Edit</button>
-              <button class="btn btn-sm btn-outline-danger deleteTplBtn" data-id="${t.id}" title="Delete Template">🗑️</button>
-            </div>
-          </td>
-        </tr>
-      `).join('');
-
-      tbody.querySelectorAll(".previewTplBtn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const tObj = JSON.parse(btn.dataset.tpl);
-          openTemplatePreviewModal(tObj);
-        });
-      });
-
-      tbody.querySelectorAll(".editTplBtn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const tObj = JSON.parse(btn.dataset.tpl);
-          openTemplateModal(tObj);
-        });
-      });
-
-      tbody.querySelectorAll(".deleteTplBtn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          if (!confirm("Are you sure you want to delete this email template?")) return;
-          try {
-            const dRes = await fetch(`${API_BASE}/marketing?action=template-delete&id=${btn.dataset.id}`, {
-              method: "POST",
-              headers: authHeaders()
+    if (!tplTableLoader) {
+      tplTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "tplTableBody",
+        paginationContainer: "tplPagination",
+        infoContainer: "tplInfo",
+        emptyHtml: `<tr><td colspan="5" style="text-align:center;padding:20px;color:var(--text3);">No email templates found. Click <strong>+ Create Email Template</strong> to build one.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/marketing?action=template-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load templates");
+          const rows = data.templates || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        renderRow: (t) => `
+          <tr>
+            <td><strong style="color:var(--primary);font-size:13px;">${esc(t.template_name)}</strong></td>
+            <td style="font-weight:600;color:var(--text1);">${esc(t.subject)}</td>
+            <td><span class="badge badge-info">${esc(t.company_name || 'All Companies / Global')}</span></td>
+            <td style="font-size:12px;">${t.updated_at ? new Date(t.updated_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}</td>
+            <td>
+              <div style="display:flex;gap:4px;">
+                <button class="btn btn-sm btn-outline-info previewTplBtn" data-tpl='${JSON.stringify(t).replace(/'/g, "&apos;")}' title="Live Preview">👁️ Preview</button>
+                <button class="btn btn-sm btn-outline editTplBtn" data-tpl='${JSON.stringify(t).replace(/'/g, "&apos;")}' title="Edit Template">✏️ Edit</button>
+                <button class="btn btn-sm btn-outline-danger deleteTplBtn" data-id="${t.id}" title="Delete Template">🗑️</button>
+              </div>
+            </td>
+          </tr>
+        `,
+        onRender: () => {
+          const tbody = document.getElementById("tplTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".previewTplBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const tObj = JSON.parse(btn.dataset.tpl);
+              openTemplatePreviewModal(tObj);
             });
-            const dData = await dRes.json();
-            if (dData.success) {
-              showToast(dData.message, "success");
-              fetchTemplates();
-            } else showToast(dData.error, "error");
-          } catch (e) {
-            showToast("Delete error: " + e.message, "error");
-          }
-        });
-      });
+          });
 
-    } catch (err) {
-      showToast("Fetch templates error: " + err.message, "error");
+          tbody.querySelectorAll(".editTplBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const tObj = JSON.parse(btn.dataset.tpl);
+              openTemplateModal(tObj);
+            });
+          });
+
+          tbody.querySelectorAll(".deleteTplBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              if (!confirm("Are you sure you want to delete this email template?")) return;
+              try {
+                const dRes = await fetch(`${API_BASE}/marketing?action=template-delete&id=${btn.dataset.id}`, {
+                  method: "POST",
+                  headers: authHeaders()
+                });
+                const dData = await dRes.json();
+                if (dData.success) {
+                  showToast(dData.message, "success");
+                  fetchTemplates();
+                } else showToast(dData.error, "error");
+              } catch (e) {
+                showToast("Delete error: " + e.message, "error");
+              }
+            });
+          });
+        }
+      });
+    } else {
+      tplTableLoader.reload(1);
     }
   }
 
@@ -778,93 +791,106 @@ async function loadSMTPSettingsSubTab() {
         </tbody>
       </table>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+      <div id="smtpInfo"></div>
+      <div id="smtpPagination" class="pagination"></div>
+    </div>
   `;
 
   on("addSmtpBtn", "click", () => openSmtpModal());
 
+  let smtpTableLoader = null;
+
   async function fetchSmtpProfiles() {
-    try {
-      const res = await fetch(`${API_BASE}/marketing?action=smtp-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.smtps) return;
-
-      const tbody = document.getElementById("smtpTableBody");
-      if (!tbody) return;
-
-      if (data.smtps.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No SMTP profiles found. Click <strong>+ Add SMTP Profile</strong> to configure credentials.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = data.smtps.map(s => `
-        <tr>
-          <td><strong style="color:var(--text1);">${esc(s.profile_name)}</strong></td>
-          <td>
-            <div style="font-weight:600;">${esc(s.company_name || 'All Companies')}</div>
-            ${s.user_name ? `<div style="font-size:11px;color:var(--primary);">User: ${esc(s.user_name)}</div>` : '<div style="font-size:11px;color:var(--text3);">Company-Wide</div>'}
-          </td>
-          <td><span class="badge badge-info" style="font-family:monospace;">${esc(s.from_email)}</span></td>
-          <td>${esc(s.from_name || '—')}</td>
-          <td style="font-family:monospace;font-size:12px;">${esc(s.smtp_host)}:${s.smtp_port} (${esc(s.smtp_secure || 'tls')})</td>
-          <td>${s.is_default ? `<span class="badge badge-success">DEFAULT</span>` : '—'}</td>
-          <td>
-            <div style="display:flex;gap:4px;">
-              <button class="btn btn-sm btn-outline-info testSmtpSingleBtn" data-id="${s.id}" title="Test Connection">⚡ Test</button>
-              <button class="btn btn-sm btn-outline editSmtpBtn" data-smtp='${JSON.stringify(s).replace(/'/g, "&apos;")}' title="Edit Profile">✏️ Edit</button>
-              <button class="btn btn-sm btn-outline-danger deleteSmtpBtn" data-id="${s.id}" title="Delete Profile">🗑️</button>
-            </div>
-          </td>
-        </tr>
-      `).join('');
-
-      tbody.querySelectorAll(".testSmtpSingleBtn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          setButtonLoading(btn, true, "Testing...");
-          try {
-            const res = await fetch(`${API_BASE}/marketing?action=smtp-test`, {
-              method: "POST",
-              headers: authHeaders(),
-              body: JSON.stringify({ smtp_id: btn.dataset.id })
+    if (!smtpTableLoader) {
+      smtpTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "smtpTableBody",
+        paginationContainer: "smtpPagination",
+        infoContainer: "smtpInfo",
+        emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No SMTP profiles found. Click <strong>+ Add SMTP Profile</strong> to configure credentials.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/marketing?action=smtp-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load SMTP profiles");
+          const rows = data.smtps || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        renderRow: (s) => `
+          <tr>
+            <td><strong style="color:var(--text1);">${esc(s.profile_name)}</strong></td>
+            <td>
+              <div style="font-weight:600;">${esc(s.company_name || 'All Companies')}</div>
+              ${s.user_name ? `<div style="font-size:11px;color:var(--primary);">User: ${esc(s.user_name)}</div>` : '<div style="font-size:11px;color:var(--text3);">Company-Wide</div>'}
+            </td>
+            <td><span class="badge badge-info" style="font-family:monospace;">${esc(s.from_email)}</span></td>
+            <td>${esc(s.from_name || '—')}</td>
+            <td style="font-family:monospace;font-size:12px;">${esc(s.smtp_host)}:${s.smtp_port} (${esc(s.smtp_secure || 'tls')})</td>
+            <td>${s.is_default ? `<span class="badge badge-success">DEFAULT</span>` : '—'}</td>
+            <td>
+              <div style="display:flex;gap:4px;">
+                <button class="btn btn-sm btn-outline-info testSmtpSingleBtn" data-id="${s.id}" title="Test Connection">⚡ Test</button>
+                <button class="btn btn-sm btn-outline editSmtpBtn" data-smtp='${JSON.stringify(s).replace(/'/g, "&apos;")}' title="Edit Profile">✏️ Edit</button>
+                <button class="btn btn-sm btn-outline-danger deleteSmtpBtn" data-id="${s.id}" title="Delete Profile">🗑️</button>
+              </div>
+            </td>
+          </tr>
+        `,
+        onRender: () => {
+          const tbody = document.getElementById("smtpTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".testSmtpSingleBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              setButtonLoading(btn, true, "Testing...");
+              try {
+                const res = await fetch(`${API_BASE}/marketing?action=smtp-test`, {
+                  method: "POST",
+                  headers: authHeaders(),
+                  body: JSON.stringify({ smtp_id: btn.dataset.id })
+                });
+                const d = await res.json();
+                if (d.success) showToast(d.message, "success");
+                else showToast(d.error, "error");
+              } catch (e) {
+                showToast("Test error: " + e.message, "error");
+              } finally {
+                setButtonLoading(btn, false);
+              }
             });
-            const d = await res.json();
-            if (d.success) showToast(d.message, "success");
-            else showToast(d.error, "error");
-          } catch (e) {
-            showToast("Test error: " + e.message, "error");
-          } finally {
-            setButtonLoading(btn, false);
-          }
-        });
-      });
+          });
 
-      tbody.querySelectorAll(".editSmtpBtn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const sObj = JSON.parse(btn.dataset.smtp);
-          openSmtpModal(sObj);
-        });
-      });
-
-      tbody.querySelectorAll(".deleteSmtpBtn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          if (!confirm("Are you sure you want to delete this SMTP profile?")) return;
-          try {
-            const dRes = await fetch(`${API_BASE}/marketing?action=smtp-delete&id=${btn.dataset.id}`, {
-              method: "POST",
-              headers: authHeaders()
+          tbody.querySelectorAll(".editSmtpBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const sObj = JSON.parse(btn.dataset.smtp);
+              openSmtpModal(sObj);
             });
-            const dData = await dRes.json();
-            if (dData.success) {
-              showToast(dData.message, "success");
-              fetchSmtpProfiles();
-            } else showToast(dData.error, "error");
-          } catch (e) {
-            showToast("Delete error: " + e.message, "error");
-          }
-        });
-      });
+          });
 
-    } catch (err) {
-      showToast("Fetch SMTP profiles error: " + err.message, "error");
+          tbody.querySelectorAll(".deleteSmtpBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              if (!confirm("Are you sure you want to delete this SMTP profile?")) return;
+              try {
+                const dRes = await fetch(`${API_BASE}/marketing?action=smtp-delete&id=${btn.dataset.id}`, {
+                  method: "POST",
+                  headers: authHeaders()
+                });
+                const dData = await dRes.json();
+                if (dData.success) {
+                  showToast(dData.message, "success");
+                  fetchSmtpProfiles();
+                } else showToast(dData.error, "error");
+              } catch (e) {
+                showToast("Delete error: " + e.message, "error");
+              }
+            });
+          });
+        }
+      });
+    } else {
+      smtpTableLoader.reload(1);
     }
   }
 
@@ -1238,39 +1264,49 @@ async function loadSentEmailLogsSubTab() {
         </tbody>
       </table>
     </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+      <div id="emailLogsInfo"></div>
+      <div id="emailLogsPagination" class="pagination"></div>
+    </div>
   `;
 
+  let emailLogsLoader = null;
+
   async function fetchLogs() {
-    try {
-      const res = await fetch(`${API_BASE}/marketing?action=email-logs&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success || !data.logs) return;
-
-      const tbody = document.getElementById("emailLogsTableBody");
-      if (!tbody) return;
-
-      if (data.logs.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text3);">No email delivery logs found.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = data.logs.map(l => `
-        <tr>
-          <td style="font-size:12px;">${l.created_at ? new Date(l.created_at).toLocaleString('en-IN') : '—'}</td>
-          <td style="font-family:monospace;font-size:12px;">${esc(l.from_email)}</td>
-          <td><strong style="color:var(--primary);">${esc(l.to_email)}</strong></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(l.subject)}</td>
-          <td>
-            ${l.status === 'sent' 
-              ? `<span class="badge badge-success">DELIVERED ✅</span>` 
-              : `<span class="badge badge-danger" title="${esc(l.error_message || '')}">FAILED ❌</span>`}
-          </td>
-          <td style="font-size:12px;">${esc(l.sent_by_name || 'Admin')}</td>
-        </tr>
-      `).join('');
-
-    } catch (err) {
-      showToast("Fetch logs error: " + err.message, "error");
+    if (!emailLogsLoader) {
+      emailLogsLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "emailLogsTableBody",
+        paginationContainer: "emailLogsPagination",
+        infoContainer: "emailLogsInfo",
+        emptyHtml: `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text3);">No email delivery logs found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/marketing?action=email-logs&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load email logs");
+          const rows = data.logs || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        renderRow: (l) => `
+          <tr>
+            <td style="font-size:12px;">${l.created_at ? new Date(l.created_at).toLocaleString('en-IN') : '—'}</td>
+            <td style="font-family:monospace;font-size:12px;">${esc(l.from_email)}</td>
+            <td><strong style="color:var(--primary);">${esc(l.to_email)}</strong></td>
+            <td style="font-weight:600;color:var(--text1);">${esc(l.subject)}</td>
+            <td>
+              ${l.status === 'sent' 
+                ? `<span class="badge badge-success">DELIVERED ✅</span>` 
+                : `<span class="badge badge-danger" title="${esc(l.error_message || '')}">FAILED ❌</span>`}
+            </td>
+            <td style="font-size:12px;">${esc(l.sent_by_name || 'Admin')}</td>
+          </tr>
+        `
+      });
+    } else {
+      emailLogsLoader.reload(1);
     }
   }
 
@@ -1323,33 +1359,44 @@ async function loadSMSSubTab() {
             </tbody>
           </table>
         </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
+          <div id="smsLogsInfo"></div>
+          <div id="smsLogsPagination" class="pagination"></div>
+        </div>
       </div>
     </div>
   `;
 
+  let smsLogsLoader = null;
+
   async function fetchSmsLogs() {
-    try {
-      const res = await fetch(`${API_BASE}/marketing?action=sms-logs&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      const tbody = document.getElementById("smsLogsTableBody");
-      if (!tbody) return;
-      if (data.logs.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:20px;color:var(--text3);">No SMS logs.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = data.logs.map(l => `
-        <tr>
-          <td style="font-weight:600;color:var(--text1);">${esc(l.phone)}</td>
-          <td><span class="badge badge-success">DELIVERED ✅</span></td>
-          <td>${l.created_at ? new Date(l.created_at).toLocaleString('en-IN') : '—'}</td>
-        </tr>
-      `).join("");
-
-    } catch (err) {
-      showToast("Fetch SMS logs error: " + err.message, "error");
+    if (!smsLogsLoader) {
+      smsLogsLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "smsLogsTableBody",
+        paginationContainer: "smsLogsPagination",
+        infoContainer: "smsLogsInfo",
+        emptyHtml: `<tr><td colspan="3" style="text-align:center;padding:20px;color:var(--text3);">No SMS logs.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/marketing?action=sms-logs&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load SMS logs");
+          const rows = data.logs || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        renderRow: (l) => `
+          <tr>
+            <td style="font-weight:600;color:var(--text1);">${esc(l.phone)}</td>
+            <td><span class="badge badge-success">DELIVERED ✅</span></td>
+            <td>${l.created_at ? new Date(l.created_at).toLocaleString('en-IN') : '—'}</td>
+          </tr>
+        `
+      });
+    } else {
+      smsLogsLoader.reload(1);
     }
   }
 

@@ -6,6 +6,12 @@ const {
   applyNoIndexSecurityHeaders,
   parseStoredDataUrlForDownload
 } = require("../shared/uploadSecurity");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSearchQuery,
+  applyPagedSliceFallback
+} = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -1282,45 +1288,22 @@ module.exports = async function handler(req, res) {
         targetCompIds = await resolveFamilyCompIds(sql, compToInspect);
       }
 
-      let rows;
-      if (isAllSup) {
-        rows = await sql`
-          SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
-                 s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
-                 s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
-                 s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
-                 s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
-                 s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
-                 s.created_at, s.source_parent_supplier_id,
-                 (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
-                 c.name as company_name,
-                 c.parent_company_id as company_parent_id,
-                 COALESCE(s.share_across_branches, true) as share_across_branches,
-                 COALESCE(s.is_inhouse, false) as is_inhouse
-          FROM suppliers s
-          LEFT JOIN companies c ON s.company_id = c.id
-          WHERE s.is_active = true
-          ORDER BY s.legal_name ASC
-        `;
-      } else {
-        rows = await sql`
-          SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
-                 s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
-                 s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
-                 s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
-                 s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
-                 s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
-                 s.created_at, s.source_parent_supplier_id,
-                 (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
-                 c.name as company_name,
-                 c.parent_company_id as company_parent_id,
-                 COALESCE(s.share_across_branches, true) as share_across_branches,
-                 COALESCE(s.is_inhouse, false) as is_inhouse
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || 'legal_name').trim();
+      const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM suppliers s
           LEFT JOIN companies c ON s.company_id = c.id
           WHERE s.is_active = true
             AND (
-              s.company_id = ${compToInspect}
+              ${isAllSup}
+              OR s.company_id = ${compToInspect}
               OR (
                 COALESCE(s.share_across_branches, true) = true
                 AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
@@ -1334,12 +1317,97 @@ module.exports = async function handler(req, res) {
                 )
               )
             )
-          ORDER BY
-            CASE WHEN s.company_id = ${compToInspect} THEN 0 ELSE 1 END ASC,
-            s.legal_name ASC
+            AND (
+              ${searchPat === null}
+              OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
+              OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
+              OR COALESCE(s.gstin, '') ILIKE ${searchPat}
+              OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
+              OR COALESCE(s.designation, '') ILIKE ${searchPat}
+              OR COALESCE(s.email, '') ILIKE ${searchPat}
+              OR COALESCE(s.phone, '') ILIKE ${searchPat}
+              OR COALESCE(s.address, '') ILIKE ${searchPat}
+              OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
+              OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
+              OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
+              OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
+              OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
+            )
         `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, suppliers: rows });
+
+      const rows = await sql`
+        SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
+               s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
+               s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
+               s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
+               s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
+               s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
+               s.created_at, s.source_parent_supplier_id,
+               (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
+               c.name as company_name,
+               c.parent_company_id as company_parent_id,
+               COALESCE(s.share_across_branches, true) as share_across_branches,
+               COALESCE(s.is_inhouse, false) as is_inhouse
+        FROM suppliers s
+        LEFT JOIN companies c ON s.company_id = c.id
+        WHERE s.is_active = true
+          AND (
+            ${isAllSup}
+            OR s.company_id = ${compToInspect}
+            OR (
+              COALESCE(s.share_across_branches, true) = true
+              AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
+            )
+            OR (
+              s.company_id IS NULL
+              AND (
+                EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
+                OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
+                OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
+              )
+            )
+          )
+          AND (
+            ${searchPat === null}
+            OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
+            OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
+            OR COALESCE(s.gstin, '') ILIKE ${searchPat}
+            OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
+            OR COALESCE(s.designation, '') ILIKE ${searchPat}
+            OR COALESCE(s.email, '') ILIKE ${searchPat}
+            OR COALESCE(s.phone, '') ILIKE ${searchPat}
+            OR COALESCE(s.address, '') ILIKE ${searchPat}
+            OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
+            OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
+            OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
+            OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
+            OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
+          )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'legal_name' && sortDir === 'desc'} THEN s.legal_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'asc'} THEN c.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'desc'} THEN c.name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'gstin' && sortDir === 'asc'} THEN s.gstin END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'gstin' && sortDir === 'desc'} THEN s.gstin END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supply_state' && sortDir === 'asc'} THEN s.supply_state END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supply_state' && sortDir === 'desc'} THEN s.supply_state END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'opening_balance' && sortDir === 'asc'} THEN COALESCE(s.opening_balance, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'opening_balance' && sortDir === 'desc'} THEN COALESCE(s.opening_balance, 0) END DESC NULLS LAST,
+          CASE WHEN ${!pg.isPaged && !isAllSup} THEN (CASE WHEN s.company_id = ${compToInspect} THEN 0 ELSE 1 END) END ASC NULLS LAST,
+          s.legal_name ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        suppliers: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "supplier-create") {
@@ -1864,9 +1932,58 @@ module.exports = async function handler(req, res) {
     // ═══════════════ HSN MASTER / GST RATES ═══════════════
     else if (action === "hsn-list") {
       await ensureHsnConstraints(sql);
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const rateRaw = String(req.query.rate || 'all').trim();
+      const rateNum = (rateRaw && rateRaw !== 'all' && !isNaN(parseFloat(rateRaw))) ? parseFloat(rateRaw) : null;
 
-      const rows = await sql`SELECT * FROM hsn_codes ORDER BY is_active DESC, code ASC, gst_rate ASC`;
-      return res.status(200).json({ success: true, hsn_codes: rows });
+      let totalCount = 0;
+      let summary = null;
+      if (pg.isPaged) {
+        const sumRows = await sql`
+          SELECT
+            COUNT(DISTINCT LOWER(TRIM(code)))::int as distinct_codes,
+            COUNT(*)::int as total_rates,
+            COUNT(*) FILTER (WHERE is_active = true)::int as active_count,
+            COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 18)::int as gst_18_count,
+            COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 12)::int as gst_12_count
+          FROM hsn_codes
+        `;
+        const sr = sumRows[0] || {};
+        summary = {
+          distinct_codes: sr.distinct_codes || 0,
+          total_rates: sr.total_rates || 0,
+          active_count: sr.active_count || 0,
+          gst_18_count: sr.gst_18_count || 0,
+          gst_12_count: sr.gst_12_count || 0
+        };
+
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM hsn_codes
+          WHERE (${searchPat === null} OR COALESCE(code, '') ILIKE ${searchPat} OR COALESCE(description, '') ILIKE ${searchPat})
+            AND (${rateNum === null} OR ABS(COALESCE(gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
+        `;
+        totalCount = cntRows[0]?.total || 0;
+      }
+
+      const rows = await sql`
+        SELECT h.*,
+               (SELECT COUNT(*)::int FROM hsn_codes h2 WHERE LOWER(TRIM(h2.code)) = LOWER(TRIM(h.code))) as code_rate_count,
+               (SELECT string_agg((h2.gst_rate::text || '%'), ', ' ORDER BY h2.gst_rate ASC) FROM hsn_codes h2 WHERE LOWER(TRIM(h2.code)) = LOWER(TRIM(h.code))) as supported_rates
+        FROM hsn_codes h
+        WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
+          AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
+        ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        hsn_codes: rows,
+        summary: summary || undefined,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "save-hsn") {
@@ -2071,152 +2188,157 @@ module.exports = async function handler(req, res) {
         }
       }
 
-            let rows;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || '').trim();
+      const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
       const filterSupId = safeInt(req.query.supplier_id);
+      const compScopeNull = !targetCompId;
 
-      if (targetCompId) {
-        if (filterSupId) {
-          rows = await sql`
-            SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-              COALESCE(ps_agg.suppliers, '[]'::json) AS suppliers
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          WITH ranked_products AS (
+            SELECT p.id, p.company_id, p.supplier_id, p.sku, p.name, p.brand, p.model, p.serial_no,
+                   p.hsn_sac, p.rack_no, p.barcode, v.legal_name as supplier_name, c.name as company_name,
+                   ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as all_companies_sku
             FROM products p
             LEFT JOIN suppliers v ON p.supplier_id = v.id
             LEFT JOIN companies c ON p.company_id = c.id
-            LEFT JOIN LATERAL (
-              SELECT json_agg(
-                json_build_object(
-                  'id', ps.id,
-                  'supplier_id', ps.supplier_id,
-                  'supplier_name', COALESCE(s.legal_name, s.trade_name, 'Unknown'),
-                  'trade_name', s.trade_name,
-                  'is_primary', ps.is_primary,
-                  'supplier_part_no', ps.supplier_part_no,
-                  'purchase_rate', ps.purchase_rate,
-                  'purchase_rate_incl_tax', ps.purchase_rate_incl_tax,
-                  'min_order_qty', ps.min_order_qty,
-                  'lead_time_days', ps.lead_time_days,
-                  'last_purchase_date', ps.last_purchase_date,
-                  'notes', ps.notes
-                ) ORDER BY ps.is_primary DESC, ps.id ASC
-              ) AS suppliers
-              FROM product_suppliers ps
-              JOIN suppliers s ON ps.supplier_id = s.id
-              WHERE ps.product_id = p.id
-            ) ps_agg ON true
-            WHERE p.company_id = ${targetCompId} AND p.is_active = true
-              AND (p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
-            ORDER BY p.id ASC
-          `;
-        } else {
-          rows = await sql`
-            SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-              COALESCE(ps_agg.suppliers, '[]'::json) AS suppliers
-            FROM products p
-            LEFT JOIN suppliers v ON p.supplier_id = v.id
-            LEFT JOIN companies c ON p.company_id = c.id
-            LEFT JOIN LATERAL (
-              SELECT json_agg(
-                json_build_object(
-                  'id', ps.id,
-                  'supplier_id', ps.supplier_id,
-                  'supplier_name', COALESCE(s.legal_name, s.trade_name, 'Unknown'),
-                  'trade_name', s.trade_name,
-                  'is_primary', ps.is_primary,
-                  'supplier_part_no', ps.supplier_part_no,
-                  'purchase_rate', ps.purchase_rate,
-                  'purchase_rate_incl_tax', ps.purchase_rate_incl_tax,
-                  'min_order_qty', ps.min_order_qty,
-                  'lead_time_days', ps.lead_time_days,
-                  'last_purchase_date', ps.last_purchase_date,
-                  'notes', ps.notes
-                ) ORDER BY ps.is_primary DESC, ps.id ASC
-              ) AS suppliers
-              FROM product_suppliers ps
-              JOIN suppliers s ON ps.supplier_id = s.id
-              WHERE ps.product_id = p.id
-            ) ps_agg ON true
-            WHERE p.company_id = ${targetCompId} AND p.is_active = true
-            ORDER BY p.id ASC
-          `;
-        }
-      } else {
-        if (filterSupId) {
-          rows = await sql`
-            SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-              COALESCE(ps_agg.suppliers, '[]'::json) AS suppliers
-            FROM products p
-            LEFT JOIN suppliers v ON p.supplier_id = v.id
-            LEFT JOIN companies c ON p.company_id = c.id
-            LEFT JOIN LATERAL (
-              SELECT json_agg(
-                json_build_object(
-                  'id', ps.id,
-                  'supplier_id', ps.supplier_id,
-                  'supplier_name', COALESCE(s.legal_name, s.trade_name, 'Unknown'),
-                  'trade_name', s.trade_name,
-                  'is_primary', ps.is_primary,
-                  'supplier_part_no', ps.supplier_part_no,
-                  'purchase_rate', ps.purchase_rate,
-                  'purchase_rate_incl_tax', ps.purchase_rate_incl_tax,
-                  'min_order_qty', ps.min_order_qty,
-                  'lead_time_days', ps.lead_time_days,
-                  'last_purchase_date', ps.last_purchase_date,
-                  'notes', ps.notes
-                ) ORDER BY ps.is_primary DESC, ps.id ASC
-              ) AS suppliers
-              FROM product_suppliers ps
-              JOIN suppliers s ON ps.supplier_id = s.id
-              WHERE ps.product_id = p.id
-            ) ps_agg ON true
             WHERE p.is_active = true
-              AND (p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
-            ORDER BY c.name ASC, p.id ASC
-          `;
-        } else {
-          rows = await sql`
-            SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-              COALESCE(ps_agg.suppliers, '[]'::json) AS suppliers
-            FROM products p
-            LEFT JOIN suppliers v ON p.supplier_id = v.id
-            LEFT JOIN companies c ON p.company_id = c.id
-            LEFT JOIN LATERAL (
-              SELECT json_agg(
-                json_build_object(
-                  'id', ps.id,
-                  'supplier_id', ps.supplier_id,
-                  'supplier_name', COALESCE(s.legal_name, s.trade_name, 'Unknown'),
-                  'trade_name', s.trade_name,
-                  'is_primary', ps.is_primary,
-                  'supplier_part_no', ps.supplier_part_no,
-                  'purchase_rate', ps.purchase_rate,
-                  'purchase_rate_incl_tax', ps.purchase_rate_incl_tax,
-                  'min_order_qty', ps.min_order_qty,
-                  'lead_time_days', ps.lead_time_days,
-                  'last_purchase_date', ps.last_purchase_date,
-                  'notes', ps.notes
-                ) ORDER BY ps.is_primary DESC, ps.id ASC
-              ) AS suppliers
-              FROM product_suppliers ps
-              JOIN suppliers s ON ps.supplier_id = s.id
-              WHERE ps.product_id = p.id
-            ) ps_agg ON true
-            WHERE p.is_active = true
-            ORDER BY c.name ASC, p.id ASC
-          `;
-        }
-        rows.forEach((r, idx) => {
-          r.all_companies_sku = `SKU-${String(idx + 1).padStart(3, '0')}`;
-        });
+              AND (${compScopeNull} OR p.company_id = ${targetCompId})
+              AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
+          )
+          SELECT COUNT(*)::int as total
+          FROM ranked_products rp
+          WHERE (
+            ${searchPat === null}
+            OR COALESCE(rp.all_companies_sku, '') ILIKE ${searchPat}
+            OR COALESCE(rp.sku, '') ILIKE ${searchPat}
+            OR COALESCE(rp.name, '') ILIKE ${searchPat}
+            OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+            OR COALESCE(rp.model, '') ILIKE ${searchPat}
+            OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
+            OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
+            OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
+            OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
+            OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
+            OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+            OR EXISTS (
+              SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
+              WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+            )
+          )
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
 
+      const rows = await sql`
+        WITH ranked_products AS (
+          SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
+            COALESCE(ps_agg.suppliers, '[]'::json) AS suppliers,
+            ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as computed_all_sku
+          FROM products p
+          LEFT JOIN suppliers v ON p.supplier_id = v.id
+          LEFT JOIN companies c ON p.company_id = c.id
+          LEFT JOIN LATERAL (
+            SELECT json_agg(
+              json_build_object(
+                'id', ps.id,
+                'supplier_id', ps.supplier_id,
+                'supplier_name', COALESCE(s.legal_name, s.trade_name, 'Unknown'),
+                'trade_name', s.trade_name,
+                'is_primary', ps.is_primary,
+                'supplier_part_no', ps.supplier_part_no,
+                'purchase_rate', ps.purchase_rate,
+                'purchase_rate_incl_tax', ps.purchase_rate_incl_tax,
+                'min_order_qty', ps.min_order_qty,
+                'lead_time_days', ps.lead_time_days,
+                'last_purchase_date', ps.last_purchase_date,
+                'notes', ps.notes
+              ) ORDER BY ps.is_primary DESC, ps.id ASC
+            ) AS suppliers
+            FROM product_suppliers ps
+            JOIN suppliers s ON ps.supplier_id = s.id
+            WHERE ps.product_id = p.id
+          ) ps_agg ON true
+          WHERE p.is_active = true
+            AND (${compScopeNull} OR p.company_id = ${targetCompId})
+            AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
+        )
+        SELECT *
+        FROM ranked_products rp
+        WHERE (
+          ${searchPat === null}
+          OR COALESCE(rp.computed_all_sku, '') ILIKE ${searchPat}
+          OR COALESCE(rp.sku, '') ILIKE ${searchPat}
+          OR COALESCE(rp.name, '') ILIKE ${searchPat}
+          OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+          OR COALESCE(rp.model, '') ILIKE ${searchPat}
+          OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
+          OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
+          OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
+          OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
+          OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
+          OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+          OR EXISTS (
+            SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
+            WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+          )
+        )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'sku' && sortDir === 'asc'} THEN (CASE WHEN ${compScopeNull} THEN rp.computed_all_sku ELSE rp.sku END) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'sku' && sortDir === 'desc'} THEN (CASE WHEN ${compScopeNull} THEN rp.computed_all_sku ELSE rp.sku END) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'asc'} THEN rp.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'desc'} THEN rp.name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'brand' && sortDir === 'asc'} THEN rp.brand END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'brand' && sortDir === 'desc'} THEN rp.brand END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'serial_no' && sortDir === 'asc'} THEN rp.serial_no END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'serial_no' && sortDir === 'desc'} THEN rp.serial_no END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'asc'} THEN rp.supplier_name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'desc'} THEN rp.supplier_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'hsn_sac' && sortDir === 'asc'} THEN rp.hsn_sac END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'hsn_sac' && sortDir === 'desc'} THEN rp.hsn_sac END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'gst_rate' && sortDir === 'asc'} THEN COALESCE(rp.gst_rate, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'gst_rate' && sortDir === 'desc'} THEN COALESCE(rp.gst_rate, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_rate' && sortDir === 'asc'} THEN COALESCE(rp.purchase_rate, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_rate' && sortDir === 'desc'} THEN COALESCE(rp.purchase_rate, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'transport_expenses' && sortDir === 'asc'} THEN COALESCE(rp.transport_expenses, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'transport_expenses' && sortDir === 'desc'} THEN COALESCE(rp.transport_expenses, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_percentage' && sortDir === 'asc'} THEN COALESCE(rp.selling_percentage, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_percentage' && sortDir === 'desc'} THEN COALESCE(rp.selling_percentage, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_rate' && sortDir === 'asc'} THEN COALESCE(rp.selling_rate, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_rate' && sortDir === 'desc'} THEN COALESCE(rp.selling_rate, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'mrp' && sortDir === 'asc'} THEN COALESCE(rp.mrp, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'mrp' && sortDir === 'desc'} THEN COALESCE(rp.mrp, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'current_stock' && sortDir === 'asc'} THEN COALESCE(rp.current_stock, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'current_stock' && sortDir === 'desc'} THEN COALESCE(rp.current_stock, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'weight' && sortDir === 'asc'} THEN COALESCE(rp.weight, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'weight' && sortDir === 'desc'} THEN COALESCE(rp.weight, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'rack_no' && sortDir === 'asc'} THEN rp.rack_no END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'rack_no' && sortDir === 'desc'} THEN rp.rack_no END DESC NULLS LAST,
+          CASE WHEN ${compScopeNull} THEN rp.company_name END ASC NULLS LAST,
+          rp.id ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
       rows.forEach(r => {
+        if (compScopeNull && r.computed_all_sku) {
+          r.all_companies_sku = r.computed_all_sku;
+        }
+        delete r.computed_all_sku;
         if (!r.suppliers) r.suppliers = [];
         if (!r.supplier_name && r.suppliers.length > 0) {
           r.supplier_name = r.suppliers[0].supplier_name;
         }
       });
 
-      return res.status(200).json({ success: true, products: rows });
+      return res.status(200).json({
+        success: true,
+        products: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "product-update") {
@@ -2655,149 +2777,108 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      let rows;
-      if (targetCompanyIds.length > 0) {
-        if (statusFilter !== "all") {
-          rows = await sql`
-            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
-                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
-                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
-                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
-                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
-                   t.status, t.created_at,
-                   t.transfer_number as transfer_code,
-                   t.vehicle_details as vehicle_no,
-                   t.driver_info as driver_name,
-                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
-                   t.dispatch_date_time as dispatched_at,
-                   t.received_date_time as received_at,
-                   fc.name as from_company_name, 
-                   fc.gstin as from_company_gstin,
-                   fc.phone as from_company_phone,
-                   fc.address as from_company_address,
-                   fc.hsn_code as from_company_hsn,
-                   tc.name as to_company_name,
-                   tc.gstin as to_company_gstin,
-                   tc.phone as to_company_phone,
-                   tc.address as to_company_address,
-                   COALESCE(NULLIF(p.hsn_sac, ''), NULLIF(fc.hsn_code, ''), NULLIF(t.hsn_sac, ''), '') as hsn_code,
-                   COALESCE(p.gst_rate, 18) as gst_rate,
-                   COALESCE(p.selling_rate, p.purchase_rate, 0) as unit_price,
-                   p.current_stock as source_current_stock
-            FROM inter_branch_transfers t
-            LEFT JOIN companies fc ON t.from_company_id = fc.id
-            LEFT JOIN companies tc ON t.to_company_id = tc.id
-            LEFT JOIN products p ON t.product_id = p.id
-            WHERE t.status = ${statusFilter}
-              AND (t.from_company_id = ANY(${targetCompanyIds}) OR t.to_company_id = ANY(${targetCompanyIds}))
-            ORDER BY t.created_at DESC
-          `;
-        } else {
-          rows = await sql`
-            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
-                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
-                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
-                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
-                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
-                   t.status, t.created_at,
-                   t.transfer_number as transfer_code,
-                   t.vehicle_details as vehicle_no,
-                   t.driver_info as driver_name,
-                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
-                   t.dispatch_date_time as dispatched_at,
-                   t.received_date_time as received_at,
-                   fc.name as from_company_name, 
-                   fc.gstin as from_company_gstin,
-                   fc.phone as from_company_phone,
-                   fc.address as from_company_address,
-                   fc.hsn_code as from_company_hsn,
-                   tc.name as to_company_name,
-                   tc.gstin as to_company_gstin,
-                   tc.phone as to_company_phone,
-                   tc.address as to_company_address,
-                   COALESCE(NULLIF(p.hsn_sac, ''), NULLIF(fc.hsn_code, ''), NULLIF(t.hsn_sac, ''), '') as hsn_code,
-                   COALESCE(p.gst_rate, 18) as gst_rate,
-                   COALESCE(p.selling_rate, p.purchase_rate, 0) as unit_price,
-                   p.current_stock as source_current_stock
-            FROM inter_branch_transfers t
-            LEFT JOIN companies fc ON t.from_company_id = fc.id
-            LEFT JOIN companies tc ON t.to_company_id = tc.id
-            LEFT JOIN products p ON t.product_id = p.id
-            WHERE (t.from_company_id = ANY(${targetCompanyIds}) OR t.to_company_id = ANY(${targetCompanyIds}))
-            ORDER BY t.created_at DESC
-          `;
-        }
-      } else {
-        if (statusFilter !== "all") {
-          rows = await sql`
-            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
-                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
-                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
-                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
-                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
-                   t.status, t.created_at,
-                   t.transfer_number as transfer_code,
-                   t.vehicle_details as vehicle_no,
-                   t.driver_info as driver_name,
-                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
-                   t.dispatch_date_time as dispatched_at,
-                   t.received_date_time as received_at,
-                   fc.name as from_company_name, 
-                   fc.gstin as from_company_gstin,
-                   fc.phone as from_company_phone,
-                   fc.address as from_company_address,
-                   fc.hsn_code as from_company_hsn,
-                   tc.name as to_company_name,
-                   tc.gstin as to_company_gstin,
-                   tc.phone as to_company_phone,
-                   tc.address as to_company_address,
-                   COALESCE(NULLIF(p.hsn_sac, ''), NULLIF(fc.hsn_code, ''), NULLIF(t.hsn_sac, ''), '') as hsn_code,
-                   COALESCE(p.gst_rate, 18) as gst_rate,
-                   COALESCE(p.selling_rate, p.purchase_rate, 0) as unit_price,
-                   p.current_stock as source_current_stock
-            FROM inter_branch_transfers t
-            LEFT JOIN companies fc ON t.from_company_id = fc.id
-            LEFT JOIN companies tc ON t.to_company_id = tc.id
-            LEFT JOIN products p ON t.product_id = p.id
-            WHERE t.status = ${statusFilter}
-            ORDER BY t.created_at DESC
-          `;
-        } else {
-          rows = await sql`
-            SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
-                   t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
-                   t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
-                   t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
-                   t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
-                   t.status, t.created_at,
-                   t.transfer_number as transfer_code,
-                   t.vehicle_details as vehicle_no,
-                   t.driver_info as driver_name,
-                   (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
-                   t.dispatch_date_time as dispatched_at,
-                   t.received_date_time as received_at,
-                   fc.name as from_company_name, 
-                   fc.gstin as from_company_gstin,
-                   fc.phone as from_company_phone,
-                   fc.address as from_company_address,
-                   fc.hsn_code as from_company_hsn,
-                   tc.name as to_company_name,
-                   tc.gstin as to_company_gstin,
-                   tc.phone as to_company_phone,
-                   tc.address as to_company_address,
-                   COALESCE(NULLIF(p.hsn_sac, ''), NULLIF(fc.hsn_code, ''), NULLIF(t.hsn_sac, ''), '') as hsn_code,
-                   COALESCE(p.gst_rate, 18) as gst_rate,
-                   COALESCE(p.selling_rate, p.purchase_rate, 0) as unit_price,
-                   p.current_stock as source_current_stock
-            FROM inter_branch_transfers t
-            LEFT JOIN companies fc ON t.from_company_id = fc.id
-            LEFT JOIN companies tc ON t.to_company_id = tc.id
-            LEFT JOIN products p ON t.product_id = p.id
-            ORDER BY t.created_at DESC
-          `;
-        }
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || 'dispatched_at').trim();
+      const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const hasTargetIds = targetCompanyIds.length > 0;
+      const hasStatus = statusFilter !== "all";
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM inter_branch_transfers t
+          LEFT JOIN companies fc ON t.from_company_id = fc.id
+          LEFT JOIN companies tc ON t.to_company_id = tc.id
+          WHERE (${!hasStatus} OR t.status = ${statusFilter})
+            AND (${!hasTargetIds} OR t.from_company_id = ANY(${targetCompanyIds}) OR t.to_company_id = ANY(${targetCompanyIds}))
+            AND (
+              ${searchPat === null}
+              OR COALESCE(t.transfer_number, '') ILIKE ${searchPat}
+              OR ('TRF-' || LPAD(t.id::text, 4, '0')) ILIKE ${searchPat}
+              OR COALESCE(fc.name, '') ILIKE ${searchPat}
+              OR COALESCE(tc.name, '') ILIKE ${searchPat}
+              OR COALESCE(t.product_name, '') ILIKE ${searchPat}
+              OR COALESCE(t.brand, '') ILIKE ${searchPat}
+              OR COALESCE(t.model, '') ILIKE ${searchPat}
+              OR COALESCE(t.vehicle_details, '') ILIKE ${searchPat}
+              OR COALESCE(t.driver_info, '') ILIKE ${searchPat}
+              OR COALESCE(t.status, '') ILIKE ${searchPat}
+            )
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, transfers: rows });
+
+      const rows = await sql`
+        SELECT t.id, t.transfer_number, t.from_company_id, t.to_company_id, t.product_id,
+               t.product_name, t.brand, t.model, t.hsn_sac, t.quantity,
+               t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
+               t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
+               t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
+               t.status, t.created_at,
+               t.transfer_number as transfer_code,
+               t.vehicle_details as vehicle_no,
+               t.driver_info as driver_name,
+               (t.receipt_attachment_url IS NOT NULL AND octet_length(t.receipt_attachment_url) > 10) as has_receipt_image,
+               t.dispatch_date_time as dispatched_at,
+               t.received_date_time as received_at,
+               fc.name as from_company_name,
+               fc.gstin as from_company_gstin,
+               fc.phone as from_company_phone,
+               fc.address as from_company_address,
+               fc.hsn_code as from_company_hsn,
+               tc.name as to_company_name,
+               tc.gstin as to_company_gstin,
+               tc.phone as to_company_phone,
+               tc.address as to_company_address,
+               COALESCE(NULLIF(p.hsn_sac, ''), NULLIF(fc.hsn_code, ''), NULLIF(t.hsn_sac, ''), '') as hsn_code,
+               COALESCE(p.gst_rate, 18) as gst_rate,
+               COALESCE(p.selling_rate, p.purchase_rate, 0) as unit_price,
+               p.current_stock as source_current_stock
+        FROM inter_branch_transfers t
+        LEFT JOIN companies fc ON t.from_company_id = fc.id
+        LEFT JOIN companies tc ON t.to_company_id = tc.id
+        LEFT JOIN products p ON t.product_id = p.id
+        WHERE (${!hasStatus} OR t.status = ${statusFilter})
+          AND (${!hasTargetIds} OR t.from_company_id = ANY(${targetCompanyIds}) OR t.to_company_id = ANY(${targetCompanyIds}))
+          AND (
+            ${searchPat === null}
+            OR COALESCE(t.transfer_number, '') ILIKE ${searchPat}
+            OR ('TRF-' || LPAD(t.id::text, 4, '0')) ILIKE ${searchPat}
+            OR COALESCE(fc.name, '') ILIKE ${searchPat}
+            OR COALESCE(tc.name, '') ILIKE ${searchPat}
+            OR COALESCE(t.product_name, '') ILIKE ${searchPat}
+            OR COALESCE(t.brand, '') ILIKE ${searchPat}
+            OR COALESCE(t.model, '') ILIKE ${searchPat}
+            OR COALESCE(t.vehicle_details, '') ILIKE ${searchPat}
+            OR COALESCE(t.driver_info, '') ILIKE ${searchPat}
+            OR COALESCE(t.status, '') ILIKE ${searchPat}
+          )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'transfer_code' && sortDir === 'asc'} THEN t.transfer_number END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'transfer_code' && sortDir === 'desc'} THEN t.transfer_number END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'from_company_name' && sortDir === 'asc'} THEN fc.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'from_company_name' && sortDir === 'desc'} THEN fc.name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'to_company_name' && sortDir === 'asc'} THEN tc.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'to_company_name' && sortDir === 'desc'} THEN tc.name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'product_name' && sortDir === 'asc'} THEN t.product_name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'product_name' && sortDir === 'desc'} THEN t.product_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'quantity' && sortDir === 'asc'} THEN COALESCE(t.quantity, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'quantity' && sortDir === 'desc'} THEN COALESCE(t.quantity, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'status' && sortDir === 'asc'} THEN t.status END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'status' && sortDir === 'desc'} THEN t.status END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'dispatched_at' && sortDir === 'asc'} THEN t.dispatch_date_time END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'dispatched_at' && sortDir === 'desc'} THEN t.dispatch_date_time END DESC NULLS LAST,
+          t.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        transfers: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "inter-branch-dispatch") {
@@ -3043,42 +3124,61 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === "reorder-check") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-                 (
-                   SELECT json_build_object('id', po.id, 'po_number', po.po_number, 'status', po.status, 'order_date', po.order_date)
-                   FROM purchase_orders po
-                   JOIN purchase_order_items poi ON poi.po_id = po.id
-                   WHERE poi.product_id = p.id AND (po.status IS NULL OR LOWER(po.status) NOT IN ('deleted', 'cancelled', 'received', 'completed'))
-                   ORDER BY po.id DESC LIMIT 1
-                 ) as active_po
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM products p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
-          LEFT JOIN companies c ON p.company_id = c.id
           WHERE p.current_stock <= p.min_stock AND p.is_active = true
-          ORDER BY p.current_stock ASC
+            AND (${isAll} OR p.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(p.name, '') ILIKE ${searchPat}
+              OR COALESCE(p.brand, '') ILIKE ${searchPat}
+              OR COALESCE(p.model, '') ILIKE ${searchPat}
+              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+              OR COALESCE(p.sku, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = safeInt(compQuery) || safeInt(user.company_id) || 1;
-        rows = await sql`
-          SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-                 (
-                   SELECT json_build_object('id', po.id, 'po_number', po.po_number, 'status', po.status, 'order_date', po.order_date)
-                   FROM purchase_orders po
-                   JOIN purchase_order_items poi ON poi.po_id = po.id
-                   WHERE poi.product_id = p.id AND (po.status IS NULL OR LOWER(po.status) NOT IN ('deleted', 'cancelled', 'received', 'completed'))
-                   ORDER BY po.id DESC LIMIT 1
-                 ) as active_po
-          FROM products p
-          LEFT JOIN suppliers v ON p.supplier_id = v.id
-          LEFT JOIN companies c ON p.company_id = c.id
-          WHERE p.company_id = ${cId} AND p.current_stock <= p.min_stock AND p.is_active = true
-          ORDER BY p.current_stock ASC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, low_stock: rows });
+
+      const rows = await sql`
+        SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
+               (
+                 SELECT json_build_object('id', po.id, 'po_number', po.po_number, 'status', po.status, 'order_date', po.order_date)
+                 FROM purchase_orders po
+                 JOIN purchase_order_items poi ON poi.po_id = po.id
+                 WHERE poi.product_id = p.id AND (po.status IS NULL OR LOWER(po.status) NOT IN ('deleted', 'cancelled', 'received', 'completed'))
+                 ORDER BY po.id DESC LIMIT 1
+               ) as active_po
+        FROM products p
+        LEFT JOIN suppliers v ON p.supplier_id = v.id
+        LEFT JOIN companies c ON p.company_id = c.id
+        WHERE p.current_stock <= p.min_stock AND p.is_active = true
+          AND (${isAll} OR p.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(p.name, '') ILIKE ${searchPat}
+            OR COALESCE(p.brand, '') ILIKE ${searchPat}
+            OR COALESCE(p.model, '') ILIKE ${searchPat}
+            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+            OR COALESCE(p.sku, '') ILIKE ${searchPat}
+          )
+        ORDER BY p.current_stock ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        low_stock: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "auto-create-po") {
@@ -3158,29 +3258,65 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ PURCHASE ORDERS ═══════════════
     else if (action === "po-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT po.*, v.legal_name as supplier_name, c.name as company_name,
-                 (SELECT COUNT(*) FROM purchase_order_items poi WHERE poi.po_id = po.id)::int as item_count
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || '').trim();
+      const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM purchase_orders po
           LEFT JOIN suppliers v ON po.supplier_id = v.id
           LEFT JOIN companies c ON po.company_id = c.id
-          ORDER BY po.created_at DESC
+          WHERE (${isAll} OR po.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(po.po_number, '') ILIKE ${searchPat}
+              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(po.status, '') ILIKE ${searchPat}
+              OR COALESCE(po.order_date::text, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = safeInt(compQuery) || safeInt(user.company_id) || 1;
-        rows = await sql`
-          SELECT po.*, v.legal_name as supplier_name, c.name as company_name,
-                 (SELECT COUNT(*) FROM purchase_order_items poi WHERE poi.po_id = po.id)::int as item_count
-          FROM purchase_orders po
-          LEFT JOIN suppliers v ON po.supplier_id = v.id
-          LEFT JOIN companies c ON po.company_id = c.id
-          WHERE po.company_id = ${cId}
-          ORDER BY po.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, purchase_orders: rows });
+
+      const rows = await sql`
+        SELECT po.*, v.legal_name as supplier_name, c.name as company_name,
+               (SELECT COUNT(*) FROM purchase_order_items poi WHERE poi.po_id = po.id)::int as item_count
+        FROM purchase_orders po
+        LEFT JOIN suppliers v ON po.supplier_id = v.id
+        LEFT JOIN companies c ON po.company_id = c.id
+        WHERE (${isAll} OR po.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(po.po_number, '') ILIKE ${searchPat}
+            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(po.status, '') ILIKE ${searchPat}
+            OR COALESCE(po.order_date::text, '') ILIKE ${searchPat}
+          )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'order_date' && sortDir === 'asc'} THEN po.order_date END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'order_date' && sortDir === 'desc'} THEN po.order_date END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'po_number' && sortDir === 'asc'} THEN po.po_number END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'po_number' && sortDir === 'desc'} THEN po.po_number END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'asc'} THEN v.legal_name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'desc'} THEN v.legal_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'total_amount' && sortDir === 'asc'} THEN COALESCE(po.total_amount, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'total_amount' && sortDir === 'desc'} THEN COALESCE(po.total_amount, 0) END DESC NULLS LAST,
+          po.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        purchase_orders: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "po-details") {
@@ -3841,50 +3977,86 @@ module.exports = async function handler(req, res) {
     }
 
     else if (action === "stock-receipts-list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
-                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
-                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
-                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
-                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
-                 v.legal_name as supplier_name,
-                 v.trade_name as supplier_trade_name,
-                 v.state as supplier_state,
-                 v.gstin as supplier_gstin,
-                 c.name as company_name,
-                 c.state as company_state,
-                 c.gstin as company_gstin
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const sortKey = String(req.query.sort_key || 'purchase_date').trim();
+      const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
-          LEFT JOIN companies c ON p.company_id = c.id
-          ORDER BY p.purchase_date DESC, p.created_at DESC
+          WHERE (${isAll} OR p.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(p.purchase_invoice_no, '') ILIKE ${searchPat}
+              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+              OR COALESCE(p.purchase_date::text, '') ILIKE ${searchPat}
+              OR EXISTS (
+                SELECT 1 FROM purchase_items pi
+                LEFT JOIN products prod ON pi.product_id = prod.id
+                WHERE pi.purchase_id = p.id AND (
+                  COALESCE(prod.sku, '') ILIKE ${searchPat}
+                  OR COALESCE(prod.name, '') ILIKE ${searchPat}
+                  OR COALESCE(prod.model, '') ILIKE ${searchPat}
+                  OR COALESCE(pi.serial_no, '') ILIKE ${searchPat}
+                )
+              )
+            )
         `;
-      } else {
-        const cId = safeInt(compQuery) || safeInt(user.company_id) || 1;
-        rows = await sql`
-          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
-                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
-                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
-                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
-                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
-                 v.legal_name as supplier_name,
-                 v.trade_name as supplier_trade_name,
-                 v.state as supplier_state,
-                 v.gstin as supplier_gstin,
-                 c.name as company_name,
-                 c.state as company_state,
-                 c.gstin as company_gstin
-          FROM purchases p
-          LEFT JOIN suppliers v ON p.supplier_id = v.id
-          LEFT JOIN companies c ON p.company_id = c.id
-          WHERE p.company_id = ${cId}
-          ORDER BY p.purchase_date DESC, p.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
+
+      const rows = await sql`
+        SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+               p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+               p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+               p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+               p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+               (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+               v.legal_name as supplier_name,
+               v.trade_name as supplier_trade_name,
+               v.state as supplier_state,
+               v.gstin as supplier_gstin,
+               c.name as company_name,
+               c.state as company_state,
+               c.gstin as company_gstin
+        FROM purchases p
+        LEFT JOIN suppliers v ON p.supplier_id = v.id
+        LEFT JOIN companies c ON p.company_id = c.id
+        WHERE (${isAll} OR p.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(p.purchase_invoice_no, '') ILIKE ${searchPat}
+            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+            OR COALESCE(p.purchase_date::text, '') ILIKE ${searchPat}
+            OR EXISTS (
+              SELECT 1 FROM purchase_items pi
+              LEFT JOIN products prod ON pi.product_id = prod.id
+              WHERE pi.purchase_id = p.id AND (
+                COALESCE(prod.sku, '') ILIKE ${searchPat}
+                OR COALESCE(prod.name, '') ILIKE ${searchPat}
+                OR COALESCE(prod.model, '') ILIKE ${searchPat}
+                OR COALESCE(pi.serial_no, '') ILIKE ${searchPat}
+              )
+            )
+          )
+        ORDER BY
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_date' && sortDir === 'asc'} THEN p.purchase_date END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_date' && sortDir === 'desc'} THEN p.purchase_date END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_invoice_no' && sortDir === 'asc'} THEN p.purchase_invoice_no END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_invoice_no' && sortDir === 'desc'} THEN p.purchase_invoice_no END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'asc'} THEN v.legal_name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'desc'} THEN v.legal_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'grand_total' && sortDir === 'asc'} THEN COALESCE(p.grand_total, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'grand_total' && sortDir === 'desc'} THEN COALESCE(p.grand_total, 0) END DESC NULLS LAST,
+          p.purchase_date DESC, p.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
       const purIds = rows.map(p => p.id);
       let itemsMap = {};
@@ -3962,7 +4134,11 @@ module.exports = async function handler(req, res) {
         };
       });
 
-      return res.status(200).json({ success: true, receipts });
+      return res.status(200).json({
+        success: true,
+        receipts,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ PAYABLES & INTEREST CALCULATOR ═══════════════
@@ -3970,37 +4146,112 @@ module.exports = async function handler(req, res) {
       const compParam = req.query.company_id || req.body?.company_id;
       const isAllComps = compParam === "all" || (!compParam && user.role === "superadmin") || compQuery === "all";
       const cId = safeInt(compParam) || safeInt(compQuery) || safeInt(user.company_id) || 1;
-      let rows;
-      if (isAllComps) {
-        rows = await sql`
-          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
-                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
-                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
-                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
-                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
-                 v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const statusFilter = String(req.query.status || 'all').toLowerCase().trim();
+
+      let totalCount = 0;
+      let summary = null;
+      if (pg.isPaged) {
+        const sumRows = await sql`
+          WITH calc AS (
+            SELECT p.id, p.payment_status,
+                   COALESCE(p.paid_amount, 0)::numeric as paid_amt,
+                   (CASE
+                     WHEN GREATEST(0, COALESCE(p.pending_amount, COALESCE(p.grand_total, p.total_amount, 0) - COALESCE(p.paid_amount, 0)))::numeric <= 0.05 THEN 0
+                     ELSE GREATEST(0, COALESCE(p.pending_amount, COALESCE(p.grand_total, p.total_amount, 0) - COALESCE(p.paid_amount, 0)))::numeric
+                   END) as pending_amt,
+                   GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - COALESCE(p.purchase_date::timestamp, p.created_at, NOW()))) / 86400.0))::numeric as days_elapsed,
+                   COALESCE(p.interest_rate, 0)::numeric as int_rate,
+                   LOWER(COALESCE(p.interest_frequency, 'monthly')) as freq
+            FROM purchases p
+            WHERE (${isAllComps} OR p.company_id = ${cId})
+          ),
+          with_int AS (
+            SELECT *,
+                   ROUND((CASE
+                     WHEN pending_amt > 0 AND int_rate > 0 AND days_elapsed > 0 THEN
+                       pending_amt * (int_rate / 100.0) * (
+                         CASE freq
+                           WHEN 'daily' THEN days_elapsed
+                           WHEN 'yearly' THEN days_elapsed / 365.25
+                           ELSE days_elapsed / 30.4375
+                         END
+                       )
+                     ELSE 0
+                   END)::numeric, 2) as accrued_int
+            FROM calc
+          )
+          SELECT COUNT(*)::int as all_count,
+                 COUNT(*) FILTER (WHERE payment_status != 'paid' AND pending_amt > 0)::int as unpaid_count,
+                 COUNT(*) FILTER (WHERE payment_status = 'paid' OR pending_amt <= 0)::int as paid_count,
+                 COALESCE(SUM(pending_amt), 0)::float as total_pending_principal,
+                 COALESCE(SUM(paid_amt), 0)::float as total_paid,
+                 COALESCE(SUM(accrued_int), 0)::float as total_accrued_interest,
+                 COALESCE(SUM(pending_amt + accrued_int), 0)::float as total_net_payable
+          FROM with_int
+        `;
+        const sr = sumRows[0] || {};
+        summary = {
+          all_count: sr.all_count || 0,
+          unpaid_count: sr.unpaid_count || 0,
+          paid_count: sr.paid_count || 0,
+          total_pending_principal: parseFloat(sr.total_pending_principal || 0),
+          total_paid: parseFloat(sr.total_paid || 0),
+          total_accrued_interest: parseFloat(sr.total_accrued_interest || 0),
+          total_net_payable: parseFloat(sr.total_net_payable || 0)
+        };
+
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
-          ORDER BY p.purchase_date DESC, p.created_at DESC
+          WHERE (${isAllComps} OR p.company_id = ${cId})
+            AND (
+              ${statusFilter === 'all'}
+              OR (${statusFilter === 'unpaid'} AND COALESCE(p.payment_status, '') != 'paid' AND COALESCE(p.pending_amount, COALESCE(p.grand_total, p.total_amount, 0) - COALESCE(p.paid_amount, 0)) > 0.05)
+              OR (${statusFilter === 'paid'} AND (p.payment_status = 'paid' OR COALESCE(p.pending_amount, COALESCE(p.grand_total, p.total_amount, 0) - COALESCE(p.paid_amount, 0)) <= 0.05))
+            )
+            AND (
+              ${searchPat === null}
+              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+              OR COALESCE(v.trade_name, '') ILIKE ${searchPat}
+              OR COALESCE(p.purchase_invoice_no, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
-                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
-                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
-                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
-                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
-                 v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
-          FROM purchases p
-          LEFT JOIN suppliers v ON p.supplier_id = v.id
-          LEFT JOIN companies c ON p.company_id = c.id
-          WHERE p.company_id = ${cId}
-          ORDER BY p.purchase_date DESC, p.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
+
+      const rows = await sql`
+        SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+               p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+               p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+               p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+               p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+               (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+               v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
+        FROM purchases p
+        LEFT JOIN suppliers v ON p.supplier_id = v.id
+        LEFT JOIN companies c ON p.company_id = c.id
+        WHERE (${isAllComps} OR p.company_id = ${cId})
+          AND (
+            ${statusFilter === 'all'}
+            OR (${statusFilter === 'unpaid'} AND COALESCE(p.payment_status, '') != 'paid' AND COALESCE(p.pending_amount, COALESCE(p.grand_total, p.total_amount, 0) - COALESCE(p.paid_amount, 0)) > 0.05)
+            OR (${statusFilter === 'paid'} AND (p.payment_status = 'paid' OR COALESCE(p.pending_amount, COALESCE(p.grand_total, p.total_amount, 0) - COALESCE(p.paid_amount, 0)) <= 0.05))
+          )
+          AND (
+            ${searchPat === null}
+            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+            OR COALESCE(v.trade_name, '') ILIKE ${searchPat}
+            OR COALESCE(p.purchase_invoice_no, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+          )
+        ORDER BY p.purchase_date DESC, p.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
       const payables = rows.map(r => {
         const pDate = new Date(r.purchase_date || r.created_at || new Date());
@@ -4039,7 +4290,12 @@ module.exports = async function handler(req, res) {
         };
       });
 
-      return res.status(200).json({ success: true, payables });
+      return res.status(200).json({
+        success: true,
+        payables,
+        summary: summary || undefined,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "record-purchase-payment") {
@@ -4600,56 +4856,66 @@ module.exports = async function handler(req, res) {
     else if (action === "inventory-reports") {
       const type = req.query.type || "current-stock";
       const daysThreshold = safeInt(req.query.days) || 30;
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req).toLowerCase();
+      const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
 
-      if (type === "current-stock") {
-        const rows = isAll
-          ? await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name
-              FROM products p
-              LEFT JOIN suppliers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true
-              ORDER BY p.name ASC
-            `
-          : await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name
-              FROM products p
-              LEFT JOIN suppliers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true AND p.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-              ORDER BY p.name ASC
-            `;
-        let totalQty = 0, totalVal = 0, lowCount = 0;
-        rows.forEach(r => {
-          totalQty += (r.current_stock || 0);
-          totalVal += (r.current_stock || 0) * parseFloat(r.purchase_rate || 0);
-          if ((r.current_stock || 0) <= (r.min_stock || 0)) lowCount++;
-        });
+      const filterAndPaginateReport = (rawRows, computeSummary) => {
+        const filtered = searchQ
+          ? rawRows.filter(r =>
+              (r.name && String(r.name).toLowerCase().includes(searchQ)) ||
+              (r.product_name && String(r.product_name).toLowerCase().includes(searchQ)) ||
+              (r.sku && String(r.sku).toLowerCase().includes(searchQ)) ||
+              (r.legal_name && String(r.legal_name).toLowerCase().includes(searchQ)) ||
+              (r.supplier_name && String(r.supplier_name).toLowerCase().includes(searchQ)) ||
+              (r.brand && String(r.brand).toLowerCase().includes(searchQ)) ||
+              (r.model && String(r.model).toLowerCase().includes(searchQ)) ||
+              (r.purchase_invoice_no && String(r.purchase_invoice_no).toLowerCase().includes(searchQ))
+            )
+          : rawRows;
+        const summary = computeSummary(filtered);
+        const sliced = pg.isPaged ? applyPagedSliceFallback(filtered, pg) : { rows: filtered, pagination: undefined };
         return res.status(200).json({
           success: true,
-          report: "current-stock",
-          summary: { total_skus: rows.length, total_stock_qty: totalQty, total_stock_value: totalVal, low_stock_count: lowCount },
-          data: rows
+          report: type,
+          summary,
+          total_unfiltered: rawRows.length,
+          data: sliced.rows,
+          pagination: sliced.pagination
+        });
+      };
+
+      if (type === "current-stock") {
+        const rows = await sql`
+          SELECT p.id, p.sku, p.name, p.brand, p.model, p.current_stock, p.min_stock,
+                 p.purchase_rate, p.unit_of_measure as unit, p.rack_no,
+                 v.legal_name as supplier_name, c.name as company_name
+          FROM products p
+          LEFT JOIN suppliers v ON p.supplier_id = v.id
+          LEFT JOIN companies c ON p.company_id = c.id
+          WHERE p.is_active = true AND (${isAll} OR p.company_id = ${cId})
+          ORDER BY p.name ASC
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let totalQty = 0, totalVal = 0, lowCount = 0;
+          list.forEach(r => {
+            totalQty += (r.current_stock || 0);
+            totalVal += (r.current_stock || 0) * parseFloat(r.purchase_rate || 0);
+            if ((r.current_stock || 0) <= (r.min_stock || 0)) lowCount++;
+          });
+          return { total_skus: list.length, total_stock_qty: totalQty, total_stock_value: totalVal, low_stock_count: lowCount };
         });
       }
 
       else if (type === "stock-valuation") {
-        const rows = isAll
-          ? await sql`
-              SELECT p.id, p.sku, p.name, p.brand, p.model, p.current_stock, p.purchase_rate, p.selling_rate as selling_price, c.name as company_name
-              FROM products p
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true
-              ORDER BY p.name ASC
-            `
-          : await sql`
-              SELECT p.id, p.sku, p.name, p.brand, p.model, p.current_stock, p.purchase_rate, p.selling_rate as selling_price, c.name as company_name
-              FROM products p
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true AND p.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-              ORDER BY p.name ASC
-            `;
-        let totCostVal = 0, totRetailVal = 0, totMargin = 0;
+        const rows = await sql`
+          SELECT p.id, p.sku, p.name, p.brand, p.model, p.current_stock, p.purchase_rate,
+                 p.selling_rate as selling_price, c.name as company_name
+          FROM products p
+          LEFT JOIN companies c ON p.company_id = c.id
+          WHERE p.is_active = true AND (${isAll} OR p.company_id = ${cId})
+          ORDER BY p.name ASC
+        `;
         const processed = rows.map(r => {
           const stk = r.current_stock || 0;
           const pRate = parseFloat(r.purchase_rate || 0);
@@ -4658,126 +4924,83 @@ module.exports = async function handler(req, res) {
           const retailVal = stk * sPrice;
           const margin = retailVal - costVal;
           const marginPct = costVal > 0 ? ((margin / costVal) * 100).toFixed(2) : 0;
-          totCostVal += costVal;
-          totRetailVal += retailVal;
-          totMargin += margin;
           return { ...r, cost_valuation: costVal, retail_valuation: retailVal, potential_margin: margin, margin_percentage: marginPct };
         });
-        const overallMarginPct = totCostVal > 0 ? ((totMargin / totCostVal) * 100).toFixed(2) : 0;
-        return res.status(200).json({
-          success: true,
-          report: "stock-valuation",
-          summary: { total_skus: rows.length, total_cost_valuation: totCostVal, total_retail_valuation: totRetailVal, total_potential_margin: totMargin, overall_margin_percentage: overallMarginPct },
-          data: processed
+        return filterAndPaginateReport(processed, (list) => {
+          let totCostVal = 0, totRetailVal = 0, totMargin = 0;
+          list.forEach(r => {
+            totCostVal += (r.cost_valuation || 0);
+            totRetailVal += (r.retail_valuation || 0);
+            totMargin += (r.potential_margin || 0);
+          });
+          const overallMarginPct = totCostVal > 0 ? ((totMargin / totCostVal) * 100).toFixed(2) : 0;
+          return { total_skus: list.length, total_cost_valuation: totCostVal, total_retail_valuation: totRetailVal, total_potential_margin: totMargin, overall_margin_percentage: overallMarginPct };
         });
       }
 
       else if (type === "low-stock") {
-        const rows = isAll
-          ? await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name
-              FROM products p
-              LEFT JOIN suppliers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true AND p.current_stock <= p.min_stock
-              ORDER BY (p.min_stock - p.current_stock) DESC
-            `
-          : await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name
-              FROM products p
-              LEFT JOIN suppliers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true AND p.current_stock <= p.min_stock AND p.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-              ORDER BY (p.min_stock - p.current_stock) DESC
-            `;
-        let totalDeficit = 0, estCost = 0;
-        rows.forEach(r => {
-          const def = Math.max(0, (r.min_stock || 0) - (r.current_stock || 0));
-          totalDeficit += def;
-          estCost += def * parseFloat(r.purchase_rate || 0);
-        });
-        return res.status(200).json({
-          success: true,
-          report: "low-stock",
-          summary: { total_low_items: rows.length, total_deficit_units: totalDeficit, estimated_reorder_cost: estCost },
-          data: rows
+        const rows = await sql`
+          SELECT p.id, p.sku, p.name, p.brand, p.model, p.current_stock, p.min_stock, p.purchase_rate,
+                 v.legal_name as supplier_name, c.name as company_name
+          FROM products p
+          LEFT JOIN suppliers v ON p.supplier_id = v.id
+          LEFT JOIN companies c ON p.company_id = c.id
+          WHERE p.is_active = true AND p.current_stock <= p.min_stock AND (${isAll} OR p.company_id = ${cId})
+          ORDER BY (p.min_stock - p.current_stock) DESC
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let totalDeficit = 0, estCost = 0;
+          list.forEach(r => {
+            const def = Math.max(0, (r.min_stock || 0) - (r.current_stock || 0));
+            totalDeficit += def;
+            estCost += def * parseFloat(r.purchase_rate || 0);
+          });
+          return { total_low_items: list.length, total_deficit_units: totalDeficit, estimated_reorder_cost: estCost };
         });
       }
 
       else if (type === "product-movement") {
-        const rows = isAll
-          ? await sql`
-              SELECT t.*, p.name as product_name, p.sku, u.username as user_name, c.name as company_name
-              FROM inventory_transactions t
-              LEFT JOIN products p ON t.product_id = p.id
-              LEFT JOIN users u ON t.performed_by = u.id
-              LEFT JOIN companies c ON t.company_id = c.id
-              ORDER BY t.created_at DESC
-              LIMIT 200
-            `
-          : await sql`
-              SELECT t.*, p.name as product_name, p.sku, u.username as user_name, c.name as company_name
-              FROM inventory_transactions t
-              LEFT JOIN products p ON t.product_id = p.id
-              LEFT JOIN users u ON t.performed_by = u.id
-              LEFT JOIN companies c ON t.company_id = c.id
-              WHERE t.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-              ORDER BY t.created_at DESC
-              LIMIT 200
-            `;
-        let inQty = 0, outQty = 0;
-        rows.forEach(r => {
-          if (r.transaction_type === 'receipt' || r.transaction_type === 'in') inQty += Math.abs(r.quantity || 0);
-          else outQty += Math.abs(r.quantity || 0);
-        });
-        return res.status(200).json({
-          success: true,
-          report: "product-movement",
-          summary: { total_transactions: rows.length, total_inward_qty: inQty, total_outward_qty: outQty, net_change: inQty - outQty },
-          data: rows
+        const rows = await sql`
+          SELECT t.*, p.name as product_name, p.sku, u.username as user_name, c.name as company_name
+          FROM inventory_transactions t
+          LEFT JOIN products p ON t.product_id = p.id
+          LEFT JOIN users u ON t.performed_by = u.id
+          LEFT JOIN companies c ON t.company_id = c.id
+          WHERE (${isAll} OR t.company_id = ${cId})
+          ORDER BY t.created_at DESC
+          LIMIT 500
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let inQty = 0, outQty = 0;
+          list.forEach(r => {
+            if (r.transaction_type === 'receipt' || r.transaction_type === 'in') inQty += Math.abs(r.quantity || 0);
+            else outQty += Math.abs(r.quantity || 0);
+          });
+          return { total_transactions: list.length, total_inward_qty: inQty, total_outward_qty: outQty, net_change: inQty - outQty };
         });
       }
 
       else if (type === "purchase-register") {
-        const rows = isAll
-          ? await sql`
-              SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
-                     p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
-                     p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
-                     p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
-                     p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                     (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
-                     v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
-                     (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) as items_count
-              FROM purchases p
-              LEFT JOIN suppliers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              LEFT JOIN users u ON p.created_by = u.id
-              ORDER BY p.created_at DESC
-            `
-          : await sql`
-              SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
-                     p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
-                     p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
-                     p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
-                     p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                     (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
-                     v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
-                     (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id) as items_count
-              FROM purchases p
-              LEFT JOIN suppliers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              LEFT JOIN users u ON p.created_by = u.id
-              WHERE p.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-              ORDER BY p.created_at DESC
-            `;
-        let totAmt = 0;
-        rows.forEach(r => totAmt += parseFloat(r.grand_total || r.total_amount || 0));
-        return res.status(200).json({
-          success: true,
-          report: "purchase-register",
-          summary: { total_bills: rows.length, total_billed_amount: totAmt },
-          data: rows
+        const rows = await sql`
+          SELECT p.id, p.company_id, p.purchase_invoice_no, p.purchase_date, p.supplier_id, p.po_id,
+                 p.total_amount, p.gst_amount, p.grand_total, p.payment_status, p.paid_amount, p.pending_amount,
+                 p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
+                 p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
+                 p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
+                 (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
+                 v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
+                 (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id)::int as items_count
+          FROM purchases p
+          LEFT JOIN suppliers v ON p.supplier_id = v.id
+          LEFT JOIN companies c ON p.company_id = c.id
+          LEFT JOIN users u ON p.created_by = u.id
+          WHERE (${isAll} OR p.company_id = ${cId})
+          ORDER BY p.created_at DESC
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let totAmt = 0;
+          list.forEach(r => totAmt += parseFloat(r.grand_total || r.total_amount || 0));
+          return { total_bills: list.length, total_billed_amount: totAmt };
         });
       }
 
@@ -4785,7 +5008,7 @@ module.exports = async function handler(req, res) {
         const rows = isAll
           ? await sql`
               SELECT v.id, v.legal_name, v.trade_name, v.gstin, v.phone,
-                     COUNT(p.id) as total_bills,
+                     COUNT(p.id)::int as total_bills,
                      COALESCE(SUM(p.grand_total), 0) as total_spend,
                      COALESCE(AVG(p.grand_total), 0) as avg_bill_value
               FROM suppliers v
@@ -4795,164 +5018,102 @@ module.exports = async function handler(req, res) {
             `
           : await sql`
               SELECT v.id, v.legal_name, v.trade_name, v.gstin, v.phone,
-                     COUNT(p.id) as total_bills,
+                     COUNT(p.id)::int as total_bills,
                      COALESCE(SUM(p.grand_total), 0) as total_spend,
                      COALESCE(AVG(p.grand_total), 0) as avg_bill_value
               FROM suppliers v
-              LEFT JOIN purchases p ON p.supplier_id = v.id AND p.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
+              LEFT JOIN purchases p ON p.supplier_id = v.id AND p.company_id = ${cId}
               GROUP BY v.id
               ORDER BY total_spend DESC
             `;
-        let totSpendAll = 0, totBillsAll = 0;
-        rows.forEach(r => {
-          totSpendAll += parseFloat(r.total_spend || 0);
-          totBillsAll += parseInt(r.total_bills || 0, 10);
-        });
-        return res.status(200).json({
-          success: true,
-          report: "supplier-purchase",
-          summary: { total_suppliers: rows.length, total_bills: totBillsAll, total_spend: totSpendAll },
-          data: rows
+        return filterAndPaginateReport(rows, (list) => {
+          let totSpendAll = 0, totBillsAll = 0;
+          list.forEach(r => {
+            totSpendAll += parseFloat(r.total_spend || 0);
+            totBillsAll += parseInt(r.total_bills || 0, 10);
+          });
+          return { total_suppliers: list.length, total_bills: totBillsAll, total_spend: totSpendAll };
         });
       }
 
       else if (type === "product-purchase") {
-        const rows = isAll
-          ? await sql`
-              SELECT pr.id, pr.sku, pr.name as product_name, pr.brand,
-                     COUNT(pi.id) as total_purchases_count,
-                     COALESCE(SUM(pi.quantity), 0) as total_qty_purchased,
-                     COALESCE(SUM(pi.total), 0) as total_spend,
-                     COALESCE(AVG(pi.rate), 0) as avg_rate
-              FROM products pr
-              JOIN purchase_items pi ON pi.product_id = pr.id
-              GROUP BY pr.id
-              ORDER BY total_spend DESC
-            `
-          : await sql`
-              SELECT pr.id, pr.sku, pr.name as product_name, pr.brand,
-                     COUNT(pi.id) as total_purchases_count,
-                     COALESCE(SUM(pi.quantity), 0) as total_qty_purchased,
-                     COALESCE(SUM(pi.total), 0) as total_spend,
-                     COALESCE(AVG(pi.rate), 0) as avg_rate
-              FROM products pr
-              JOIN purchase_items pi ON pi.product_id = pr.id
-              WHERE pr.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-              GROUP BY pr.id
-              ORDER BY total_spend DESC
-            `;
-        let totProdQty = 0, totProdSpend = 0;
-        rows.forEach(r => {
-          totProdQty += parseInt(r.total_qty_purchased || 0, 10);
-          totProdSpend += parseFloat(r.total_spend || 0);
-        });
-        return res.status(200).json({
-          success: true,
-          report: "product-purchase",
-          summary: { unique_products_purchased: rows.length, total_qty_purchased: totProdQty, total_spend: totProdSpend },
-          data: rows
+        const rows = await sql`
+          SELECT pr.id, pr.sku, pr.name as product_name, pr.brand,
+                 COUNT(pi.id)::int as total_purchases_count,
+                 COALESCE(SUM(pi.quantity), 0) as total_qty_purchased,
+                 COALESCE(SUM(pi.total), 0) as total_spend,
+                 COALESCE(AVG(pi.rate), 0) as avg_rate
+          FROM products pr
+          JOIN purchase_items pi ON pi.product_id = pr.id
+          WHERE (${isAll} OR pr.company_id = ${cId})
+          GROUP BY pr.id
+          ORDER BY total_spend DESC
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let totProdQty = 0, totProdSpend = 0;
+          list.forEach(r => {
+            totProdQty += parseInt(r.total_qty_purchased || 0, 10);
+            totProdSpend += parseFloat(r.total_spend || 0);
+          });
+          return { unique_products_purchased: list.length, total_qty_purchased: totProdQty, total_spend: totProdSpend };
         });
       }
 
       else if (type === "serial-history") {
-        const rows = isAll
-          ? await sql`
-              SELECT t.*, p.name as product_name, p.sku, u.username as user_name
-              FROM inventory_transactions t
-              LEFT JOIN products p ON t.product_id = p.id
-              LEFT JOIN users u ON t.performed_by = u.id
-              WHERE t.serial_numbers_json IS NOT NULL AND t.serial_numbers_json != ''
-              ORDER BY t.created_at DESC
-              LIMIT 150
-            `
-          : await sql`
-              SELECT t.*, p.name as product_name, p.sku, u.username as user_name
-              FROM inventory_transactions t
-              LEFT JOIN products p ON t.product_id = p.id
-              LEFT JOIN users u ON t.performed_by = u.id
-              WHERE t.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1} AND t.serial_numbers_json IS NOT NULL AND t.serial_numbers_json != ''
-              ORDER BY t.created_at DESC
-              LIMIT 150
-            `;
-        return res.status(200).json({
-          success: true,
-          report: "serial-history",
-          summary: { total_serial_logs: rows.length },
-          data: rows
-        });
+        const rows = await sql`
+          SELECT t.*, p.name as product_name, p.sku, u.username as user_name
+          FROM inventory_transactions t
+          LEFT JOIN products p ON t.product_id = p.id
+          LEFT JOIN users u ON t.performed_by = u.id
+          WHERE (${isAll} OR t.company_id = ${cId})
+            AND t.serial_numbers_json IS NOT NULL AND t.serial_numbers_json != ''
+          ORDER BY t.created_at DESC
+          LIMIT 500
+        `;
+        return filterAndPaginateReport(rows, (list) => ({ total_serial_logs: list.length }));
       }
 
       else if (type === "stock-adjustments") {
-        const rows = isAll
-          ? await sql`
-              SELECT t.*, p.name as product_name, p.sku, u.username as user_name, c.name as company_name
-              FROM inventory_transactions t
-              LEFT JOIN products p ON t.product_id = p.id
-              LEFT JOIN users u ON t.performed_by = u.id
-              LEFT JOIN companies c ON t.company_id = c.id
-              WHERE t.transaction_type IN ('adjustment', 'correction', 'manual', 'waste', 'loss', 'damage') OR t.reference_type = 'adjustment'
-              ORDER BY t.created_at DESC
-            `
-          : await sql`
-              SELECT t.*, p.name as product_name, p.sku, u.username as user_name, c.name as company_name
-              FROM inventory_transactions t
-              LEFT JOIN products p ON t.product_id = p.id
-              LEFT JOIN users u ON t.performed_by = u.id
-              LEFT JOIN companies c ON t.company_id = c.id
-              WHERE t.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-                AND (t.transaction_type IN ('adjustment', 'correction', 'manual', 'waste', 'loss', 'damage') OR t.reference_type = 'adjustment')
-              ORDER BY t.created_at DESC
-            `;
-        let netAdjustedQty = 0;
-        rows.forEach(r => netAdjustedQty += (r.quantity || 0));
-        return res.status(200).json({
-          success: true,
-          report: "stock-adjustments",
-          summary: { total_adjustment_entries: rows.length, net_adjusted_quantity: netAdjustedQty },
-          data: rows
+        const rows = await sql`
+          SELECT t.*, p.name as product_name, p.sku, u.username as user_name, c.name as company_name
+          FROM inventory_transactions t
+          LEFT JOIN products p ON t.product_id = p.id
+          LEFT JOIN users u ON t.performed_by = u.id
+          LEFT JOIN companies c ON t.company_id = c.id
+          WHERE (${isAll} OR t.company_id = ${cId})
+            AND (t.transaction_type IN ('adjustment', 'correction', 'manual', 'waste', 'loss', 'damage') OR t.reference_type = 'adjustment')
+          ORDER BY t.created_at DESC
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let netAdjustedQty = 0;
+          list.forEach(r => netAdjustedQty += (r.quantity || 0));
+          return { total_adjustment_entries: list.length, net_adjusted_quantity: netAdjustedQty };
         });
       }
 
       else if (type === "dead-slow-stock") {
-        const rows = isAll
-          ? await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-                     (p.current_stock * p.purchase_rate) as tied_capital,
-                     (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) as last_movement_date
-              FROM products p
-              LEFT JOIN dealers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true AND p.current_stock > 0
-                AND (
-                  (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) IS NULL
-                  OR (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) < NOW() - INTERVAL '1 day' * ${daysThreshold}
-                )
-              ORDER BY tied_capital DESC
-            `
-          : await sql`
-              SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-                     (p.current_stock * p.purchase_rate) as tied_capital,
-                     (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) as last_movement_date
-              FROM products p
-              LEFT JOIN dealers v ON p.supplier_id = v.id
-              LEFT JOIN companies c ON p.company_id = c.id
-              WHERE p.is_active = true AND p.current_stock > 0 AND p.company_id = ${safeInt(compQuery) || safeInt(user.company_id) || 1}
-                AND (
-                  (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) IS NULL
-                  OR (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) < NOW() - INTERVAL '1 day' * ${daysThreshold}
-                )
-              ORDER BY tied_capital DESC
-            `;
-        let totalTiedCapital = 0, totalSlowStockUnits = 0;
-        rows.forEach(r => {
-          totalTiedCapital += parseFloat(r.tied_capital || 0);
-          totalSlowStockUnits += (r.current_stock || 0);
-        });
-        return res.status(200).json({
-          success: true,
-          report: "dead-slow-stock",
-          summary: { total_dead_skus: rows.length, total_slow_units: totalSlowStockUnits, total_tied_capital: totalTiedCapital, days_threshold: daysThreshold },
-          data: rows
+        const rows = await sql`
+          SELECT p.id, p.sku, p.name, p.brand, p.model, p.current_stock, p.purchase_rate,
+                 v.legal_name as supplier_name, c.name as company_name,
+                 (p.current_stock * p.purchase_rate) as tied_capital,
+                 (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) as last_movement_date
+          FROM products p
+          LEFT JOIN dealers v ON p.supplier_id = v.id
+          LEFT JOIN companies c ON p.company_id = c.id
+          WHERE p.is_active = true AND p.current_stock > 0 AND (${isAll} OR p.company_id = ${cId})
+            AND (
+              (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) IS NULL
+              OR (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) < NOW() - INTERVAL '1 day' * ${daysThreshold}
+            )
+          ORDER BY tied_capital DESC
+        `;
+        return filterAndPaginateReport(rows, (list) => {
+          let totalTiedCapital = 0, totalSlowStockUnits = 0;
+          list.forEach(r => {
+            totalTiedCapital += parseFloat(r.tied_capital || 0);
+            totalSlowStockUnits += (r.current_stock || 0);
+          });
+          return { total_dead_skus: list.length, total_slow_units: totalSlowStockUnits, total_tied_capital: totalTiedCapital, days_threshold: daysThreshold };
         });
       }
 

@@ -290,38 +290,36 @@ async function loadEmployeesSubTab() {
   `;
 
   let empList = [];
+  let empTableLoader = null;
 
   async function fetchEmployees() {
-    try {
-      const res = await fetch(`${API_BASE}/employees?action=list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      empList = data.employees || [];
-      if (!isSuperAdmin) {
-        empList = empList.filter(e => {
-          const nm = String(e.name || "").toLowerCase().trim();
-          const dp = String(e.department || "").toLowerCase().trim();
-          return nm !== "superadmin" && dp !== "superadmin";
-        });
-      }
-
-      const tbody = document.getElementById("empTableBody");
-      if (!tbody) return;
-      if (empList.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No employees found. Click + Add Employee above.</td></tr>`;
-        if (document.getElementById("empInfo")) document.getElementById("empInfo").innerHTML = "";
-        if (document.getElementById("empPagination")) document.getElementById("empPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: empList,
+    if (!empTableLoader) {
+      empTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "empTableBody",
         paginationContainer: "empPagination",
         infoContainer: "empInfo",
+        emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text3);">No employees found. Click + Add Employee above.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/employees?action=list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load employees");
+          let list = data.employees || [];
+          if (!isSuperAdmin) {
+            list = list.filter(e => {
+              const nm = String(e.name || "").toLowerCase().trim();
+              const dp = String(e.department || "").toLowerCase().trim();
+              return nm !== "superadmin" && dp !== "superadmin";
+            });
+          }
+          return {
+            items: list,
+            total: data.pagination?.total ?? list.length
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          empList = items || [];
+        },
         renderRow: (e) => {
           const deptStr = (e.department || '').toLowerCase().trim();
           const desigStr = (e.designation || '').toLowerCase().trim();
@@ -380,7 +378,8 @@ async function loadEmployeesSubTab() {
             </tr>
           `;
         },
-        onRender: () => {
+        onRender: (pageItems) => {
+          empList = pageItems || [];
           const tb = document.getElementById("empTableBody");
           if (!tb) return;
           tb.querySelectorAll(".editEmpBtn").forEach(btn => {
@@ -459,11 +458,9 @@ async function loadEmployeesSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch employees error: " + err.message, "error");
+    } else {
+      empTableLoader.reload(1);
     }
-
   }
 
   function openEditEmpModal(empObj) {
@@ -846,71 +843,49 @@ async function loadCustomersSubTab() {
   let allCustomersList = [];
   let sortKey = 'created_at';
   let sortDir = 'desc';
+  let custTableLoader = null;
+  let custSearchTimer = null;
+
+  function buildCustomersParams(extra = {}) {
+    const statusFilter = document.getElementById("custStatusFilter")?.value || "all";
+    const searchTerm = (document.getElementById("custSearchInp")?.value || "").trim();
+    const qs = new URLSearchParams({
+      action: "customers-list",
+      company_id: compId,
+      status: statusFilter,
+      sort_key: sortKey,
+      sort_dir: sortDir
+    });
+    if (searchTerm) qs.set("search", searchTerm);
+    Object.entries(extra).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) qs.set(k, String(v));
+    });
+    return qs.toString();
+  }
 
   async function fetchCustomers() {
-    try {
-      const res = await fetch(`${API_BASE}/employees?action=customers-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      allCustomersList = data.customers || [];
-      renderCustomersTable();
-    } catch (err) {
-      showToast("Fetch customers error: " + err.message, "error");
-    }
-  }
-
-  function getFilteredCustomers() {
-    const statusFilter = document.getElementById("custStatusFilter")?.value || "all";
-    const searchTerm = (document.getElementById("custSearchInp")?.value || "").toLowerCase().trim();
-
-    return allCustomersList.filter(c => {
-      if (statusFilter !== "all") {
-        const cStatus = (c.status || 'inquired').toLowerCase();
-        if (statusFilter === 'converted') {
-          if (!['converted', 'purchased', 'active'].includes(cStatus)) return false;
-        } else if (statusFilter === 'inactive') {
-          if (!['inactive', 'closed'].includes(cStatus)) return false;
-        } else {
-          if (cStatus !== statusFilter) return false;
-        }
-      }
-
-      if (!searchTerm) return true;
-
-      const compositeStr = [
-        c.name, c.phone, c.email, c.address, c.village, c.gstin,
-        c.status, c.sales_terms, c.company_name
-      ].map(v => (v || "").toLowerCase()).join(" ");
-
-      return compositeStr.includes(searchTerm);
-    });
-  }
-
-  function renderCustomersTable() {
-    const tbody = document.getElementById("custTableBody");
-    const pagEl = document.getElementById("custPagination");
-    const infoEl = document.getElementById("custInfo");
-    if (!tbody) return;
-
-    let filtered = getFilteredCustomers();
-    filtered = window.sortDataArray(filtered, sortKey, sortDir);
-
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;padding:20px;color:var(--text3);">No matching customers found.</td></tr>`;
-      if (infoEl) infoEl.innerHTML = "";
-      if (pagEl) pagEl.innerHTML = "";
-      return;
-    }
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: tbody,
-      paginationContainer: pagEl,
-      infoContainer: infoEl,
-      renderRow: (c) => `
+    if (!custTableLoader) {
+      custTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "custTableBody",
+        paginationContainer: "custPagination",
+        infoContainer: "custInfo",
+        emptyHtml: `<tr><td colspan="11" style="text-align:center;padding:20px;color:var(--text3);">No matching customers found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const qs = buildCustomersParams({ page, limit });
+          const res = await fetch(`${API_BASE}/employees?${qs}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load customers");
+          const rows = data.customers || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          allCustomersList = items || [];
+        },
+        renderRow: (c) => `
         <tr>
           <td style="font-weight:700;color:var(--text1);">${esc(c.name)}</td>
           <td><span class="badge badge-outline" style="font-weight:600;">${esc(c.company_name || 'Main')}</span></td>
@@ -929,183 +904,222 @@ async function loadCustomersSubTab() {
             </div>
           </td>
         </tr>
-      `
-    });
-
-    tbody.querySelectorAll(".editCustBtn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const cust = allCustomersList.find(x => x.id == btn.dataset.id);
-        if (cust) openAddCustomerModal(() => fetchCustomers(), cust);
-      });
-    });
-
-    tbody.querySelectorAll(".deleteCustBtn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const cust = allCustomersList.find(x => x.id == btn.dataset.id);
-        if (!confirm(`Are you sure you want to delete customer '${cust?.name || 'Item'}'?`)) return;
-        if (btn.disabled) return;
-        const origHtml = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
-        try {
-          const res = await fetch(`${API_BASE}/employees?action=customer-delete&id=${btn.dataset.id}`, {
-            method: "POST",
-            headers: authHeaders()
+      `,
+        onRender: (pageItems) => {
+          allCustomersList = pageItems || [];
+          const tbody = document.getElementById("custTableBody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".editCustBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const cust = allCustomersList.find(x => x.id == btn.dataset.id);
+              if (cust) openAddCustomerModal(() => fetchCustomers(), cust);
+            });
           });
-          const d = await res.json();
-          if (d.success) {
-            showToast(d.message || "Customer deleted", "success");
-            fetchCustomers();
-          } else {
-            showToast(d.error || "Failed to delete customer", "error");
-            btn.disabled = false;
-            btn.innerHTML = origHtml;
-          }
-        } catch (err) {
-          showToast("Delete customer error: " + err.message, "error");
-          btn.disabled = false;
-          btn.innerHTML = origHtml;
+
+          tbody.querySelectorAll(".deleteCustBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              const cust = allCustomersList.find(x => x.id == btn.dataset.id);
+              if (!confirm(`Are you sure you want to delete customer '${cust?.name || 'Item'}'?`)) return;
+              if (btn.disabled) return;
+              const origHtml = btn.innerHTML;
+              btn.disabled = true;
+              btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i>`;
+              try {
+                const res = await fetch(`${API_BASE}/employees?action=customer-delete&id=${btn.dataset.id}`, {
+                  method: "POST",
+                  headers: authHeaders()
+                });
+                const d = await res.json();
+                if (d.success) {
+                  showToast(d.message || "Customer deleted", "success");
+                  fetchCustomers();
+                } else {
+                  showToast(d.error || "Failed to delete customer", "error");
+                  btn.disabled = false;
+                  btn.innerHTML = origHtml;
+                }
+              } catch (err) {
+                showToast("Delete customer error: " + err.message, "error");
+                btn.disabled = false;
+                btn.innerHTML = origHtml;
+              }
+            });
+          });
         }
       });
-    });
+    } else {
+      custTableLoader.reload(1);
+    }
+  }
+
+  function renderCustomersTable() {
+    fetchCustomers();
   }
 
   // EXPORT EXCEL FUNCTION
-  function exportCustomersExcel() {
-    const list = getFilteredCustomers();
-    if (list.length === 0) return alert("No customers available to export.");
+  async function exportCustomersExcel() {
+    try {
+      const qs = buildCustomersParams({ limit: "all" });
+      const res = await fetch(`${API_BASE}/employees?${qs}`, { headers: authHeaders() });
+      const data = await res.json();
+      const list = (data && data.success) ? (data.customers || []) : [];
+      if (list.length === 0) return alert("No customers available to export.");
 
-    const statusFilterVal = document.getElementById("custStatusFilter")?.value || "all";
-    const statusText = statusFilterVal === "all" ? "All Statuses" : statusFilterVal;
+      const statusFilterVal = document.getElementById("custStatusFilter")?.value || "all";
+      const statusText = statusFilterVal === "all" ? "All Statuses" : statusFilterVal;
 
-    const headers = ["Customer Name", "Company Branch", "Phone / Cell", "Email", "Village / Address", "GSTIN", "Sales Pipeline Status", "Sales Terms", "Total Purchases", "Registered Date"];
-    
-    let csvContent = `Customer Directory Master Report\n`;
-    csvContent += `Filter Applied: Status=${statusText}, Total Records=${list.length}, Export Date=${new Date().toLocaleDateString()}\n\n`;
-    csvContent += headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
+      const headers = ["Customer Name", "Company Branch", "Phone / Cell", "Email", "Village / Address", "GSTIN", "Sales Pipeline Status", "Sales Terms", "Total Purchases", "Registered Date"];
+      
+      let csvContent = `Customer Directory Master Report\n`;
+      csvContent += `Filter Applied: Status=${statusText}, Total Records=${list.length}, Export Date=${new Date().toLocaleDateString()}\n\n`;
+      csvContent += headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
 
-    list.forEach(c => {
-      const row = [
-        c.name || '',
-        c.company_name || 'Main Company',
-        c.phone || '',
-        c.email || '',
-        c.address || '',
-        c.gstin || '',
-        c.status || 'inquired',
-        c.sales_terms || 'Immediate Cash',
-        c.total_purchases || 0,
-        formatDate(c.created_at)
-      ];
-      csvContent += row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",") + "\n";
-    });
+      list.forEach(c => {
+        const row = [
+          c.name || '',
+          c.company_name || 'Main Company',
+          c.phone || '',
+          c.email || '',
+          c.address || '',
+          c.gstin || '',
+          c.status || 'inquired',
+          c.sales_terms || 'Immediate Cash',
+          c.total_purchases || 0,
+          formatDate(c.created_at)
+        ];
+        csvContent += row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",") + "\n";
+      });
 
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `customers_report_${statusFilterVal}_${new Date().toISOString().slice(0,10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    if (typeof showToast === "function") showToast("Customer directory exported to Excel CSV!", "success");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `customers_report_${statusFilterVal}_${new Date().toISOString().slice(0,10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      if (typeof showToast === "function") showToast("Customer directory exported to Excel CSV!", "success");
+    } catch (err) {
+      showToast("Export error: " + err.message, "error");
+    }
   }
 
   // EXPORT PDF / PRINT FUNCTION
-  function exportCustomersPdf() {
-    const list = getFilteredCustomers();
-    if (list.length === 0) return alert("No customers available to print/export.");
+  async function exportCustomersPdf() {
+    try {
+      const qs = buildCustomersParams({ limit: "all" });
+      const res = await fetch(`${API_BASE}/employees?${qs}`, { headers: authHeaders() });
+      const data = await res.json();
+      const list = (data && data.success) ? (data.customers || []) : [];
+      if (list.length === 0) return alert("No customers available to print/export.");
 
-    const statusFilterVal = document.getElementById("custStatusFilter")?.value || "all";
-    const statusText = statusFilterVal === "all" ? "All Statuses" : statusFilterVal;
+      const statusFilterVal = document.getElementById("custStatusFilter")?.value || "all";
+      const statusText = statusFilterVal === "all" ? "All Statuses" : statusFilterVal;
 
-    const printWin = window.open("", "_blank", "width=900,height=950");
-    if (!printWin) return alert("Please allow popups to export PDF.");
+      const printWin = window.open("", "_blank", "width=900,height=950");
+      if (!printWin) return alert("Please allow popups to export PDF.");
 
-    const rowsHtml = list.map((c, idx) => `
-      <tr>
-        <td style="text-align:center;">${idx + 1}</td>
-        <td style="font-weight:bold;">${esc(c.name)}</td>
-        <td>${esc(c.company_name || 'Main')}</td>
-        <td style="font-weight:bold;">${esc(c.phone || '—')}</td>
-        <td>${esc(c.email || '—')}</td>
-        <td>${esc(c.address || '—')}</td>
-        <td>${esc(c.gstin || 'N/A')}</td>
-        <td><span style="font-weight:bold;text-transform:capitalize;">${esc(c.status || 'inquired')}</span></td>
-        <td>${esc(c.sales_terms || 'Immediate Cash')}</td>
-        <td style="text-align:center;font-weight:bold;">${c.total_purchases || 0}</td>
-        <td>${formatDate(c.created_at)}</td>
-      </tr>
-    `).join("");
+      const rowsHtml = list.map((c, idx) => `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td style="font-weight:bold;">${esc(c.name)}</td>
+          <td>${esc(c.company_name || 'Main')}</td>
+          <td style="font-weight:bold;">${esc(c.phone || '—')}</td>
+          <td>${esc(c.email || '—')}</td>
+          <td>${esc(c.address || '—')}</td>
+          <td>${esc(c.gstin || 'N/A')}</td>
+          <td><span style="font-weight:bold;text-transform:capitalize;">${esc(c.status || 'inquired')}</span></td>
+          <td>${esc(c.sales_terms || 'Immediate Cash')}</td>
+          <td style="text-align:center;font-weight:bold;">${c.total_purchases || 0}</td>
+          <td>${formatDate(c.created_at)}</td>
+        </tr>
+      `).join("");
 
-    const html = `
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Customer Directory Master - ${statusText}</title>
-        <style>
-          @page { size: A4 landscape; margin: 10mm; }
-          body { font-family: 'Arial', sans-serif; font-size: 11.5px; color: #000; padding: 15px; }
-          .header { border-bottom: 2px solid #1e293b; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
-          .title { font-size: 18px; font-weight: 900; color: #0f172a; text-transform: uppercase; }
-          .meta { font-size: 11px; color: #475569; margin-bottom: 12px; background: #f8fafc; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0; }
-          table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-          th, td { border: 1px solid #cbd5e1; padding: 6px 8px; font-size: 11px; }
-          th { background: #f1f5f9; text-align: left; font-weight: bold; }
-          @media print { .no-print { display: none !important; } }
-        </style>
-      </head>
-      <body>
-        <div class="no-print" style="margin-bottom:12px;text-align:right;">
-          <button onclick="window.print()" style="background:#2563eb;color:#fff;border:none;padding:8px 18px;border-radius:6px;font-weight:bold;cursor:pointer;">📄 Save / Print PDF</button>
-        </div>
-        <div class="header">
-          <div>
-            ${window.renderPrintCompanyBlock(null, `
-              <div class="title">Customer Directory Master</div>
-              <div style="font-size:12px;color:#475569;">Business ERP Sales &amp; Pipeline Report</div>
-            `, { size: 46 })}
+      const html = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <title>Customer Directory Master - ${statusText}</title>
+          <style>
+            @page { size: A4 landscape; margin: 10mm; }
+            body { font-family: 'Arial', sans-serif; font-size: 11.5px; color: #000; padding: 15px; }
+            .header { border-bottom: 2px solid #1e293b; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+            .title { font-size: 18px; font-weight: 900; color: #0f172a; text-transform: uppercase; }
+            .meta { font-size: 11px; color: #475569; margin-bottom: 12px; background: #f8fafc; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0; }
+            table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+            th, td { border: 1px solid #cbd5e1; padding: 6px 8px; font-size: 11px; }
+            th { background: #f1f5f9; text-align: left; font-weight: bold; }
+            @media print { .no-print { display: none !important; } }
+          </style>
+        </head>
+        <body>
+          <div class="no-print" style="margin-bottom:12px;text-align:right;">
+            <button onclick="window.print()" style="background:#2563eb;color:#fff;border:none;padding:8px 18px;border-radius:6px;font-weight:bold;cursor:pointer;">📄 Save / Print PDF</button>
           </div>
-          <div style="text-align:right;font-weight:bold;">
-            Export Date: ${new Date().toLocaleDateString()}
+          <div class="header">
+            <div>
+              ${window.renderPrintCompanyBlock(null, `
+                <div class="title">Customer Directory Master</div>
+                <div style="font-size:12px;color:#475569;">Business ERP Sales &amp; Pipeline Report</div>
+              `, { size: 46 })}
+            </div>
+            <div style="text-align:right;font-weight:bold;">
+              Export Date: ${new Date().toLocaleDateString()}
+            </div>
           </div>
-        </div>
 
-        <div class="meta">
-          <strong>Filter Status:</strong> ${statusText} &nbsp;|&nbsp; 
-          <strong>Total Customers:</strong> ${list.length} &nbsp;|&nbsp; 
-          <strong>Report Scope:</strong> Active Customer List
-        </div>
+          <div class="meta">
+            <strong>Filter Status:</strong> ${statusText} &nbsp;|&nbsp; 
+            <strong>Total Customers:</strong> ${list.length} &nbsp;|&nbsp; 
+            <strong>Report Scope:</strong> Active Customer List
+          </div>
 
-        <table>
-          <thead>
-            <tr>
-              <th style="width:25px;text-align:center;">#</th>
-              <th>Customer Name</th>
-              <th>Company</th>
-              <th>Phone</th>
-              <th>Email</th>
-              <th>Village / Address</th>
-              <th>GSTIN</th>
-              <th>Sales Pipeline Status</th>
-              <th>Sales Terms</th>
-              <th style="text-align:center;">Purchases</th>
-              <th>Registered Date</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rowsHtml}
-          </tbody>
-        </table>
-      </body>
-      </html>
-    `;
+          <table>
+            <thead>
+              <tr>
+                <th style="width:25px;text-align:center;">#</th>
+                <th>Customer Name</th>
+                <th>Company</th>
+                <th>Phone</th>
+                <th>Email</th>
+                <th>Village / Address</th>
+                <th>GSTIN</th>
+                <th>Sales Pipeline Status</th>
+                <th>Sales Terms</th>
+                <th style="text-align:center;">Purchases</th>
+                <th>Registered Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </body>
+        </html>
+      `;
 
-    printWin.document.write(html);
-    printWin.document.close();
+      printWin.document.write(html);
+      printWin.document.close();
+    } catch (err) {
+      showToast("Print/PDF error: " + err.message, "error");
+    }
   }
 
-  on("custStatusFilter", "change", () => renderCustomersTable());
-  on("custSearchInp", "input", () => renderCustomersTable());
+  on("custStatusFilter", "change", () => fetchCustomers());
+  on("custSearchInp", "input", () => {
+    clearTimeout(custSearchTimer);
+    custSearchTimer = setTimeout(() => fetchCustomers(), 280);
+  });
+
+  if (typeof window.attachTableSorting === "function") {
+    const custTbl = document.getElementById("custTableBody")?.closest("table");
+    if (custTbl) {
+      window.attachTableSorting(custTbl, (key, dir) => {
+        sortKey = key;
+        sortDir = dir;
+        fetchCustomers();
+      });
+    }
+  }
 
   on("exportCustExcelBtn", "click", () => exportCustomersExcel());
   on("exportCustPdfBtn", "click", () => exportCustomersPdf());
@@ -1155,28 +1169,26 @@ async function loadFinancersSubTab() {
     </div>
   `;
 
+  let financerTableLoader = null;
+
   async function fetchFinancers() {
-    try {
-      const res = await fetch(`${API_BASE}/employees?action=financers-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      const tbody = document.getElementById("financerTableBody");
-      if (!tbody) return;
-      if (data.financers.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No financers registered yet. Click + Add New Financer above.</td></tr>`;
-        if (document.getElementById("financerInfo")) document.getElementById("financerInfo").innerHTML = "";
-        if (document.getElementById("financerPagination")) document.getElementById("financerPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: data.financers,
+    if (!financerTableLoader) {
+      financerTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "financerTableBody",
         paginationContainer: "financerPagination",
         infoContainer: "financerInfo",
+        emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No financers registered yet. Click + Add New Financer above.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const res = await fetch(`${API_BASE}/employees?action=financers-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load financers");
+          const rows = data.financers || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
         renderRow: (f) => `
         <tr>
           <td style="font-weight:600;color:var(--text1);">${esc(f.name)}</td>
@@ -1189,9 +1201,8 @@ async function loadFinancersSubTab() {
         </tr>
       `
       });
-
-    } catch (err) {
-      showToast("Fetch financers error: " + err.message, "error");
+    } else {
+      financerTableLoader.reload(1);
     }
   }
 
@@ -1633,123 +1644,111 @@ async function loaddealersSubTab() {
     });
   }
 
+  let dealerTableLoader = null;
+  let dealerSearchTimer = null;
+
   function renderDealersTable() {
-    const tbody = document.getElementById("dealerTableBody");
-    if (!tbody) return;
-
-    const query = (document.getElementById("dealerSearchInp")?.value || "").toLowerCase().trim();
-    const filtered = allDealersData.filter(v => {
-      if (!query) return true;
-      const haystack = [
-        v.legal_name,
-        v.trade_name,
-        v.gstin,
-        v.pan,
-        v.contact_person,
-        v.phone,
-        v.company_name,
-        v.bank_name,
-        v.bank_account_no,
-        v.credit_terms,
-        v.opening_balance_type
-      ].map(x => (x || "").toLowerCase()).join(" ");
-      return haystack.includes(query);
-    });
-
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">${query ? `No dealers matching "<strong>${esc(query)}</strong>".` : 'No dealers found. Click + Add Dealer above.'}</td></tr>`;
-      if (document.getElementById("dealerInfo")) document.getElementById("dealerInfo").innerHTML = "";
-      if (document.getElementById("dealerPagination")) document.getElementById("dealerPagination").innerHTML = "";
-      return;
-    }
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "dealerTableBody",
-      paginationContainer: "dealerPagination",
-      infoContainer: "dealerInfo",
-      renderRow: (v) => {
-        const bankStr = (v.bank_name || v.bank_account_no) ? `${esc(v.bank_name || 'Bank')}<br><small class="text-muted">A/C: ${esc(v.bank_account_no || '—')}</small>${v.bank_ifsc ? `<br><small class="text-muted">IFSC: ${esc(v.bank_ifsc)}</small>` : ''}` : '—';
-        
-        const creditStr = (v.credit_limit || v.credit_period_days || v.credit_terms) ? `
-          <div><strong>Limit:</strong> ₹${parseFloat(v.credit_limit || 0).toLocaleString('en-IN')}</div>
-          <div style="font-size:11px;color:var(--text2);">${v.credit_period_days ? `${v.credit_period_days} Days Net` : ''} ${v.credit_interest_rate ? `(${v.credit_interest_rate}% p.a.)` : ''}</div>
-          ${v.credit_terms ? `<div style="font-size:11px;color:var(--text3);">${esc(v.credit_terms)}</div>` : ''}
-        ` : '—';
-
-        const obTypeBadge = v.opening_balance_type === 'Receivable' ? 'badge-success' : 'badge-warning';
-        const obStr = (v.opening_balance && parseFloat(v.opening_balance) !== 0) ? `
-          <div><strong>₹${parseFloat(v.opening_balance).toLocaleString('en-IN')}</strong></div>
-          <div><span class="badge ${obTypeBadge}" style="font-size:10px;">${esc(v.opening_balance_type || 'Payable')}</span></div>
-          ${v.opening_balance_date ? `<div style="font-size:11px;color:var(--text3);">${v.opening_balance_date}</div>` : ''}
-        ` : '<span class="text-muted">₹0.00</span>';
-
-        const docBtn = (v.has_opening_doc || v.opening_balance_doc) ? `
-          <button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/employees?action=view-doc&type=dealer&id=${v.id}', 'Dealer_Opening_Doc_${v.id}')" style="padding:2px 6px;font-size:11px;" title="View Opening Balance Proof Document">📄 View Doc</button>
-        ` : '<span class="text-muted" style="font-size:11px;">No Doc</span>';
-
-        const isSharedDealer = v.share_across_branches !== false;
-        const dealerScopeBadge = isSharedDealer
-          ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-size:9.5px;padding:1px 6px;">🔗 Shared Branches</span>`
-          : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:9.5px;padding:1px 6px;">📍 Branch Only</span>`;
-
-        return `
-          <tr>
-            <td>
-              <strong style="color:var(--text1);">${esc(v.legal_name)}</strong>
-              ${v.trade_name ? `<br><small class="text-muted">${esc(v.trade_name)}</small>` : ''}
-              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">
-                <span class="badge badge-outline" style="font-size:10px;">${esc(v.company_name || 'Main')}</span>
-                ${dealerScopeBadge}
-              </div>
-            </td>
-            <td>${window.renderPartyOrdersBadge(v.total_orders || 0, v.fy_orders_count, 'Dealer')}</td>
-            <td>
-              <span class="badge badge-purple">${esc(v.gstin || 'N/A')}</span>
-              ${v.pan ? `<br><small class="text-muted">PAN: ${esc(v.pan)}</small>` : ''}
-            </td>
-            <td>
-              ${esc(v.contact_person || '—')}
-              ${v.phone ? `<br><small class="text-muted">📞 ${esc(v.phone)}</small>` : ''}
-            </td>
-            <td style="font-size:12px;">${bankStr}</td>
-            <td style="font-size:12px;">${creditStr}</td>
-            <td style="font-size:12px;">${obStr}</td>
-            <td>${docBtn}</td>
-            <td style="text-align:right;white-space:nowrap;">
-              <button class="btn btn-xs viewDealerLedgerBtn" data-id="${v.id}" title="View Dealer Ledger Statement" style="background:rgba(126,34,206,0.1);color:#7e22ce;border:1px solid rgba(126,34,206,0.3);font-weight:600;padding:2px 8px;"><i class="fas fa-book-open me-1"></i>📜 Ledger</button>
-              <button class="btn btn-xs btn-outline addDealerLedgerBtn" data-id="${v.id}" title="Add Ledger Entry" style="font-weight:600;padding:2px 8px;margin-left:4px;"><i class="fas fa-plus"></i> Entry</button>
-              ${canAddEditdealer ? `<button class="btn btn-xs btn-outline editdealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Edit Dealer">✏️ Edit</button>` : ''}
-              ${canAddEditdealer ? `<button class="btn btn-xs btn-outline forkDealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Create Separate Branch-Only Copy">📋 Branch Copy</button>` : ''}
-              ${canDeletedealer ? `<button class="btn btn-xs btn-danger deletedealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Delete Dealer">&times; Delete</button>` : ''}
-            </td>
-          </tr>
-        `;
-      },
-      onRender: () => {
-        attachDealerRowEvents();
-      }
-    });
-
-    attachDealerRowEvents();
+    fetchdealers();
   }
 
   async function fetchdealers() {
-    try {
-      const res = await fetch(`${API_BASE}/employees?action=dealers-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-      allDealersData = data.dealers || [];
-      renderDealersTable();
-    } catch (err) {
-      showToast("Fetch dealers error: " + err.message, "error");
+    if (!dealerTableLoader) {
+      dealerTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "dealerTableBody",
+        paginationContainer: "dealerPagination",
+        infoContainer: "dealerInfo",
+        emptyHtml: () => {
+          const query = (document.getElementById("dealerSearchInp")?.value || "").trim();
+          return `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">${query ? `No dealers matching "<strong>${esc(query)}</strong>".` : 'No dealers found. Click + Add Dealer above.'}</td></tr>`;
+        },
+        fetchPage: async (page, limit, signal) => {
+          const query = (document.getElementById("dealerSearchInp")?.value || "").trim();
+          const qs = new URLSearchParams({ action: "dealers-list", company_id: compId, page, limit });
+          if (query) qs.set("search", query);
+          const res = await fetch(`${API_BASE}/employees?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load dealers");
+          const rows = data.dealers || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          allDealersData = items || [];
+        },
+        renderRow: (v) => {
+          const bankStr = (v.bank_name || v.bank_account_no) ? `${esc(v.bank_name || 'Bank')}<br><small class="text-muted">A/C: ${esc(v.bank_account_no || '—')}</small>${v.bank_ifsc ? `<br><small class="text-muted">IFSC: ${esc(v.bank_ifsc)}</small>` : ''}` : '—';
+          
+          const creditStr = (v.credit_limit || v.credit_period_days || v.credit_terms) ? `
+            <div><strong>Limit:</strong> ₹${parseFloat(v.credit_limit || 0).toLocaleString('en-IN')}</div>
+            <div style="font-size:11px;color:var(--text2);">${v.credit_period_days ? `${v.credit_period_days} Days Net` : ''} ${v.credit_interest_rate ? `(${v.credit_interest_rate}% p.a.)` : ''}</div>
+            ${v.credit_terms ? `<div style="font-size:11px;color:var(--text3);">${esc(v.credit_terms)}</div>` : ''}
+          ` : '—';
+
+          const obTypeBadge = v.opening_balance_type === 'Receivable' ? 'badge-success' : 'badge-warning';
+          const obStr = (v.opening_balance && parseFloat(v.opening_balance) !== 0) ? `
+            <div><strong>₹${parseFloat(v.opening_balance).toLocaleString('en-IN')}</strong></div>
+            <div><span class="badge ${obTypeBadge}" style="font-size:10px;">${esc(v.opening_balance_type || 'Payable')}</span></div>
+            ${v.opening_balance_date ? `<div style="font-size:11px;color:var(--text3);">${v.opening_balance_date}</div>` : ''}
+          ` : '<span class="text-muted">₹0.00</span>';
+
+          const docBtn = (v.has_opening_doc || v.opening_balance_doc) ? `
+            <button type="button" class="btn btn-xs btn-outline" onclick="window.openSecureErpDocument('${API_BASE}/employees?action=view-doc&type=dealer&id=${v.id}', 'Dealer_Opening_Doc_${v.id}')" style="padding:2px 6px;font-size:11px;" title="View Opening Balance Proof Document">📄 View Doc</button>
+          ` : '<span class="text-muted" style="font-size:11px;">No Doc</span>';
+
+          const isSharedDealer = v.share_across_branches !== false;
+          const dealerScopeBadge = isSharedDealer
+            ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;font-size:9.5px;padding:1px 6px;">🔗 Shared Branches</span>`
+            : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-size:9.5px;padding:1px 6px;">📍 Branch Only</span>`;
+
+          return `
+            <tr>
+              <td>
+                <strong style="color:var(--text1);">${esc(v.legal_name)}</strong>
+                ${v.trade_name ? `<br><small class="text-muted">${esc(v.trade_name)}</small>` : ''}
+                <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">
+                  <span class="badge badge-outline" style="font-size:10px;">${esc(v.company_name || 'Main')}</span>
+                  ${dealerScopeBadge}
+                </div>
+              </td>
+              <td>${window.renderPartyOrdersBadge(v.total_orders || 0, v.fy_orders_count, 'Dealer')}</td>
+              <td>
+                <span class="badge badge-purple">${esc(v.gstin || 'N/A')}</span>
+                ${v.pan ? `<br><small class="text-muted">PAN: ${esc(v.pan)}</small>` : ''}
+              </td>
+              <td>
+                ${esc(v.contact_person || '—')}
+                ${v.phone ? `<br><small class="text-muted">📞 ${esc(v.phone)}</small>` : ''}
+              </td>
+              <td style="font-size:12px;">${bankStr}</td>
+              <td style="font-size:12px;">${creditStr}</td>
+              <td style="font-size:12px;">${obStr}</td>
+              <td>${docBtn}</td>
+              <td style="text-align:right;white-space:nowrap;">
+                <button class="btn btn-xs viewDealerLedgerBtn" data-id="${v.id}" title="View Dealer Ledger Statement" style="background:rgba(126,34,206,0.1);color:#7e22ce;border:1px solid rgba(126,34,206,0.3);font-weight:600;padding:2px 8px;"><i class="fas fa-book-open me-1"></i>📜 Ledger</button>
+                <button class="btn btn-xs btn-outline addDealerLedgerBtn" data-id="${v.id}" title="Add Ledger Entry" style="font-weight:600;padding:2px 8px;margin-left:4px;"><i class="fas fa-plus"></i> Entry</button>
+                ${canAddEditdealer ? `<button class="btn btn-xs btn-outline editdealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Edit Dealer">✏️ Edit</button>` : ''}
+                ${canAddEditdealer ? `<button class="btn btn-xs btn-outline forkDealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Create Separate Branch-Only Copy">📋 Branch Copy</button>` : ''}
+                ${canDeletedealer ? `<button class="btn btn-xs btn-danger deletedealerBtn" data-id="${v.id}" style="padding:2px 8px;margin-left:4px;" title="Delete Dealer">&times; Delete</button>` : ''}
+              </td>
+            </tr>
+          `;
+        },
+        onRender: (pageItems) => {
+          allDealersData = pageItems || [];
+          attachDealerRowEvents();
+        }
+      });
+    } else {
+      dealerTableLoader.reload(1);
     }
   }
 
   on("dealerSearchInp", "input", () => {
-    renderDealersTable();
+    clearTimeout(dealerSearchTimer);
+    dealerSearchTimer = setTimeout(() => fetchdealers(), 280);
   });
 
   on("addDealerLedgerHeaderBtn", "click", () => {
@@ -2081,181 +2080,161 @@ async function loadAttendanceSubTab() {
     `;
   }
 
-  function renderSummaryTable() {
-    const tbody = document.getElementById("attSummaryTableBody");
-    if (!tbody) return;
-
-    if (attSummaryFilteredData.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="${isSuperAdmin ? 8 : 7}" style="text-align:center; padding:24px; color:var(--text3);">No employee records found matching your filters.</td></tr>`;
-      const pag = document.getElementById("attSummaryPagination");
-      if (pag) pag.innerHTML = "";
-      const info = document.getElementById("attSummaryInfo");
-      if (info) info.innerHTML = "";
-      return;
-    }
-
-    window.renderPaginatedTable({
-      data: attSummaryFilteredData,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "attSummaryTableBody",
-      paginationContainer: "attSummaryPagination",
-      infoContainer: "attSummaryInfo",
-      renderRow: (item) => {
-        const empId = item.employee_id;
-        const empName = item.employee_name || "Employee";
-        const isSelfRow = (
-          (loggedUser.employee_id && (empId == loggedUser.employee_id)) ||
-          (item.user_id && (item.user_id == loggedUser.id)) ||
-          (loggedUser.username && empName && empName.toLowerCase().trim() === loggedUser.username.toLowerCase().trim())
-        );
-
-        let pctBadge = `<span class="badge badge-neutral" style="font-size:12px; padding:4px 8px; color:var(--text3);">No logs</span>`;
-        if (item.total_marked_days > 0 && item.attendance_percentage !== null) {
-          const pct = item.attendance_percentage;
-          const bg = pct >= 90 ? 'rgba(16, 185, 129, 0.12)' : (pct >= 75 ? 'rgba(245, 158, 11, 0.12)' : 'rgba(239, 68, 68, 0.12)');
-          const col = pct >= 90 ? '#059669' : (pct >= 75 ? '#d97706' : '#dc2626');
-          const bdr = pct >= 90 ? 'rgba(16, 185, 129, 0.3)' : (pct >= 75 ? 'rgba(245, 158, 11, 0.3)' : 'rgba(239, 68, 68, 0.3)');
-          pctBadge = `<span class="badge" style="font-weight:700; font-size:12px; padding:4px 8px; background:${bg}; color:${col}; border:1px solid ${bdr};">${pct}%</span>`;
-        }
-
-        return `
-          <tr>
-            <td style="font-weight:600; color:var(--text1);">
-              <div>${esc(empName)}</div>
-              <div style="font-size:11px; color:var(--text3); font-weight:normal;">${esc(item.employee_code || '')}</div>
-              ${isSelfRow ? `<span class="badge badge-neutral" style="font-size:10px; margin-top:2px; padding:1px 6px;">🔒 You</span>` : ''}
-            </td>
-            <td>
-              <span class="badge badge-neutral" style="font-weight:500;">${esc(item.department || 'General')}</span>
-            </td>
-            ${isSuperAdmin ? `
-              <td>
-                <span class="badge badge-outline" style="font-size:11px;">${esc(item.company_name || 'Main')}</span>
-              </td>
-            ` : ''}
-            <td style="text-align:center;">
-              <span class="badge badge-success" style="font-weight:700; font-size:12px; padding:4px 8px;">
-                ${item.present_days} Days
-              </span>
-              ${item.late_days > 0 ? `<div style="font-size:10px; color:var(--text3); margin-top:2px;">(${item.late_days} late)</div>` : ''}
-            </td>
-            <td style="text-align:center;">
-              <span class="badge ${item.absent_days > 0 ? 'badge-danger' : 'badge-neutral'}" style="font-weight:700; font-size:12px; padding:4px 8px;">
-                ${item.absent_days} Days
-              </span>
-            </td>
-            <td style="text-align:center;">
-              <span class="badge ${item.leaves_count > 0 ? 'badge-warning' : 'badge-neutral'}" style="font-weight:700; font-size:12px; padding:4px 8px;">
-                ${item.leaves_count} Days
-              </span>
-            </td>
-            <td style="text-align:center;">
-              ${pctBadge}
-            </td>
-            <td>
-              ${formatAbsentDatesBadges(item.absent_dates, item.total_marked_days)}
-            </td>
-          </tr>
-        `;
-      }
-    });
-  }
+  let attSummaryLoader = null;
+  let attSummarySearchTimer = null;
+  let attTableLoader = null;
 
   function applySummaryFilter() {
-    const q = (document.getElementById("attSummarySearchInput")?.value || "").toLowerCase().trim();
-    if (!q) {
-      attSummaryFilteredData = [...attSummaryAllData];
-    } else {
-      attSummaryFilteredData = attSummaryAllData.filter(s => {
-        const name = (s.employee_name || "").toLowerCase();
-        const code = (s.employee_code || "").toLowerCase();
-        const dept = (s.department || "").toLowerCase();
-        const comp = (s.company_name || "").toLowerCase();
-        return name.includes(q) || code.includes(q) || dept.includes(q) || comp.includes(q);
-      });
-    }
-    renderSummaryTable();
+    fetchAttMonthlySummary();
   }
 
   async function fetchAttMonthlySummary() {
-    const monthEl = document.getElementById("attSummaryMonthSelect");
-    const selMonth = monthEl ? monthEl.value : today().slice(0, 7);
-    const compFilterEl = document.getElementById("attSummaryCompanyFilter");
-    const targetComp = isSuperAdmin ? (compFilterEl ? compFilterEl.value : compId) : compId;
+    if (!attSummaryLoader) {
+      attSummaryLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "attSummaryTableBody",
+        paginationContainer: "attSummaryPagination",
+        infoContainer: "attSummaryInfo",
+        emptyHtml: `<tr><td colspan="${isSuperAdmin ? 8 : 7}" style="text-align:center; padding:24px; color:var(--text3);">No employee records found matching your filters.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const monthEl = document.getElementById("attSummaryMonthSelect");
+          const selMonth = monthEl ? monthEl.value : today().slice(0, 7);
+          const compFilterEl = document.getElementById("attSummaryCompanyFilter");
+          const targetComp = isSuperAdmin ? (compFilterEl ? compFilterEl.value : compId) : compId;
+          const q = (document.getElementById("attSummarySearchInput")?.value || "").trim();
 
-    const tbody = document.getElementById("attSummaryTableBody");
-    if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="${isSuperAdmin ? 8 : 7}" style="text-align:center; padding:24px;"><div class="spinner"></div> Calculating monthly attendance summary...</td></tr>`;
-    }
+          const qs = new URLSearchParams({
+            action: "monthly-summary",
+            month: selMonth,
+            company_id: targetComp,
+            page,
+            limit
+          });
+          if (q) qs.set("search", q);
 
-    try {
-      const res = await fetch(`${API_BASE}/attendance?action=monthly-summary&month=${selMonth}&company_id=${targetComp}`, {
-        headers: authHeaders()
+          const res = await fetch(`${API_BASE}/attendance?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load summary");
+          const rows = data.summary || [];
+          attSummaryAllData = rows;
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            stats: data.stats || null
+          };
+        },
+        onDataLoaded: (meta) => {
+          if (meta && meta.stats) renderSummaryStats(meta.stats);
+        },
+        renderRow: (item) => {
+          const empId = item.employee_id;
+          const empName = item.employee_name || "Employee";
+          const isSelfRow = (
+            (loggedUser.employee_id && (empId == loggedUser.employee_id)) ||
+            (item.user_id && (item.user_id == loggedUser.id)) ||
+            (loggedUser.username && empName && empName.toLowerCase().trim() === loggedUser.username.toLowerCase().trim())
+          );
+
+          let pctBadge = `<span class="badge badge-neutral" style="font-size:12px; padding:4px 8px; color:var(--text3);">No logs</span>`;
+          if (item.total_marked_days > 0 && item.attendance_percentage !== null) {
+            const pct = item.attendance_percentage;
+            const bg = pct >= 90 ? 'rgba(16, 185, 129, 0.12)' : (pct >= 75 ? 'rgba(245, 158, 11, 0.12)' : 'rgba(239, 68, 68, 0.12)');
+            const col = pct >= 90 ? '#059669' : (pct >= 75 ? '#d97706' : '#dc2626');
+            const bdr = pct >= 90 ? 'rgba(16, 185, 129, 0.3)' : (pct >= 75 ? 'rgba(245, 158, 11, 0.3)' : 'rgba(239, 68, 68, 0.3)');
+            pctBadge = `<span class="badge" style="font-weight:700; font-size:12px; padding:4px 8px; background:${bg}; color:${col}; border:1px solid ${bdr};">${pct}%</span>`;
+          }
+
+          return `
+            <tr>
+              <td style="font-weight:600; color:var(--text1);">
+                <div>${esc(empName)}</div>
+                <div style="font-size:11px; color:var(--text3); font-weight:normal;">${esc(item.employee_code || '')}</div>
+                ${isSelfRow ? `<span class="badge badge-neutral" style="font-size:10px; margin-top:2px; padding:1px 6px;">🔒 You</span>` : ''}
+              </td>
+              <td>
+                <span class="badge badge-neutral" style="font-weight:500;">${esc(item.department || 'General')}</span>
+              </td>
+              ${isSuperAdmin ? `
+                <td>
+                  <span class="badge badge-outline" style="font-size:11px;">${esc(item.company_name || 'Main')}</span>
+                </td>
+              ` : ''}
+              <td style="text-align:center;">
+                <span class="badge badge-success" style="font-weight:700; font-size:12px; padding:4px 8px;">
+                  ${item.present_days} Days
+                </span>
+                ${item.late_days > 0 ? `<div style="font-size:10px; color:var(--text3); margin-top:2px;">(${item.late_days} late)</div>` : ''}
+              </td>
+              <td style="text-align:center;">
+                <span class="badge ${item.absent_days > 0 ? 'badge-danger' : 'badge-neutral'}" style="font-weight:700; font-size:12px; padding:4px 8px;">
+                  ${item.absent_days} Days
+                </span>
+              </td>
+              <td style="text-align:center;">
+                <span class="badge ${item.leaves_count > 0 ? 'badge-warning' : 'badge-neutral'}" style="font-weight:700; font-size:12px; padding:4px 8px;">
+                  ${item.leaves_count} Days
+                </span>
+              </td>
+              <td style="text-align:center;">
+                ${pctBadge}
+              </td>
+              <td>
+                ${formatAbsentDatesBadges(item.absent_dates, item.total_marked_days)}
+              </td>
+            </tr>
+          `;
+        }
       });
-      const data = await res.json();
-      if (!data.success) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="${isSuperAdmin ? 8 : 7}" style="text-align:center; padding:20px; color:var(--text3);">${esc(data.error || 'Failed to load summary')}</td></tr>`;
-        return;
-      }
-
-      attSummaryAllData = data.summary || [];
-      renderSummaryStats(data.stats);
-      applySummaryFilter();
-    } catch (err) {
-      console.error("fetchAttMonthlySummary error:", err);
-      if (tbody) tbody.innerHTML = `<tr><td colspan="${isSuperAdmin ? 8 : 7}" style="text-align:center; padding:20px; color:var(--danger, #ef4444);">Error loading summary: ${esc(err.message)}</td></tr>`;
+    } else {
+      attSummaryLoader.reload(1);
     }
   }
 
   async function fetchAtt() {
-    const selDate = document.getElementById("attDateSelect").value;
-    try {
-      const res = await fetch(`${API_BASE}/attendance?action=list&date=${selDate}&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      attEmployees = data.employees || data.attendance || [];
-      const loggedUser = getUser() || {};
-      const isSuperAdmin = loggedUser.role === "superadmin";
-
-      if (!isSuperAdmin) {
-        attEmployees = attEmployees.filter(e => {
-          const nm = String(e.employee_name || e.name || "").toLowerCase().trim();
-          const dp = String(e.department || "").toLowerCase().trim();
-          return nm !== "superadmin" && dp !== "superadmin";
-        });
-      }
-
-      const tbody = document.getElementById("attTableBody");
-      if (!tbody) return;
-
-      if (attEmployees.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No active employees found for attendance.</td></tr>`;
-        if (document.getElementById("attInfo")) document.getElementById("attInfo").innerHTML = "";
-        if (document.getElementById("attPagination")) document.getElementById("attPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: attEmployees,
+    if (!attTableLoader) {
+      attTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "attTableBody",
         paginationContainer: "attPagination",
         infoContainer: "attInfo",
+        emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No active employees found for attendance.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const selDate = document.getElementById("attDateSelect")?.value || today();
+          const res = await fetch(`${API_BASE}/attendance?action=list&date=${selDate}&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load attendance");
+          const activeUser = getUser() || {};
+          const superUser = activeUser.role === "superadmin";
+          let list = data.employees || data.attendance || [];
+          if (!superUser) {
+            list = list.filter(e => {
+              const nm = String(e.employee_name || e.name || "").toLowerCase().trim();
+              const dp = String(e.department || "").toLowerCase().trim();
+              return nm !== "superadmin" && dp !== "superadmin";
+            });
+          }
+          return {
+            items: list,
+            total: data.pagination?.total ?? list.length
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          attEmployees = items || [];
+        },
         renderRow: (e) => {
           const empId = e.employee_id || e.id;
           const empName = e.employee_name || e.name;
           const st = e.status || 'not_checked_in';
+          const activeUser = getUser() || {};
+          const superUser = activeUser.role === "superadmin";
 
           const isSelfRow = (
-            (loggedUser.employee_id && (empId == loggedUser.employee_id)) ||
-            (e.user_id && (e.user_id == loggedUser.id)) ||
-            (loggedUser.username && empName && empName.toLowerCase().trim() === loggedUser.username.toLowerCase().trim())
+            (activeUser.employee_id && (empId == activeUser.employee_id)) ||
+            (e.user_id && (e.user_id == activeUser.id)) ||
+            (activeUser.username && empName && empName.toLowerCase().trim() === activeUser.username.toLowerCase().trim())
           );
 
-          const canEdit = isSuperAdmin || !isSelfRow;
+          const canEdit = superUser || !isSelfRow;
           const disabledAttr = canEdit ? '' : 'disabled';
           const titleAttr = canEdit ? '' : 'title="Storeadmin and HR cannot edit their own attendance log. Only Superadmin can edit."';
 
@@ -2289,9 +2268,13 @@ async function loadAttendanceSubTab() {
             </tr>
           `;
         },
-        onRender: () => {
+        onRender: (pageItems) => {
+          attEmployees = pageItems || [];
+          const tbody = document.getElementById("attTableBody");
+          if (!tbody) return;
           tbody.querySelectorAll(".markUnexpLeaveBtn").forEach(btn => {
             btn.addEventListener("click", async () => {
+              const selDate = document.getElementById("attDateSelect")?.value || today();
               const empId = btn.dataset.empid;
               const empName = btn.dataset.empname || "Employee";
               if (!confirm(`Are you sure you want to record an Unexpected Leave for ${empName} on ${selDate}?`)) return;
@@ -2409,9 +2392,8 @@ async function loadAttendanceSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Attendance error: " + err.message, "error");
+    } else {
+      attTableLoader.reload(1);
     }
   }
 
@@ -2475,7 +2457,10 @@ async function loadAttendanceSubTab() {
     on("attSummaryCompanyFilter", "change", fetchAttMonthlySummary);
   }
   on("attSummaryRefreshBtn", "click", fetchAttMonthlySummary);
-  on("attSummarySearchInput", "input", applySummaryFilter);
+  on("attSummarySearchInput", "input", () => {
+    clearTimeout(attSummarySearchTimer);
+    attSummarySearchTimer = setTimeout(() => fetchAttMonthlySummary(), 280);
+  });
 
   fetchAtt();
   fetchAttMonthlySummary();
@@ -2651,122 +2636,132 @@ async function loadLeaveSubTab(isGenApplyLeave = false) {
     }
   } catch (e) {}
 
+  let leaveTableLoader = null;
+
   async function fetchLeaves() {
-    try {
-      const res = await fetch(`${API_BASE}/payroll?action=leave-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      const currentYear = new Date().getFullYear();
-      const myLeaves = data.leaves.filter(l => Boolean(
-        (myEmpRecord && l.employee_id == myEmpRecord.id) ||
-        (loggedUser.employee_id && l.employee_id == loggedUser.employee_id) ||
-        (l.user_id && l.user_id == loggedUser.id) ||
-        (loggedUser.username && l.employee_name && l.employee_name.toLowerCase().trim() === loggedUser.username.toLowerCase().trim())
-      ));
-
-      let clUsed = 0, slUsed = 0, elUsed = 0, unpaidUsed = 0, totalPendingDays = 0;
-      myLeaves.forEach(l => {
-        const lYear = new Date(l.start_date || l.created_at).getFullYear();
-        if (lYear === currentYear) {
-          const days = parseFloat(l.total_days || 1);
-          const type = (l.leave_type || '').toLowerCase();
-          if (l.status === 'approved') {
-            if (type.includes('casual') || type === 'cl') clUsed += days;
-            else if (type.includes('sick') || type === 'sl') slUsed += days;
-            else if (type.includes('earned') || type === 'el') elUsed += days;
-            else unpaidUsed += days;
-          } else if (l.status === 'pending') {
-            totalPendingDays += days;
-          }
-        }
-      });
-
-      const clObj = configuredLeaveTypes.find(t => t.name.toLowerCase().includes('casual') || t.name.toLowerCase().includes('cl')) || { monthly_quota: 1, yearly_quota: 12 };
-      const slObj = configuredLeaveTypes.find(t => t.name.toLowerCase().includes('sick') || t.name.toLowerCase().includes('sl')) || { monthly_quota: 1, yearly_quota: 6 };
-      const elObj = configuredLeaveTypes.find(t => t.name.toLowerCase().includes('earned') || t.name.toLowerCase().includes('el')) || { monthly_quota: 1, yearly_quota: 6 };
-
-      const clAllowed = parseInt(clObj.yearly_quota || 12);
-      const slAllowed = parseInt(slObj.yearly_quota || 6);
-      const elAllowed = parseInt(elObj.yearly_quota || 6);
-
-      const clRemaining = Math.max(0, clAllowed - clUsed);
-      const slRemaining = Math.max(0, slAllowed - slUsed);
-      const elRemaining = Math.max(0, elAllowed - elUsed);
-
-      const totalAllowedYearly = clAllowed + slAllowed + elAllowed;
-      const totalApprovedDays = clUsed + slUsed + elUsed + unpaidUsed;
-      const totalRemainingDays = clRemaining + slRemaining + elRemaining;
-
-      const analyticsArea = document.getElementById("leaveAnalyticsArea");
-      if (analyticsArea) {
-        analyticsArea.innerHTML = `
-          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;margin-bottom:16px;">
-            <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
-              <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Yearly Leave Quota</div>
-              <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:2px;">${totalAllowedYearly} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
-            </div>
-            <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
-              <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Approved Used (${currentYear})</div>
-              <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:2px;">${totalApprovedDays} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
-            </div>
-            <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
-              <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Pending Approval</div>
-              <div style="font-size:22px;font-weight:700;color:#eab308;margin-top:2px;">${totalPendingDays} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
-            </div>
-            <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
-              <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Remaining Balance</div>
-              <div style="font-size:22px;font-weight:700;color:#6366f1;margin-top:2px;">${totalRemainingDays} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
-            </div>
-          </div>
-
-          <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:20px;">
-            <div style="font-size:13px;font-weight:700;color:var(--text1);margin-bottom:10px;">📊 Leave Quota Breakdown per Type (${currentYear})</div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;">
-              <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
-                <div style="font-size:12px;font-weight:700;color:var(--text1);">🌴 Casual Leave (CL)</div>
-                <div style="font-size:11px;color:var(--text2);margin-top:2px;">Quota: ${clObj.monthly_quota || 1}d/mo (${clAllowed}d/yr) | Used: ${clUsed}d</div>
-                <div style="font-size:11px;font-weight:700;color:#6366f1;margin-top:2px;">Rem: ${clRemaining} Days</div>
-              </div>
-              <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
-                <div style="font-size:12px;font-weight:700;color:var(--text1);">🤒 Sick Leave (SL)</div>
-                <div style="font-size:11px;color:var(--text2);margin-top:2px;">Quota: ${slObj.monthly_quota || 1}d/mo (${slAllowed}d/yr) | Used: ${slUsed}d</div>
-                <div style="font-size:11px;font-weight:700;color:#6366f1;margin-top:2px;">Rem: ${slRemaining} Days</div>
-              </div>
-              <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
-                <div style="font-size:12px;font-weight:700;color:var(--text1);">⭐ Earned Leave (EL)</div>
-                <div style="font-size:11px;color:var(--text2);margin-top:2px;">Quota: ${elObj.monthly_quota || 1}d/mo (${elAllowed}d/yr) | Used: ${elUsed}d</div>
-                <div style="font-size:11px;font-weight:700;color:#6366f1;margin-top:2px;">Rem: ${elRemaining} Days</div>
-              </div>
-              <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
-                <div style="font-size:12px;font-weight:700;color:var(--text1);">💸 Unpaid Leave</div>
-                <div style="font-size:11px;color:var(--text2);margin-top:2px;">Taken: ${unpaidUsed}d</div>
-                <div style="font-size:11px;font-weight:700;color:var(--text3);margin-top:2px;">No Quota Limit</div>
-              </div>
-            </div>
-          </div>
-        `;
-      }
-
-      const tbody = document.getElementById("leaveTableBody");
-      if (!tbody) return;
-
-      const displayLeaves = (isGenApplyLeave && !isAdminRole) ? myLeaves : data.leaves;
-
-      if (displayLeaves.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No leave applications found.</td></tr>`;
-        if (document.getElementById("leaveInfo")) document.getElementById("leaveInfo").innerHTML = "";
-        if (document.getElementById("leavePagination")) document.getElementById("leavePagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: displayLeaves,
+    if (!leaveTableLoader) {
+      leaveTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "leaveTableBody",
         paginationContainer: "leavePagination",
         infoContainer: "leaveInfo",
+        emptyHtml: `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text3);">No leave applications found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const qs = new URLSearchParams({ action: "leave-list", company_id: compId, page, limit });
+          if (isGenApplyLeave && !isAdminRole && myEmpRecord && myEmpRecord.id) {
+            qs.set("employee_id", String(myEmpRecord.id));
+          }
+          const res = await fetch(`${API_BASE}/payroll?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load leaves");
+          let rows = data.leaves || [];
+          if (isGenApplyLeave && !isAdminRole && (!myEmpRecord || !myEmpRecord.id)) {
+            rows = rows.filter(l => Boolean(
+              (loggedUser.employee_id && l.employee_id == loggedUser.employee_id) ||
+              (l.user_id && l.user_id == loggedUser.id) ||
+              (loggedUser.username && l.employee_name && l.employee_name.toLowerCase().trim() === loggedUser.username.toLowerCase().trim())
+            ));
+          }
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            employee_year_leaves: data.employee_year_leaves || null
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          const currentYear = new Date().getFullYear();
+          const sourceLeaves = Array.isArray(meta?.employee_year_leaves)
+            ? meta.employee_year_leaves
+            : (items || []).filter(l => Boolean(
+                (myEmpRecord && l.employee_id == myEmpRecord.id) ||
+                (loggedUser.employee_id && l.employee_id == loggedUser.employee_id) ||
+                (l.user_id && l.user_id == loggedUser.id) ||
+                (loggedUser.username && l.employee_name && l.employee_name.toLowerCase().trim() === loggedUser.username.toLowerCase().trim())
+              ));
+
+          let clUsed = 0, slUsed = 0, elUsed = 0, unpaidUsed = 0, totalPendingDays = 0;
+          sourceLeaves.forEach(l => {
+            const lYear = new Date(l.start_date || l.created_at).getFullYear();
+            if (lYear === currentYear) {
+              const days = parseFloat(l.total_days || 1);
+              const type = (l.leave_type || '').toLowerCase();
+              if (l.status === 'approved') {
+                if (type.includes('casual') || type === 'cl') clUsed += days;
+                else if (type.includes('sick') || type === 'sl') slUsed += days;
+                else if (type.includes('earned') || type === 'el') elUsed += days;
+                else unpaidUsed += days;
+              } else if (l.status === 'pending') {
+                totalPendingDays += days;
+              }
+            }
+          });
+
+          const clObj = configuredLeaveTypes.find(t => t.name.toLowerCase().includes('casual') || t.name.toLowerCase().includes('cl')) || { monthly_quota: 1, yearly_quota: 12 };
+          const slObj = configuredLeaveTypes.find(t => t.name.toLowerCase().includes('sick') || t.name.toLowerCase().includes('sl')) || { monthly_quota: 1, yearly_quota: 6 };
+          const elObj = configuredLeaveTypes.find(t => t.name.toLowerCase().includes('earned') || t.name.toLowerCase().includes('el')) || { monthly_quota: 1, yearly_quota: 6 };
+
+          const clAllowed = parseInt(clObj.yearly_quota || 12);
+          const slAllowed = parseInt(slObj.yearly_quota || 6);
+          const elAllowed = parseInt(elObj.yearly_quota || 6);
+
+          const clRemaining = Math.max(0, clAllowed - clUsed);
+          const slRemaining = Math.max(0, slAllowed - slUsed);
+          const elRemaining = Math.max(0, elAllowed - elUsed);
+
+          const totalAllowedYearly = clAllowed + slAllowed + elAllowed;
+          const totalApprovedDays = clUsed + slUsed + elUsed + unpaidUsed;
+          const totalRemainingDays = clRemaining + slRemaining + elRemaining;
+
+          const analyticsArea = document.getElementById("leaveAnalyticsArea");
+          if (analyticsArea) {
+            analyticsArea.innerHTML = `
+              <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;margin-bottom:16px;">
+                <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
+                  <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Yearly Leave Quota</div>
+                  <div style="font-size:22px;font-weight:700;color:var(--text1);margin-top:2px;">${totalAllowedYearly} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
+                </div>
+                <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
+                  <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Approved Used (${currentYear})</div>
+                  <div style="font-size:22px;font-weight:700;color:var(--success);margin-top:2px;">${totalApprovedDays} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
+                </div>
+                <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
+                  <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Pending Approval</div>
+                  <div style="font-size:22px;font-weight:700;color:#eab308;margin-top:2px;">${totalPendingDays} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
+                </div>
+                <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;">
+                  <div style="font-size:11px;color:var(--text3);font-weight:700;text-transform:uppercase;">Remaining Balance</div>
+                  <div style="font-size:22px;font-weight:700;color:#6366f1;margin-top:2px;">${totalRemainingDays} <span style="font-size:12px;color:var(--text3);font-weight:normal;">Days</span></div>
+                </div>
+              </div>
+
+              <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:20px;">
+                <div style="font-size:13px;font-weight:700;color:var(--text1);margin-bottom:10px;">📊 Leave Quota Breakdown per Type (${currentYear})</div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:10px;">
+                  <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:700;color:var(--text1);">🌴 Casual Leave (CL)</div>
+                    <div style="font-size:11px;color:var(--text2);margin-top:2px;">Quota: ${clObj.monthly_quota || 1}d/mo (${clAllowed}d/yr) | Used: ${clUsed}d</div>
+                    <div style="font-size:11px;font-weight:700;color:#6366f1;margin-top:2px;">Rem: ${clRemaining} Days</div>
+                  </div>
+                  <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:700;color:var(--text1);">🤒 Sick Leave (SL)</div>
+                    <div style="font-size:11px;color:var(--text2);margin-top:2px;">Quota: ${slObj.monthly_quota || 1}d/mo (${slAllowed}d/yr) | Used: ${slUsed}d</div>
+                    <div style="font-size:11px;font-weight:700;color:#6366f1;margin-top:2px;">Rem: ${slRemaining} Days</div>
+                  </div>
+                  <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:700;color:var(--text1);">⭐ Earned Leave (EL)</div>
+                    <div style="font-size:11px;color:var(--text2);margin-top:2px;">Quota: ${elObj.monthly_quota || 1}d/mo (${elAllowed}d/yr) | Used: ${elUsed}d</div>
+                    <div style="font-size:11px;font-weight:700;color:#6366f1;margin-top:2px;">Rem: ${elRemaining} Days</div>
+                  </div>
+                  <div style="padding:10px 12px;background:var(--bg-secondary);border-radius:8px;border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:700;color:var(--text1);">💸 Unpaid Leave</div>
+                    <div style="font-size:11px;color:var(--text2);margin-top:2px;">Taken: ${unpaidUsed}d</div>
+                    <div style="font-size:11px;font-weight:700;color:var(--text3);margin-top:2px;">No Quota Limit</div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+        },
         renderRow: (l) => {
           const isSelfLeave = Boolean(
             (loggedUser.employee_id && (l.employee_id == loggedUser.employee_id)) ||
@@ -2826,6 +2821,8 @@ async function loadLeaveSubTab(isGenApplyLeave = false) {
           `;
         },
         onRender: () => {
+          const tbody = document.getElementById("leaveTableBody");
+          if (!tbody) return;
           tbody.querySelectorAll(".actionLeaveBtn").forEach(btn => {
             btn.addEventListener("click", async () => {
               const lId = btn.dataset.id;
@@ -2858,9 +2855,8 @@ async function loadLeaveSubTab(isGenApplyLeave = false) {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch leaves error: " + err.message, "error");
+    } else {
+      leaveTableLoader.reload(1);
     }
   }
 
@@ -3536,35 +3532,33 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
   `;
 
   let payrollDataList = [];
+  let payrollTableLoader = null;
+  let payrollSearchTimer = null;
 
   async function fetchPayroll() {
-    const selMonth = document.getElementById("payrollMonthSelect").value;
-    const statusFilter = document.getElementById("payrollStatusFilter").value;
-    const searchQuery = document.getElementById("payrollSearchInput").value.trim();
-
-    try {
-      const res = await fetch(`${API_BASE}/payroll?action=list&month=${selMonth}&status=${statusFilter}&search=${encodeURIComponent(searchQuery)}&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      payrollDataList = data.payroll || [];
-      const tbody = document.getElementById("payrollTableBody");
-      if (!tbody) return;
-
-      if (payrollDataList.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${isPayslipOnly ? 10 : 11}" style="text-align:center;padding:24px;color:var(--text3);">No ${isPayslipOnly ? 'payslip' : 'payroll'} records found matching selected criteria. ${isPayslipOnly ? '' : 'Click ⚙️ Process Monthly Salaries above.'}</td></tr>`;
-        if (document.getElementById("payrollInfo")) document.getElementById("payrollInfo").innerHTML = "";
-        if (document.getElementById("payrollPagination")) document.getElementById("payrollPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: payrollDataList,
+    if (!payrollTableLoader) {
+      payrollTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "payrollTableBody",
         paginationContainer: "payrollPagination",
         infoContainer: "payrollInfo",
+        emptyHtml: `<tr><td colspan="${isPayslipOnly ? 10 : 11}" style="text-align:center;padding:24px;color:var(--text3);">No ${isPayslipOnly ? 'payslip' : 'payroll'} records found matching selected criteria. ${isPayslipOnly ? '' : 'Click ⚙️ Process Monthly Salaries above.'}</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const selMonth = document.getElementById("payrollMonthSelect").value;
+          const statusFilter = document.getElementById("payrollStatusFilter").value;
+          const searchQuery = document.getElementById("payrollSearchInput").value.trim();
+          const res = await fetch(`${API_BASE}/payroll?action=list&month=${selMonth}&status=${statusFilter}&search=${encodeURIComponent(searchQuery)}&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load payroll");
+          const rows = data.payroll || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          payrollDataList = items || [];
+        },
         renderRow: (p) => {
           const basic = parseFloat(p.basic_salary || 0);
           const totalAllowances = parseFloat(p.hra || 0) + parseFloat(p.da || 0) + parseFloat(p.ta || 0) + parseFloat(p.special_allowance || 0) + parseFloat(p.incentives || 0) + parseFloat(p.bonuses || 0);
@@ -3647,7 +3641,10 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
             </tr>
           `;
         },
-        onRender: () => {
+        onRender: (pageItems) => {
+          payrollDataList = pageItems || [];
+          const tbody = document.getElementById("payrollTableBody");
+          if (!tbody) return;
           // Checkbox logic & Bulk Toolbar
           const selectAllChk = document.getElementById("payrollSelectAll");
           const rowChks = document.querySelectorAll(".payroll-row-chk");
@@ -3778,9 +3775,8 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Payroll fetch error: " + err.message, "error");
+    } else {
+      payrollTableLoader.reload(1);
     }
   }
 
@@ -4168,7 +4164,10 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
   // Event Listeners
   on("payrollMonthSelect", "change", fetchPayroll);
   on("payrollStatusFilter", "change", fetchPayroll);
-  on("payrollSearchInput", "input", fetchPayroll);
+  on("payrollSearchInput", "input", () => {
+    clearTimeout(payrollSearchTimer);
+    payrollSearchTimer = setTimeout(() => fetchPayroll(), 280);
+  });
 
   on("pModalAutoSplitBtn", "click", handleAutoCalculateSplits);
   on("pModalInputLpa", "input", handleAutoCalculateSplits);
@@ -4181,33 +4180,42 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
   });
 
   // Pre-Processing Modal Launcher
-  on("processPayrollBtn", "click", () => {
+  on("processPayrollBtn", "click", async () => {
     const selMonth = document.getElementById("payrollMonthSelect").value;
     document.getElementById("processModalMonthDisp").textContent = selMonth;
     const tbody = document.getElementById("processModalEmpList");
     if (!tbody) return;
 
-    if (payrollDataList.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--text3);">No active employees found matching criteria.</td></tr>`;
-    } else {
-      tbody.innerHTML = payrollDataList.map(emp => `
-        <tr>
-          <td>
-            <div style="font-weight:700;color:var(--text1);">${esc(emp.employee_name)}</div>
-            <div style="font-size:11px;color:var(--text3);">${esc(emp.employee_code || 'EMP-' + emp.employee_id)} • ${esc(emp.department || 'Staff')}</div>
-          </td>
-          <td style="font-weight:600;">${formatCurrency(emp.basic_salary || 0)}</td>
-          <td>
-            <input type="number" step="0.01" class="form-input proc-inc" data-empid="${emp.employee_id}" value="${emp.incentives || 0}" style="padding:4px 8px;font-size:12px;width:120px;">
-          </td>
-          <td>
-            <input type="number" step="0.01" class="form-input proc-bon" data-empid="${emp.employee_id}" value="${emp.bonuses || 0}" style="padding:4px 8px;font-size:12px;width:120px;">
-          </td>
-        </tr>
-      `).join("");
-    }
-
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;padding:16px;"><div class="spinner"></div> Loading all active employees...</td></tr>`;
     document.getElementById("processPayrollModal").style.display = "flex";
+
+    try {
+      const res = await fetch(`${API_BASE}/payroll?action=list&month=${selMonth}&company_id=${compId}&limit=all`, { headers: authHeaders() });
+      const data = await res.json();
+      const fullList = (data && data.success) ? (data.payroll || []) : payrollDataList;
+
+      if (fullList.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--text3);">No active employees found matching criteria.</td></tr>`;
+      } else {
+        tbody.innerHTML = fullList.map(emp => `
+          <tr>
+            <td>
+              <div style="font-weight:700;color:var(--text1);">${esc(emp.employee_name)}</div>
+              <div style="font-size:11px;color:var(--text3);">${esc(emp.employee_code || 'EMP-' + emp.employee_id)} • ${esc(emp.department || 'Staff')}</div>
+            </td>
+            <td style="font-weight:600;">${formatCurrency(emp.basic_salary || 0)}</td>
+            <td>
+              <input type="number" step="0.01" class="form-input proc-inc" data-empid="${emp.employee_id}" value="${emp.incentives || 0}" style="padding:4px 8px;font-size:12px;width:120px;">
+            </td>
+            <td>
+              <input type="number" step="0.01" class="form-input proc-bon" data-empid="${emp.employee_id}" value="${emp.bonuses || 0}" style="padding:4px 8px;font-size:12px;width:120px;">
+            </td>
+          </tr>
+        `).join("");
+      }
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--danger);">Error loading employees: ${esc(err.message)}</td></tr>`;
+    }
   });
 
   on("processModalClose", "click", () => { document.getElementById("processPayrollModal").style.display = "none"; });
@@ -4758,114 +4766,88 @@ async function loadAdvancesSubTab() {
   }
 
   let allAdvances = [];
+  let advTableLoader = null;
+  let advSearchTimer = null;
 
   async function fetchAdvances() {
-    try {
-      const res = await fetch(`${API_BASE}/payroll?action=advance-list&company_id=${compId}`, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      allAdvances = data.advances || [];
-
-      // Compute summary stats
-      let totalGranted = 0;
-      let totalRepaid = 0;
-      let totalOutstanding = 0;
-      let activeCount = 0;
-
-      allAdvances.forEach(a => {
-        if (a.repayment_status !== 'cancelled') {
-          totalGranted += parseFloat(a.amount || 0);
-          totalRepaid += parseFloat(a.total_repaid || 0);
-          const out = parseFloat(a.outstanding !== undefined && a.outstanding !== null ? a.outstanding : (parseFloat(a.amount) - parseFloat(a.total_repaid || 0)));
-          totalOutstanding += Math.max(0, out);
-          if (a.repayment_status === 'active' && out > 0) {
-            activeCount++;
+    if (!advTableLoader) {
+      advTableLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "advTableBody",
+        paginationContainer: "advPagination",
+        infoContainer: "advInfo",
+        emptyHtml: `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">No salary advances found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const search = (document.getElementById("advSearchInput")?.value || "").trim();
+          const qs = new URLSearchParams({ action: "advance-list", company_id: compId, page, limit });
+          if (search) qs.set("search", search);
+          const res = await fetch(`${API_BASE}/payroll?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load advances");
+          const rows = data.advances || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            summary: data.summary || null
+          };
+        },
+        onDataLoaded: (meta, items) => {
+          allAdvances = items || [];
+          if (meta && meta.summary) {
+            if (document.getElementById("statAdvTotal")) document.getElementById("statAdvTotal").textContent = formatCurrency(meta.summary.total_granted || 0);
+            if (document.getElementById("statAdvRepaid")) document.getElementById("statAdvRepaid").textContent = formatCurrency(meta.summary.total_repaid || 0);
+            if (document.getElementById("statAdvOutstanding")) document.getElementById("statAdvOutstanding").textContent = formatCurrency(meta.summary.total_outstanding || 0);
+            if (document.getElementById("statAdvActiveCount")) document.getElementById("statAdvActiveCount").textContent = meta.summary.active_count || 0;
           }
+        },
+        renderRow: (a) => {
+          const amt = parseFloat(a.amount || 0);
+          const repaid = parseFloat(a.total_repaid || 0);
+          const out = Math.max(0, parseFloat(a.outstanding !== undefined && a.outstanding !== null ? a.outstanding : (amt - repaid)));
+          const status = a.repayment_status || (out <= 0 ? 'completed' : 'active');
+
+          let statusBadge = `<span class="badge badge-warning">Active</span>`;
+          if (status === 'completed' || out <= 0) {
+            statusBadge = `<span class="badge badge-success">Completed</span>`;
+          } else if (status === 'cancelled') {
+            statusBadge = `<span class="badge badge-danger">Cancelled</span>`;
+          }
+
+          const canRepay = status === 'active' && out > 0;
+          const canCancel = status === 'active' && repaid === 0;
+
+          return `
+            <tr>
+              <td style="font-weight:600;font-size:12px;color:var(--primary);">${esc(a.receipt_number || 'ADV-' + a.id)}</td>
+              <td style="font-weight:600;color:var(--text1);">
+                ${esc(a.employee_name)}
+                <div style="font-size:11px;color:var(--text3);font-weight:normal;">${esc(a.employee_code || '')} • ${esc(a.department || 'Staff')}</div>
+              </td>
+              <td style="font-size:13px;">${a.advance_date ? String(a.advance_date).slice(0,10) : '—'}</td>
+              <td style="font-weight:600;color:var(--text1);text-align:right;">${formatCurrency(amt)}</td>
+              <td style="color:var(--text2);text-align:right;">${formatCurrency(a.monthly_deduction || 0)}</td>
+              <td style="color:var(--success);text-align:right;">${formatCurrency(repaid)}</td>
+              <td style="font-weight:700;color:${out > 0 ? 'var(--danger)' : 'var(--text3)'};text-align:right;">${formatCurrency(out)}</td>
+              <td style="text-align:center;">${statusBadge}</td>
+              <td style="text-align:center;white-space:nowrap;">
+                <div style="display:inline-flex;gap:4px;">
+                  ${canRepay ? `<button class="btn btn-sm btn-outline-primary adv-repay-btn" data-id="${a.id}" title="Record Repayment">💵 Repay</button>` : ''}
+                  <button class="btn btn-sm btn-outline-secondary adv-history-btn" data-id="${a.id}" title="View Receipts & History">📜 Receipts</button>
+                  <button class="btn btn-sm btn-outline-secondary adv-print-btn" data-id="${a.id}" title="Print Voucher">🖨️</button>
+                  ${canCancel ? `<button class="btn btn-sm btn-outline-danger adv-cancel-btn" data-id="${a.id}" title="Cancel Advance">🚫</button>` : ''}
+                </div>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: (pageItems) => {
+          allAdvances = pageItems || [];
+          attachRowListeners(allAdvances);
         }
       });
-
-      if (document.getElementById("statAdvTotal")) document.getElementById("statAdvTotal").textContent = formatCurrency(totalGranted);
-      if (document.getElementById("statAdvRepaid")) document.getElementById("statAdvRepaid").textContent = formatCurrency(totalRepaid);
-      if (document.getElementById("statAdvOutstanding")) document.getElementById("statAdvOutstanding").textContent = formatCurrency(totalOutstanding);
-      if (document.getElementById("statAdvActiveCount")) document.getElementById("statAdvActiveCount").textContent = activeCount;
-
-      renderTableData(allAdvances);
-    } catch (err) {
-      showToast("Fetch advances error: " + err.message, "error");
+    } else {
+      advTableLoader.reload(1);
     }
-  }
-
-  function renderTableData(items) {
-    const search = (document.getElementById("advSearchInput")?.value || "").toLowerCase().trim();
-    const filtered = items.filter(a => {
-      if (!search) return true;
-      const empName = (a.employee_name || "").toLowerCase();
-      const empCode = (a.employee_code || "").toLowerCase();
-      const rNum = (a.receipt_number || "").toLowerCase();
-      return empName.includes(search) || empCode.includes(search) || rNum.includes(search);
-    });
-
-    const tbody = document.getElementById("advTableBody");
-    if (!tbody) return;
-
-    if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text3);">No salary advances found.</td></tr>`;
-      if (document.getElementById("advInfo")) document.getElementById("advInfo").innerHTML = "";
-      if (document.getElementById("advPagination")) document.getElementById("advPagination").innerHTML = "";
-      return;
-    }
-
-    window.renderPaginatedTable({
-      data: filtered,
-      pageSize: 10,
-      currentPage: 1,
-      tbody: "advTableBody",
-      paginationContainer: "advPagination",
-      infoContainer: "advInfo",
-      renderRow: (a) => {
-        const amt = parseFloat(a.amount || 0);
-        const repaid = parseFloat(a.total_repaid || 0);
-        const out = Math.max(0, parseFloat(a.outstanding !== undefined && a.outstanding !== null ? a.outstanding : (amt - repaid)));
-        const status = a.repayment_status || (out <= 0 ? 'completed' : 'active');
-
-        let statusBadge = `<span class="badge badge-warning">Active</span>`;
-        if (status === 'completed' || out <= 0) {
-          statusBadge = `<span class="badge badge-success">Completed</span>`;
-        } else if (status === 'cancelled') {
-          statusBadge = `<span class="badge badge-danger">Cancelled</span>`;
-        }
-
-        const canRepay = status === 'active' && out > 0;
-        const canCancel = status === 'active' && repaid === 0;
-
-        return `
-          <tr>
-            <td style="font-weight:600;font-size:12px;color:var(--primary);">${esc(a.receipt_number || 'ADV-' + a.id)}</td>
-            <td style="font-weight:600;color:var(--text1);">
-              ${esc(a.employee_name)}
-              <div style="font-size:11px;color:var(--text3);font-weight:normal;">${esc(a.employee_code || '')} • ${esc(a.department || 'Staff')}</div>
-            </td>
-            <td style="font-size:13px;">${a.advance_date ? String(a.advance_date).slice(0,10) : '—'}</td>
-            <td style="font-weight:600;color:var(--text1);text-align:right;">${formatCurrency(amt)}</td>
-            <td style="color:var(--text2);text-align:right;">${formatCurrency(a.monthly_deduction || 0)}</td>
-            <td style="color:var(--success);text-align:right;">${formatCurrency(repaid)}</td>
-            <td style="font-weight:700;color:${out > 0 ? 'var(--danger)' : 'var(--text3)'};text-align:right;">${formatCurrency(out)}</td>
-            <td style="text-align:center;">${statusBadge}</td>
-            <td style="text-align:center;white-space:nowrap;">
-              <div style="display:inline-flex;gap:4px;">
-                ${canRepay ? `<button class="btn btn-sm btn-outline-primary adv-repay-btn" data-id="${a.id}" title="Record Repayment">💵 Repay</button>` : ''}
-                <button class="btn btn-sm btn-outline-secondary adv-history-btn" data-id="${a.id}" title="View Receipts & History">📜 Receipts</button>
-                <button class="btn btn-sm btn-outline-secondary adv-print-btn" data-id="${a.id}" title="Print Voucher">🖨️</button>
-                ${canCancel ? `<button class="btn btn-sm btn-outline-danger adv-cancel-btn" data-id="${a.id}" title="Cancel Advance">🚫</button>` : ''}
-              </div>
-            </td>
-          </tr>
-        `;
-      }
-    });
-
-    attachRowListeners(filtered);
   }
 
   function attachRowListeners(advancesList) {
@@ -5148,7 +5130,8 @@ async function loadAdvancesSubTab() {
   }
 
   on("advSearchInput", "input", () => {
-    renderTableData(allAdvances);
+    clearTimeout(advSearchTimer);
+    advSearchTimer = setTimeout(() => fetchAdvances(), 280);
   });
 
   on("grantAdvBtn", "click", () => {
@@ -5323,30 +5306,28 @@ async function loadIncentivesSubTab() {
     </div>
   `;
 
+  let incTableLoader = null;
+
   async function fetchIncentivesSummary() {
-    const monthVal = document.getElementById("incMonthFilter")?.value || "";
-    try {
-      const url = `${API_BASE}/sales?action=incentives-summary&company_id=${compId}${monthVal ? `&month=${monthVal}` : ''}`;
-      const res = await fetch(url, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) return;
-
-      const tbody = document.getElementById("incTableBody");
-      if (!tbody) return;
-      if (!data.summary || data.summary.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No lead generated sales found for the selected period.</td></tr>`;
-        if (document.getElementById("incInfo")) document.getElementById("incInfo").innerHTML = "";
-        if (document.getElementById("incPagination")) document.getElementById("incPagination").innerHTML = "";
-        return;
-      }
-
-      window.renderPaginatedTable({
-        data: data.summary,
+    if (!incTableLoader) {
+      incTableLoader = window.createServerPagedTable({
         pageSize: 10,
-        currentPage: 1,
         tbody: "incTableBody",
         paginationContainer: "incPagination",
         infoContainer: "incInfo",
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No lead generated sales found for the selected period.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const monthVal = document.getElementById("incMonthFilter")?.value || "";
+          const url = `${API_BASE}/sales?action=incentives-summary&company_id=${compId}&page=${page}&limit=${limit}${monthVal ? `&month=${monthVal}` : ''}`;
+          const res = await fetch(url, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load incentives summary");
+          const rows = data.summary || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length
+          };
+        },
         renderRow: (s) => {
           const total = parseFloat(s.total_incentive_amount || 0);
           const released = parseFloat(s.released_incentive_amount || 0);
@@ -5383,6 +5364,8 @@ async function loadIncentivesSubTab() {
           `;
         },
         onRender: () => {
+          const tbody = document.getElementById("incTableBody");
+          if (!tbody) return;
           tbody.querySelectorAll(".releaseLeadIncBtn").forEach(btn => {
             btn.addEventListener("click", () => openReleaseIncentiveModal(btn.dataset.lead));
           });
@@ -5422,9 +5405,8 @@ async function loadIncentivesSubTab() {
           });
         }
       });
-
-    } catch (err) {
-      showToast("Fetch incentives summary error: " + err.message, "error");
+    } else {
+      incTableLoader.reload(1);
     }
   }
 
@@ -5596,6 +5578,9 @@ async function loadHRReportsSubTab() {
   let activeReportType = "overview";
   let reportDataCache = null;
   let currentFilteredList = [];
+  let hrReportLoader = null;
+  let hrRptSearchTimer = null;
+  let currentHrRowRenderer = () => "";
 
   const now = new Date();
   const defaultMonth = typeof today === "function" ? today().slice(0, 7) : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -5743,55 +5728,91 @@ async function loadHRReportsSubTab() {
       btn.classList.remove("btn-secondary");
       btn.classList.add("btn-primary");
       activeReportType = btn.dataset.repkey;
-      renderActiveReportView();
+      fetchHRReportData();
     });
   });
 
-  // Fetch report data from backend
+  // Fetch report data from backend (10 rows per page on demand + 1-page background prefetch)
   async function fetchHRReportData() {
-    const selMonth = document.getElementById("hrRptMonth")?.value || defaultMonth;
-    const compFilterEl = document.getElementById("hrRptCompany");
-    const targetComp = isSuperAdmin ? (compFilterEl ? compFilterEl.value : compId) : compId;
-    const deptFilter = document.getElementById("hrRptDept")?.value || "all";
+    if (!hrReportLoader) {
+      hrReportLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "hrReportTBody",
+        paginationContainer: "hrReportPagination",
+        infoContainer: "hrReportInfo",
+        emptyHtml: `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text3);">No matching HR records found.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const selMonth = document.getElementById("hrRptMonth")?.value || defaultMonth;
+          const compFilterEl = document.getElementById("hrRptCompany");
+          const targetComp = isSuperAdmin ? (compFilterEl ? compFilterEl.value : compId) : compId;
+          const deptFilter = document.getElementById("hrRptDept")?.value || "all";
+          const q = (document.getElementById("hrRptSearchInput")?.value || "").trim();
 
-    const tbody = document.getElementById("hrReportTBody");
-    const statusCount = document.getElementById("hrRptStatusCount");
-    if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:30px;"><div class="spinner"></div> Aggregating HR Intelligence for ${selMonth}...</td></tr>`;
-    if (statusCount) statusCount.textContent = "Fetching live data...";
+          const qs = new URLSearchParams({
+            action: "hr-report",
+            type: activeReportType,
+            month: selMonth,
+            company_id: targetComp,
+            department: deptFilter,
+            page,
+            limit
+          });
+          if (q) qs.set("search", q);
 
-    try {
-      const url = `${API_BASE}/reports?action=hr-report&month=${selMonth}&company_id=${targetComp}&department=${encodeURIComponent(deptFilter)}`;
-      const res = await fetch(url, { headers: authHeaders() });
-      const data = await res.json();
-      if (!data.success) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--text3);">${esc(data.error || 'Failed to fetch HR data')}</td></tr>`;
-        return;
-      }
+          const res = await fetch(`${API_BASE}/reports?${qs.toString()}`, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to fetch HR data");
 
-      reportDataCache = data;
+          const rows = data.rows || [];
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            reportData: data
+          };
+        },
+        onDataLoaded: (meta, items, page, total) => {
+          const data = meta?.reportData;
+          if (!data) return;
+          reportDataCache = data;
+          currentFilteredList = items || [];
 
-      // Populate Department Dropdown
-      const deptSelect = document.getElementById("hrRptDept");
-      if (deptSelect && data.departments) {
-        const curVal = deptSelect.value;
-        let dHtml = `<option value="all">🏢 All Departments (${data.departments.length})</option>`;
-        data.departments.forEach(d => {
-          dHtml += `<option value="${esc(d.toLowerCase())}" ${curVal === d.toLowerCase() ? 'selected' : ''}>${esc(d)}</option>`;
-        });
-        deptSelect.innerHTML = dHtml;
-      }
+          const deptSelect = document.getElementById("hrRptDept");
+          if (deptSelect && data.departments) {
+            const curVal = deptSelect.value;
+            let dHtml = `<option value="all">🏢 All Departments (${data.departments.length})</option>`;
+            data.departments.forEach(d => {
+              dHtml += `<option value="${esc(d.toLowerCase())}" ${curVal === d.toLowerCase() ? 'selected' : ''}>${esc(d)}</option>`;
+            });
+            deptSelect.innerHTML = dHtml;
+          }
 
-      renderActiveReportView();
-    } catch (err) {
-      console.error("fetchHRReportData error:", err);
-      if (tbody) tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;padding:24px;color:var(--danger, #ef4444);">Error loading HR report: ${esc(err.message)}</td></tr>`;
+          renderActiveReportView();
+
+          const statusCount = document.getElementById("hrRptStatusCount");
+          if (statusCount) statusCount.textContent = `Showing ${total} of ${data.total_unfiltered ?? total} records`;
+        },
+        renderRow: (item) => currentHrRowRenderer(item)
+      });
+    } else {
+      hrReportLoader.reload(1);
     }
   }
 
-  // Render KPIs and Table based on active pill
+  // Render KPIs and Table Headers based on active pill
   function renderActiveReportView() {
     if (!reportDataCache) return;
-    const { kpis, department_breakdown, employees, payroll, attendance, leaves, advances, incentives, dealers, financers, month } = reportDataCache;
+    const kpis = reportDataCache.kpis || {};
+    const extra = reportDataCache.extra_counts || {};
+    const department_breakdown = reportDataCache.department_breakdown || (extra.top_department ? [extra.top_department] : []);
+    const employees = reportDataCache.employees || [];
+    const payroll = reportDataCache.payroll || [];
+    const attendance = reportDataCache.attendance || [];
+    const leaves = reportDataCache.leaves || [];
+    const advances = reportDataCache.advances || [];
+    const incentives = reportDataCache.incentives || [];
+    const dealers = reportDataCache.dealers || [];
+    const financers = reportDataCache.financers || [];
+    const month = reportDataCache.month;
 
     const kpiGrid = document.getElementById("hrRptKpiGrid");
     const thead = document.getElementById("hrReportTHead");
@@ -5899,11 +5920,11 @@ async function loadHRReportsSubTab() {
           </div>
           <div style="background:rgba(59, 130, 246, 0.08);border:1px solid rgba(59, 130, 246, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#2563eb;text-transform:uppercase;">System App Users</div>
-            <div style="font-size:22px;font-weight:800;color:#2563eb;margin-top:2px;">${employees.filter(e => e.system_username).length}</div>
+            <div style="font-size:22px;font-weight:800;color:#2563eb;margin-top:2px;">${extra.workforce_system_users != null ? extra.workforce_system_users : employees.filter(e => e.system_username).length}</div>
           </div>
           <div style="background:rgba(245, 158, 11, 0.08);border:1px solid rgba(245, 158, 11, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#d97706;text-transform:uppercase;">Avg Basic Pay</div>
-            <div style="font-size:22px;font-weight:800;color:#d97706;margin-top:2px;">${employees.length > 0 ? fmtINR(employees.reduce((acc, e) => acc + parseFloat(e.basic_salary || 0), 0) / employees.length) : '₹0'}</div>
+            <div style="font-size:22px;font-weight:800;color:#d97706;margin-top:2px;">${extra.workforce_avg_basic != null ? (extra.workforce_avg_basic > 0 ? fmtINR(extra.workforce_avg_basic) : '₹0') : (employees.length > 0 ? fmtINR(employees.reduce((acc, e) => acc + parseFloat(e.basic_salary || 0), 0) / employees.length) : '₹0')}</div>
           </div>
         `;
       }
@@ -6055,19 +6076,19 @@ async function loadHRReportsSubTab() {
         kpiGrid.innerHTML = `
           <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:var(--text3);text-transform:uppercase;">Applications</div>
-            <div style="font-size:22px;font-weight:800;color:var(--text1);margin-top:2px;">${leaves.length}</div>
+            <div style="font-size:22px;font-weight:800;color:var(--text1);margin-top:2px;">${extra.leaves_total != null ? extra.leaves_total : leaves.length}</div>
           </div>
           <div style="background:rgba(16, 185, 129, 0.08);border:1px solid rgba(16, 185, 129, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#059669;text-transform:uppercase;">Approved</div>
-            <div style="font-size:22px;font-weight:800;color:#059669;margin-top:2px;">${leaves.filter(l => l.status === 'approved').length}</div>
+            <div style="font-size:22px;font-weight:800;color:#059669;margin-top:2px;">${extra.leaves_approved != null ? extra.leaves_approved : leaves.filter(l => l.status === 'approved').length}</div>
           </div>
           <div style="background:rgba(245, 158, 11, 0.08);border:1px solid rgba(245, 158, 11, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#d97706;text-transform:uppercase;">Pending Approval</div>
-            <div style="font-size:22px;font-weight:800;color:#d97706;margin-top:2px;">${leaves.filter(l => l.status === 'pending').length}</div>
+            <div style="font-size:22px;font-weight:800;color:#d97706;margin-top:2px;">${extra.leaves_pending != null ? extra.leaves_pending : leaves.filter(l => l.status === 'pending').length}</div>
           </div>
           <div style="background:rgba(239, 68, 68, 0.08);border:1px solid rgba(239, 68, 68, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#dc2626;text-transform:uppercase;">Rejected</div>
-            <div style="font-size:22px;font-weight:800;color:#dc2626;margin-top:2px;">${leaves.filter(l => l.status === 'rejected').length}</div>
+            <div style="font-size:22px;font-weight:800;color:#dc2626;margin-top:2px;">${extra.leaves_rejected != null ? extra.leaves_rejected : leaves.filter(l => l.status === 'rejected').length}</div>
           </div>
         `;
       }
@@ -6311,15 +6332,16 @@ async function loadHRReportsSubTab() {
     else if (activeReportType === "departments") {
       if (printTitle) printTitle.textContent = `Department-Wise Headcount & Budget Distribution - ${selMonth}`;
       if (kpiGrid) {
+        const topDept = extra.top_department || department_breakdown[0];
         kpiGrid.innerHTML = `
           <div style="background:var(--bg-primary);border:1px solid var(--border);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:var(--text3);text-transform:uppercase;">Active Departments</div>
-            <div style="font-size:22px;font-weight:800;color:var(--text1);margin-top:2px;">${department_breakdown.length}</div>
+            <div style="font-size:22px;font-weight:800;color:var(--text1);margin-top:2px;">${extra.departments_count != null ? extra.departments_count : department_breakdown.length}</div>
           </div>
           <div style="background:rgba(59, 130, 246, 0.08);border:1px solid rgba(59, 130, 246, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#2563eb;text-transform:uppercase;">Largest Department</div>
-            <div style="font-size:18px;font-weight:800;color:#2563eb;margin-top:4px;">${department_breakdown[0]?.department || 'None'}</div>
-            <div style="font-size:10px;color:var(--text3);">${department_breakdown[0]?.headcount || 0} Staff (${department_breakdown[0]?.headcount_pct || 0}%)</div>
+            <div style="font-size:18px;font-weight:800;color:#2563eb;margin-top:4px;">${topDept?.department || 'None'}</div>
+            <div style="font-size:10px;color:var(--text3);">${topDept?.headcount || 0} Staff (${topDept?.headcount_pct || 0}%)</div>
           </div>
           <div style="background:rgba(16, 185, 129, 0.08);border:1px solid rgba(16, 185, 129, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#059669;text-transform:uppercase;">Total Gross Budget</div>
@@ -6363,11 +6385,11 @@ async function loadHRReportsSubTab() {
         kpiGrid.innerHTML = `
           <div style="background:rgba(59, 130, 246, 0.08);border:1px solid rgba(59, 130, 246, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#2563eb;text-transform:uppercase;">Registered Dealers</div>
-            <div style="font-size:22px;font-weight:800;color:#2563eb;margin-top:2px;">${dealers.length}</div>
+            <div style="font-size:22px;font-weight:800;color:#2563eb;margin-top:2px;">${extra.partners_dealers != null ? extra.partners_dealers : dealers.length}</div>
           </div>
           <div style="background:rgba(16, 185, 129, 0.08);border:1px solid rgba(16, 185, 129, 0.2);border-radius:8px;padding:12px;text-align:center;">
             <div style="font-size:11px;font-weight:600;color:#059669;text-transform:uppercase;">Financer Partners</div>
-            <div style="font-size:22px;font-weight:800;color:#059669;margin-top:2px;">${financers.length}</div>
+            <div style="font-size:22px;font-weight:800;color:#059669;margin-top:2px;">${extra.partners_financers != null ? extra.partners_financers : financers.length}</div>
           </div>
         `;
       }
@@ -6404,30 +6426,72 @@ async function loadHRReportsSubTab() {
     }
 
     if (thead) thead.innerHTML = headersHtml;
+    currentHrRowRenderer = rowRenderer;
+  }
 
-    // Filter by live search box
+  async function fetchFullHrRowsForExport() {
+    const selMonth = document.getElementById("hrRptMonth")?.value || defaultMonth;
+    const compFilterEl = document.getElementById("hrRptCompany");
+    const targetComp = isSuperAdmin ? (compFilterEl ? compFilterEl.value : compId) : compId;
+    const deptFilter = document.getElementById("hrRptDept")?.value || "all";
     const query = (document.getElementById("hrRptSearchInput")?.value || "").toLowerCase().trim();
-    if (!query) {
-      currentFilteredList = [...rowsToDisplay];
-    } else {
-      currentFilteredList = rowsToDisplay.filter(item => {
-        return JSON.stringify(item).toLowerCase().includes(query);
+
+    const url = `${API_BASE}/reports?action=hr-report&month=${selMonth}&company_id=${targetComp}&department=${encodeURIComponent(deptFilter)}&limit=all`;
+    const res = await fetch(url, { headers: authHeaders() });
+    const data = await res.json();
+    if (!data.success) return [];
+
+    let fullRows = [];
+    const emps = data.employees || [];
+    if (activeReportType === "overview" || activeReportType === "departments") {
+      fullRows = data.department_breakdown || [];
+    } else if (activeReportType === "workforce") {
+      fullRows = emps;
+    } else if (activeReportType === "attendance") {
+      const m = new Map();
+      emps.forEach(e => m.set(e.id, {
+        id: e.id, name: e.name, code: e.employee_code || `EMP-${e.id}`,
+        department: e.department || 'General', company_name: e.company_name || 'Main',
+        present_days: 0, late_days: 0, absent_days: 0, leaves_count: 0, absent_dates: []
+      }));
+      (data.attendance || []).forEach(a => {
+        const it = m.get(a.employee_id);
+        if (!it) return;
+        const st = (a.status || '').toLowerCase().trim();
+        const dStr = a.date ? (typeof a.date === 'string' ? a.date.slice(0, 10) : new Date(a.date).toISOString().slice(0, 10)) : '';
+        if (st === 'present') it.present_days++;
+        else if (st === 'late') { it.present_days++; it.late_days++; }
+        else if (st === 'absent') { it.absent_days++; if (dStr) it.absent_dates.push(dStr); }
+        else if (st === 'leave' || st === 'unexpected_leave') it.leaves_count++;
       });
+      fullRows = Array.from(m.values());
+    } else if (activeReportType === "leaves") {
+      fullRows = data.leaves || [];
+    } else if (activeReportType === "payroll") {
+      const pr = data.payroll || [];
+      fullRows = pr.length > 0 ? pr : emps.map(e => {
+        const b = parseFloat(e.basic_salary || 0);
+        const hra = Math.round(b * 0.40), da = Math.round(b * 0.10), ta = Math.max(1600, Math.round(b * 0.05)), spl = Math.round(b * 0.15);
+        const gross = b + hra + da + ta + spl, pf = Math.min(1800, Math.round(b * 0.12));
+        return {
+          employee_name: e.name, employee_code: e.employee_code, department: e.department,
+          basic_salary: b, allowances: hra + da + ta + spl, gross_salary: gross,
+          statutory_deductions: pf, advance_deductions: 0, net_salary: gross - pf, payment_status: 'pending'
+        };
+      });
+    } else if (activeReportType === "advances") {
+      fullRows = data.advances || [];
+    } else if (activeReportType === "incentives") {
+      fullRows = data.incentives || [];
+    } else if (activeReportType === "channel-partners") {
+      fullRows = [
+        ...(data.dealers || []).map(d => ({ ...d, _type: 'Dealer' })),
+        ...(data.financers || []).map(f => ({ ...f, _type: 'Financer' }))
+      ];
     }
 
-    const statusCount = document.getElementById("hrRptStatusCount");
-    if (statusCount) statusCount.textContent = `Showing ${currentFilteredList.length} of ${rowsToDisplay.length} records`;
-
-    // Render paginated table
-    window.renderPaginatedTable({
-      data: currentFilteredList,
-      pageSize: 15,
-      currentPage: 1,
-      tbody: "hrReportTBody",
-      paginationContainer: "hrReportPagination",
-      infoContainer: "hrReportInfo",
-      renderRow: rowRenderer
-    });
+    if (!query) return fullRows;
+    return fullRows.filter(item => Object.values(item).some(v => v != null && String(v).toLowerCase().includes(query)));
   }
 
   // Bind Toolbar Event Listeners
@@ -6439,71 +6503,78 @@ async function loadHRReportsSubTab() {
   on("refreshHrReportBtn", "click", fetchHRReportData);
 
   on("hrRptSearchInput", "input", () => {
-    renderActiveReportView();
+    clearTimeout(hrRptSearchTimer);
+    hrRptSearchTimer = setTimeout(() => fetchHRReportData(), 280);
   });
 
-  // Export CSV handler
-  on("exportHrReportCsvBtn", "click", () => {
-    if (!currentFilteredList || currentFilteredList.length === 0) {
-      return showToast("No records available to export", "warning");
-    }
+  // Export CSV handler (fetches all matching records on demand)
+  on("exportHrReportCsvBtn", "click", async () => {
+    try {
+      const exportRows = await fetchFullHrRowsForExport();
+      if (!exportRows || exportRows.length === 0) {
+        return showToast("No records available to export", "warning");
+      }
 
-    const selMonth = document.getElementById("hrRptMonth")?.value || defaultMonth;
-    const filename = `hr_${activeReportType}_report_${selMonth}.csv`;
+      const selMonth = document.getElementById("hrRptMonth")?.value || defaultMonth;
+      const filename = `hr_${activeReportType}_report_${selMonth}.csv`;
 
-    // Extract table headers and row data
-    const table = document.getElementById("hrReportTable");
-    if (!table) return;
+      const table = document.getElementById("hrReportTable");
+      if (!table) return;
 
-    const rows = [];
-    const headerCells = table.querySelectorAll("thead th");
-    const headers = Array.from(headerCells).map(th => `"${th.textContent.trim().replace(/"/g, '""')}"`);
-    rows.push(headers.join(","));
+      const rows = [];
+      const headerCells = table.querySelectorAll("thead th");
+      const headers = Array.from(headerCells).map(th => `"${th.textContent.trim().replace(/"/g, '""')}"`);
+      rows.push(headers.join(","));
 
-    // Convert filtered data items
-    currentFilteredList.forEach(item => {
-      const vals = [];
-      headers.forEach(h => {
-        // Flat string approximation for CSV export
-        const cleanH = h.replace(/"/g, '').toLowerCase();
-        let matchVal = '';
-        for (const [k, v] of Object.entries(item)) {
-          if (cleanH.includes(k.replace(/_/g, ' '))) {
-            matchVal = v;
-            break;
+      exportRows.forEach(item => {
+        const vals = [];
+        headers.forEach(h => {
+          const cleanH = h.replace(/"/g, '').toLowerCase();
+          let matchVal = '';
+          for (const [k, v] of Object.entries(item)) {
+            if (cleanH.includes(k.replace(/_/g, ' '))) {
+              matchVal = v;
+              break;
+            }
           }
-        }
-        if (matchVal === '' && typeof item === 'object') {
-          // Fallback key lookup
-          const k = Object.keys(item)[0];
-          matchVal = item[k] || '';
-        }
-        vals.push(`"${String(matchVal || '').replace(/"/g, '""')}"`);
+          if (matchVal === '' && typeof item === 'object') {
+            const k = Object.keys(item)[0];
+            matchVal = item[k] || '';
+          }
+          vals.push(`"${String(matchVal || '').replace(/"/g, '""')}"`);
+        });
+        rows.push(vals.join(","));
       });
-      rows.push(vals.join(","));
-    });
 
-    const csvContent = "data:text/csv;charset=utf-8," + rows.join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", filename);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    showToast(`Exported ${filename} successfully!`, "success");
+      const csvContent = "data:text/csv;charset=utf-8," + rows.join("\n");
+      const encodedUri = encodeURI(csvContent);
+      const link = document.createElement("a");
+      link.setAttribute("href", encodedUri);
+      link.setAttribute("download", filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      showToast(`Exported ${filename} successfully!`, "success");
+    } catch (err) {
+      showToast("Export error: " + err.message, "error");
+    }
   });
 
-  // Print Report handler
-  on("printHrReportBtn", "click", () => {
+  // Print Report handler (fetches all matching records on demand)
+  on("printHrReportBtn", "click", async () => {
     const printArea = document.getElementById("hrReportPrintArea");
     if (!printArea) return;
     const printWin = window.open("", "_blank", "width=950,height=900");
     if (!printWin) return alert("Please allow popups to print report.");
 
+    const fullRows = await fetchFullHrRowsForExport();
     const title = document.getElementById("hrReportPrintTitle")?.textContent || "HR Report";
     const kpiContent = document.getElementById("hrRptKpiGrid")?.innerHTML || "";
-    const tableHtml = document.getElementById("hrReportTable")?.outerHTML || "";
+    const theadHtml = document.getElementById("hrReportTHead")?.innerHTML || "";
+    const fullBodyHtml = fullRows.length > 0
+      ? fullRows.map(r => currentHrRowRenderer(r)).join("")
+      : `<tr><td colspan="10" style="text-align:center;padding:20px;">No records found</td></tr>`;
+    const tableHtml = `<table class="data-table"><thead>${theadHtml}</thead><tbody>${fullBodyHtml}</tbody></table>`;
 
     printWin.document.write(`
       <!DOCTYPE html>

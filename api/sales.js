@@ -184,6 +184,11 @@ const {
   getNextFamilyCustomInvoiceNumber,
   getNextFamilyReturnNumber
 } = require("../shared/companyFamily");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+  normalizeSearchQuery
+} = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
@@ -295,132 +300,81 @@ module.exports = async function handler(req, res) {
     // ═══════════════ INCENTIVES SUMMARY & RELEASE ═══════════════
     else if (action === "incentives-summary") {
       const monthFilter = req.query.month;
-      let rows;
-      if (isAll) {
-        if (monthFilter && monthFilter !== "all") {
-          rows = await sql`
-            SELECT 
-              s.lead_generated_by,
-              s.company_id,
-              comp.name as company_name,
-              COUNT(s.id)::int as total_sales_count,
-              COALESCE(SUM(s.lead_incentive_amount), 0)::numeric as total_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount
+      const hasMonth = Boolean(monthFilter && monthFilter !== "all");
+      const pg = parsePaginationParams(req, 10);
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total FROM (
+            SELECT 1
             FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
             WHERE s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
-              AND TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter}
-            GROUP BY s.lead_generated_by, s.company_id, comp.name
-            ORDER BY s.lead_generated_by ASC
-          `;
-        } else {
-          rows = await sql`
-            SELECT 
-              s.lead_generated_by,
-              s.company_id,
-              comp.name as company_name,
-              COUNT(s.id)::int as total_sales_count,
-              COALESCE(SUM(s.lead_incentive_amount), 0)::numeric as total_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            WHERE s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
-            GROUP BY s.lead_generated_by, s.company_id, comp.name
-            ORDER BY s.lead_generated_by ASC
-          `;
-        }
-      } else {
-        const cId = parseInt(compQuery);
-        if (monthFilter && monthFilter !== "all") {
-          rows = await sql`
-            SELECT 
-              s.lead_generated_by,
-              s.company_id,
-              comp.name as company_name,
-              COUNT(s.id)::int as total_sales_count,
-              COALESCE(SUM(s.lead_incentive_amount), 0)::numeric as total_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            WHERE s.company_id = ${cId} AND s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
-              AND TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter}
-            GROUP BY s.lead_generated_by, s.company_id, comp.name
-            ORDER BY s.lead_generated_by ASC
-          `;
-        } else {
-          rows = await sql`
-            SELECT 
-              s.lead_generated_by,
-              s.company_id,
-              comp.name as company_name,
-              COUNT(s.id)::int as total_sales_count,
-              COALESCE(SUM(s.lead_incentive_amount), 0)::numeric as total_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
-              COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            WHERE s.company_id = ${cId} AND s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
-            GROUP BY s.lead_generated_by, s.company_id, comp.name
-            ORDER BY s.lead_generated_by ASC
-          `;
-        }
+              AND (${isAll} OR s.company_id = ${cId})
+              AND (${!hasMonth} OR TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter})
+            GROUP BY s.lead_generated_by, s.company_id
+          ) sub
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, summary: rows });
+
+      const rows = await sql`
+        SELECT 
+          s.lead_generated_by,
+          s.company_id,
+          comp.name as company_name,
+          COUNT(s.id)::int as total_sales_count,
+          COALESCE(SUM(s.lead_incentive_amount), 0)::numeric as total_incentive_amount,
+          COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
+          COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount
+        FROM sales s
+        LEFT JOIN companies comp ON s.company_id = comp.id
+        WHERE s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
+          AND (${isAll} OR s.company_id = ${cId})
+          AND (${!hasMonth} OR TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter})
+        GROUP BY s.lead_generated_by, s.company_id, comp.name
+        ORDER BY s.lead_generated_by ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        summary: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "get-lead-sales") {
       const { lead_name, month: monthFilter } = req.query;
       if (!lead_name) return res.status(400).json({ error: "Lead generator name required" });
 
-      let rows;
-      if (monthFilter && monthFilter !== "all") {
-        if (isAll) {
-          rows = await sql`
-            SELECT s.*, comp.name as company_name, cust.name as customer_name, cust.village, cust.mandal
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            LEFT JOIN customers cust ON s.customer_id = cust.id
-            WHERE LOWER(TRIM(s.lead_generated_by)) = LOWER(TRIM(${lead_name}))
-              AND TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter}
-            ORDER BY s.created_at DESC
-          `;
-        } else {
-          const cId = parseInt(compQuery);
-          rows = await sql`
-            SELECT s.*, comp.name as company_name, cust.name as customer_name, cust.village, cust.mandal
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            LEFT JOIN customers cust ON s.customer_id = cust.id
-            WHERE s.company_id = ${cId} AND LOWER(TRIM(s.lead_generated_by)) = LOWER(TRIM(${lead_name}))
-              AND TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter}
-            ORDER BY s.created_at DESC
-          `;
-        }
-      } else {
-        if (isAll) {
-          rows = await sql`
-            SELECT s.*, comp.name as company_name, cust.name as customer_name, cust.village, cust.mandal
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            LEFT JOIN customers cust ON s.customer_id = cust.id
-            WHERE LOWER(TRIM(s.lead_generated_by)) = LOWER(TRIM(${lead_name}))
-            ORDER BY s.created_at DESC
-          `;
-        } else {
-          const cId = parseInt(compQuery);
-          rows = await sql`
-            SELECT s.*, comp.name as company_name, cust.name as customer_name, cust.village, cust.mandal
-            FROM sales s
-            LEFT JOIN companies comp ON s.company_id = comp.id
-            LEFT JOIN customers cust ON s.customer_id = cust.id
-            WHERE s.company_id = ${cId} AND LOWER(TRIM(s.lead_generated_by)) = LOWER(TRIM(${lead_name}))
-            ORDER BY s.created_at DESC
-          `;
-        }
+      const pg = parsePaginationParams(req, 10);
+      const hasMonth = Boolean(monthFilter && monthFilter !== "all");
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM sales s
+          WHERE LOWER(TRIM(s.lead_generated_by)) = LOWER(TRIM(${lead_name}))
+            AND (${isAll} OR s.company_id = ${cId})
+            AND (${!hasMonth} OR TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter})
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
+
+      const rows = await sql`
+        SELECT s.*, comp.name as company_name, cust.name as customer_name, cust.village, cust.mandal
+        FROM sales s
+        LEFT JOIN companies comp ON s.company_id = comp.id
+        LEFT JOIN customers cust ON s.customer_id = cust.id
+        WHERE LOWER(TRIM(s.lead_generated_by)) = LOWER(TRIM(${lead_name}))
+          AND (${isAll} OR s.company_id = ${cId})
+          AND (${!hasMonth} OR TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter})
+        ORDER BY s.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
       const saleIds = rows.map(r => r.id);
       let items = [];
@@ -433,7 +387,12 @@ module.exports = async function handler(req, res) {
         `;
       }
 
-      return res.status(200).json({ success: true, sales: rows, items });
+      return res.status(200).json({
+        success: true,
+        sales: rows,
+        items,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "release-incentives") {
@@ -649,61 +608,104 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ SALES LIST ═══════════════
     else if (action === "list") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT s.*, cust.name as customer_name, c.name as company_name,
-                 c.gstin as company_gstin, c.hsn_code as company_hsn,
-                 c.address as company_address, c.city as company_city, c.state as company_state,
-                 c.pincode as company_pincode, c.state_code as company_state_code,
-                 c.phone as company_phone, c.email as company_email, c.website as company_website,
-                 c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
-                 COALESCE(ret.return_count, 0)::int as return_count,
-                 COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
-                 COALESCE(item_stat.max_rate, 0)::numeric as max_item_rate
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM sales s
           LEFT JOIN customers cust ON s.customer_id = cust.id
           LEFT JOIN companies c ON s.company_id = c.id
-          LEFT JOIN (
-            SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-            FROM sales_returns GROUP BY sale_id
-          ) ret ON ret.sale_id = s.id
-          LEFT JOIN (
-            SELECT sale_id, MAX(rate) as max_rate
-            FROM sale_items GROUP BY sale_id
-          ) item_stat ON item_stat.sale_id = s.id
-          ORDER BY s.created_at DESC
+          WHERE (${isAll} OR s.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+              OR s.id::text ILIKE ${searchPat}
+              OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+              OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+              OR COALESCE(s.village, '') ILIKE ${searchPat}
+              OR COALESCE(s.mandal, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR EXISTS (
+                SELECT 1 FROM sale_items si
+                LEFT JOIN products p ON si.product_id = p.id
+                WHERE si.sale_id = s.id AND (
+                  COALESCE(p.sku, '') ILIKE ${searchPat}
+                  OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                  OR COALESCE(p.name, '') ILIKE ${searchPat}
+                  OR COALESCE(si.description, '') ILIKE ${searchPat}
+                  OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                  OR COALESCE(p.model, '') ILIKE ${searchPat}
+                  OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                )
+              )
+            )
         `;
-      } else {
-        rows = await sql`
-          SELECT s.*, cust.name as customer_name, c.name as company_name,
-                 c.gstin as company_gstin, c.hsn_code as company_hsn,
-                 c.address as company_address, c.city as company_city, c.state as company_state,
-                 c.pincode as company_pincode, c.state_code as company_state_code,
-                 c.phone as company_phone, c.email as company_email, c.website as company_website,
-                 c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
-                 COALESCE(ret.return_count, 0)::int as return_count,
-                 COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
-                 COALESCE(item_stat.max_rate, 0)::numeric as max_item_rate
-          FROM sales s
-          LEFT JOIN customers cust ON s.customer_id = cust.id
-          LEFT JOIN companies c ON s.company_id = c.id
-          LEFT JOIN (
-            SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-            FROM sales_returns GROUP BY sale_id
-          ) ret ON ret.sale_id = s.id
-          LEFT JOIN (
-            SELECT sale_id, MAX(rate) as max_rate
-            FROM sale_items GROUP BY sale_id
-          ) item_stat ON item_stat.sale_id = s.id
-          WHERE s.company_id = ${parseInt(compQuery)}
-          ORDER BY s.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
+
+      const rows = await sql`
+        SELECT s.*, cust.name as customer_name_ref, COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
+               COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
+               c.name as company_name,
+               c.gstin as company_gstin, c.hsn_code as company_hsn,
+               c.address as company_address, c.city as company_city, c.state as company_state,
+               c.pincode as company_pincode, c.state_code as company_state_code,
+               c.phone as company_phone, c.email as company_email, c.website as company_website,
+               c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
+               COALESCE(ret.return_count, 0)::int as return_count,
+               COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
+               COALESCE(item_stat.max_rate, 0)::numeric as max_item_rate
+        FROM sales s
+        LEFT JOIN customers cust ON s.customer_id = cust.id
+        LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN (
+          SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
+          FROM sales_returns GROUP BY sale_id
+        ) ret ON ret.sale_id = s.id
+        LEFT JOIN (
+          SELECT sale_id, MAX(rate) as max_rate
+          FROM sale_items GROUP BY sale_id
+        ) item_stat ON item_stat.sale_id = s.id
+        WHERE (${isAll} OR s.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+            OR s.id::text ILIKE ${searchPat}
+            OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+            OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+            OR COALESCE(s.village, '') ILIKE ${searchPat}
+            OR COALESCE(s.mandal, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR EXISTS (
+              SELECT 1 FROM sale_items si
+              LEFT JOIN products p ON si.product_id = p.id
+              WHERE si.sale_id = s.id AND (
+                COALESCE(p.sku, '') ILIKE ${searchPat}
+                OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                OR COALESCE(p.name, '') ILIKE ${searchPat}
+                OR COALESCE(si.description, '') ILIKE ${searchPat}
+                OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                OR COALESCE(p.model, '') ILIKE ${searchPat}
+                OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+              )
+            )
+          )
+        ORDER BY s.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
 
       await attachSaleItemsSummary(sql, rows, 'id');
 
-      return res.status(200).json({ success: true, sales: rows });
+      return res.status(200).json({
+        success: true,
+        sales: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else if (action === "get-details") {
@@ -1842,38 +1844,141 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ PENDING DCS LIST (Waiting for Tax Invoice) ═══════════════
     else if (action === "pending-dcs") {
-      let pendingRows;
-      if (isAll) {
-        pendingRows = await sql`
-          SELECT s.*,
-                 COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id = s.id), s.paid_amount, 0) as paid_amount,
-                 COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
-                 s.cell_phone, c.name as company_name
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const skuQ = String(req.query.sku_q || '').trim();
+      const skuPat = skuQ ? `%${skuQ}%` : null;
+      const fromDate = String(req.query.from_date || '').trim() || null;
+      const toDate = String(req.query.to_date || '').trim() || null;
+      const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM sales s
           LEFT JOIN customers cust ON s.customer_id = cust.id
           LEFT JOIN companies c ON s.company_id = c.id
-          WHERE (s.is_custom IS NOT TRUE OR s.is_custom = false)
-            AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.id NOT IN (SELECT sale_id FROM invoices WHERE sale_id IS NOT NULL))
-          ORDER BY s.created_at DESC
-        `;
-      } else {
-        const cId = parseInt(compQuery);
-        pendingRows = await sql`
-          SELECT s.*,
-                 COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id = s.id), s.paid_amount, 0) as paid_amount,
-                 COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
-                 s.cell_phone, c.name as company_name
-          FROM sales s
-          LEFT JOIN customers cust ON s.customer_id = cust.id
-          LEFT JOIN companies c ON s.company_id = c.id
-          WHERE s.company_id = ${cId}
+          WHERE (${isAll} OR s.company_id = ${cId})
             AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
             AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.id NOT IN (SELECT sale_id FROM invoices WHERE sale_id IS NOT NULL))
-          ORDER BY s.created_at DESC
+            AND (${fromDate === null} OR COALESCE(s.sale_date, s.created_at)::date >= ${fromDate}::date)
+            AND (${toDate === null} OR COALESCE(s.sale_date, s.created_at)::date <= ${toDate}::date)
+            AND (
+              ${deliveryStatus === 'all'}
+              OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+              OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+            )
+            AND (
+              ${skuPat === null}
+              OR EXISTS (
+                SELECT 1 FROM sale_items si
+                LEFT JOIN products p ON si.product_id = p.id
+                WHERE si.sale_id = s.id AND (
+                  COALESCE(p.sku, '') ILIKE ${skuPat}
+                  OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+                  OR COALESCE(p.name, '') ILIKE ${skuPat}
+                  OR COALESCE(si.description, '') ILIKE ${skuPat}
+                  OR COALESCE(p.brand, '') ILIKE ${skuPat}
+                  OR COALESCE(p.model, '') ILIKE ${skuPat}
+                  OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+                )
+              )
+            )
+            AND (
+              ${searchPat === null}
+              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+              OR s.id::text ILIKE ${searchPat}
+              OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+              OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(s.supply_type, '') ILIKE ${searchPat}
+              OR EXISTS (
+                SELECT 1 FROM sale_items si
+                LEFT JOIN products p ON si.product_id = p.id
+                WHERE si.sale_id = s.id AND (
+                  COALESCE(p.sku, '') ILIKE ${searchPat}
+                  OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                  OR COALESCE(p.name, '') ILIKE ${searchPat}
+                  OR COALESCE(si.description, '') ILIKE ${searchPat}
+                  OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                  OR COALESCE(p.model, '') ILIKE ${searchPat}
+                  OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                )
+              )
+            )
         `;
+        totalCount = cntRows[0]?.total || 0;
       }
+
+      const pendingRows = await sql`
+        SELECT s.*,
+               COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id = s.id), s.paid_amount, 0) as paid_amount,
+               COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
+               s.cell_phone, c.name as company_name
+        FROM sales s
+        LEFT JOIN customers cust ON s.customer_id = cust.id
+        LEFT JOIN companies c ON s.company_id = c.id
+        WHERE (${isAll} OR s.company_id = ${cId})
+          AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
+          AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.id NOT IN (SELECT sale_id FROM invoices WHERE sale_id IS NOT NULL))
+          AND (${fromDate === null} OR COALESCE(s.sale_date, s.created_at)::date >= ${fromDate}::date)
+          AND (${toDate === null} OR COALESCE(s.sale_date, s.created_at)::date <= ${toDate}::date)
+          AND (
+            ${deliveryStatus === 'all'}
+            OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+            OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+          )
+          AND (
+            ${skuPat === null}
+            OR EXISTS (
+              SELECT 1 FROM sale_items si
+              LEFT JOIN products p ON si.product_id = p.id
+              WHERE si.sale_id = s.id AND (
+                COALESCE(p.sku, '') ILIKE ${skuPat}
+                OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+                OR COALESCE(p.name, '') ILIKE ${skuPat}
+                OR COALESCE(si.description, '') ILIKE ${skuPat}
+                OR COALESCE(p.brand, '') ILIKE ${skuPat}
+                OR COALESCE(p.model, '') ILIKE ${skuPat}
+                OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+              )
+            )
+          )
+          AND (
+            ${searchPat === null}
+            OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+            OR s.id::text ILIKE ${searchPat}
+            OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+            OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(s.supply_type, '') ILIKE ${searchPat}
+            OR EXISTS (
+              SELECT 1 FROM sale_items si
+              LEFT JOIN products p ON si.product_id = p.id
+              WHERE si.sale_id = s.id AND (
+                COALESCE(p.sku, '') ILIKE ${searchPat}
+                OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                OR COALESCE(p.name, '') ILIKE ${searchPat}
+                OR COALESCE(si.description, '') ILIKE ${searchPat}
+                OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                OR COALESCE(p.model, '') ILIKE ${searchPat}
+                OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+              )
+            )
+          )
+        ORDER BY s.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
       await attachSaleItemsSummary(sql, pendingRows, 'id');
-      return res.status(200).json({ success: true, sales: pendingRows, pending_dcs: pendingRows });
+      return res.status(200).json({
+        success: true,
+        sales: pendingRows,
+        pending_dcs: pendingRows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ RAISE TAX INVOICE FOR A DC ═══════════════
@@ -2298,69 +2403,240 @@ module.exports = async function handler(req, res) {
       }
 
       try {
-        let rows;
-        if (isAll) {
-          rows = await sql`
-            SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
-                   COALESCE(i.party_type, s.party_type, 'customer') as party_type,
-                   COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
-                   s.supply_type, s.terms_conditions,
-                   COALESCE(s.discount_amount, 0)::numeric as discount_amount,
-                   COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
-                   COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                   c.name as company_name,
-                   COALESCE(ret.return_count, 0)::int as return_count,
-                   COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
-                   COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
+        const pg = parsePaginationParams(req, 10);
+        const searchQ = normalizeSearchQuery(req);
+        const searchPat = searchQ ? `%${searchQ}%` : null;
+        const skuQ = String(req.query.sku_q || '').trim();
+        const skuPat = skuQ ? `%${skuQ}%` : null;
+        const fromDate = String(req.query.from_date || '').trim() || null;
+        const toDate = String(req.query.to_date || '').trim() || null;
+        const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
+        const cId = isAll ? null : parseInt(compQuery, 10);
+
+        let totalCount = 0;
+        let summaryData = null;
+
+        if (pg.isPaged) {
+          const cntRows = await sql`
+            SELECT COUNT(*)::int as total,
+                   COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')::int as delivered_count
             FROM invoices i
             LEFT JOIN sales s ON i.sale_id = s.id
             LEFT JOIN customers cust ON i.customer_id = cust.id
             LEFT JOIN companies c ON i.company_id = c.id
-            LEFT JOIN (
-              SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-              FROM sales_returns GROUP BY sale_id
-            ) ret ON ret.sale_id = i.sale_id
-            LEFT JOIN (
-              SELECT sale_id, MAX(GREATEST(COALESCE(rate, 0), COALESCE(taxable_value, 0), COALESCE(total, 0))) as max_rate
-              FROM sale_items GROUP BY sale_id
-            ) item_stat ON (item_stat.sale_id = i.sale_id OR item_stat.sale_id = s.id)
-            ORDER BY i.created_at DESC
+            WHERE (${isAll} OR i.company_id = ${cId})
+              AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
+              AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
+              AND (
+                ${deliveryStatus === 'all'}
+                OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+                OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+              )
+              AND (
+                ${skuPat === null}
+                OR EXISTS (
+                  SELECT 1 FROM sale_items si
+                  LEFT JOIN products p ON si.product_id = p.id
+                  WHERE si.sale_id = i.sale_id AND (
+                    COALESCE(p.sku, '') ILIKE ${skuPat}
+                    OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+                    OR COALESCE(p.name, '') ILIKE ${skuPat}
+                    OR COALESCE(si.description, '') ILIKE ${skuPat}
+                    OR COALESCE(p.brand, '') ILIKE ${skuPat}
+                    OR COALESCE(p.model, '') ILIKE ${skuPat}
+                    OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+                  )
+                )
+              )
+              AND (
+                ${searchPat === null}
+                OR COALESCE(i.invoice_number, '') ILIKE ${searchPat}
+                OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+                OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+                OR COALESCE(c.name, '') ILIKE ${searchPat}
+                OR EXISTS (
+                  SELECT 1 FROM sale_items si
+                  LEFT JOIN products p ON si.product_id = p.id
+                  WHERE si.sale_id = i.sale_id AND (
+                    COALESCE(p.sku, '') ILIKE ${searchPat}
+                    OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                    OR COALESCE(p.name, '') ILIKE ${searchPat}
+                    OR COALESCE(si.description, '') ILIKE ${searchPat}
+                    OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                    OR COALESCE(p.model, '') ILIKE ${searchPat}
+                    OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                  )
+                )
+              )
           `;
-        } else {
-          rows = await sql`
-            SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
-                   COALESCE(i.party_type, s.party_type, 'customer') as party_type,
-                   COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
-                   s.supply_type, s.terms_conditions,
-                   COALESCE(s.discount_amount, 0)::numeric as discount_amount,
-                   COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
-                   COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                   c.name as company_name,
-                   COALESCE(ret.return_count, 0)::int as return_count,
-                   COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
-                   COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
-            FROM invoices i
-            LEFT JOIN sales s ON i.sale_id = s.id
-            LEFT JOIN customers cust ON i.customer_id = cust.id
-            LEFT JOIN companies c ON i.company_id = c.id
-            LEFT JOIN (
-              SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-              FROM sales_returns GROUP BY sale_id
-            ) ret ON ret.sale_id = i.sale_id
-            LEFT JOIN (
-              SELECT sale_id, MAX(GREATEST(COALESCE(rate, 0), COALESCE(taxable_value, 0), COALESCE(total, 0))) as max_rate
-              FROM sale_items GROUP BY sale_id
-            ) item_stat ON (item_stat.sale_id = i.sale_id OR item_stat.sale_id = s.id)
-            WHERE i.company_id = ${parseInt(compQuery)}
-            ORDER BY i.created_at DESC
-          `;
+          totalCount = cntRows[0]?.total || 0;
+          summaryData = {
+            invoice_count: totalCount,
+            delivered_count: cntRows[0]?.delivered_count || 0,
+            pending_delivery_count: Math.max(0, totalCount - (cntRows[0]?.delivered_count || 0))
+          };
         }
+
+        const rows = await sql`
+          SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
+                 COALESCE(i.party_type, s.party_type, 'customer') as party_type,
+                 COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
+                 s.supply_type, s.terms_conditions,
+                 COALESCE(s.discount_amount, 0)::numeric as discount_amount,
+                 COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
+                 COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
+                 c.name as company_name,
+                 COALESCE(ret.return_count, 0)::int as return_count,
+                 COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
+                 COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
+          FROM invoices i
+          LEFT JOIN sales s ON i.sale_id = s.id
+          LEFT JOIN customers cust ON i.customer_id = cust.id
+          LEFT JOIN companies c ON i.company_id = c.id
+          LEFT JOIN (
+            SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
+            FROM sales_returns GROUP BY sale_id
+          ) ret ON ret.sale_id = i.sale_id
+          LEFT JOIN (
+            SELECT sale_id, MAX(GREATEST(COALESCE(rate, 0), COALESCE(taxable_value, 0), COALESCE(total, 0))) as max_rate
+            FROM sale_items GROUP BY sale_id
+          ) item_stat ON (item_stat.sale_id = i.sale_id OR item_stat.sale_id = s.id)
+          WHERE (${isAll} OR i.company_id = ${cId})
+            AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
+            AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
+            AND (
+              ${deliveryStatus === 'all'}
+              OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+              OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+            )
+            AND (
+              ${skuPat === null}
+              OR EXISTS (
+                SELECT 1 FROM sale_items si
+                LEFT JOIN products p ON si.product_id = p.id
+                WHERE si.sale_id = i.sale_id AND (
+                  COALESCE(p.sku, '') ILIKE ${skuPat}
+                  OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+                  OR COALESCE(p.name, '') ILIKE ${skuPat}
+                  OR COALESCE(si.description, '') ILIKE ${skuPat}
+                  OR COALESCE(p.brand, '') ILIKE ${skuPat}
+                  OR COALESCE(p.model, '') ILIKE ${skuPat}
+                  OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+                )
+              )
+            )
+            AND (
+              ${searchPat === null}
+              OR COALESCE(i.invoice_number, '') ILIKE ${searchPat}
+              OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+              OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR EXISTS (
+                SELECT 1 FROM sale_items si
+                LEFT JOIN products p ON si.product_id = p.id
+                WHERE si.sale_id = i.sale_id AND (
+                  COALESCE(p.sku, '') ILIKE ${searchPat}
+                  OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                  OR COALESCE(p.name, '') ILIKE ${searchPat}
+                  OR COALESCE(si.description, '') ILIKE ${searchPat}
+                  OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                  OR COALESCE(p.model, '') ILIKE ${searchPat}
+                  OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                )
+              )
+            )
+          ORDER BY i.created_at DESC
+          LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+        `;
         await attachSaleItemsSummary(sql, rows, 'sale_id');
-        return res.status(200).json({ success: true, invoices: rows });
+        return res.status(200).json({
+          success: true,
+          invoices: rows,
+          summary: summaryData,
+          pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+        });
       } catch (listErr) {
         console.error("invoices-list query error:", listErr);
         return res.status(500).json({ error: "Failed to fetch invoices: " + listErr.message });
       }
+    }
+
+    // ═══════════════ BUYER / SKU FILTER SUMMARY ═══════════════
+    else if (action === "buyer-summary") {
+      const skuQ = String(req.query.sku_q || '').trim();
+      const skuPat = skuQ ? `%${skuQ}%` : null;
+      const fromDate = String(req.query.from_date || '').trim() || null;
+      const toDate = String(req.query.to_date || '').trim() || null;
+      const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      const matched = await sql`
+        SELECT s.id as sale_id, i.id as invoice_id, i.invoice_number, s.challan_number,
+               COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
+               COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
+               COALESCE(it.qty_sum, 0)::int as matched_units
+        FROM sales s
+        LEFT JOIN invoices i ON i.sale_id = s.id
+        LEFT JOIN customers cust ON COALESCE(i.customer_id, s.customer_id) = cust.id
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(SUM(si.quantity), 0) as qty_sum
+          FROM sale_items si
+          LEFT JOIN products p ON si.product_id = p.id
+          WHERE si.sale_id = s.id
+            AND (
+              ${skuPat === null}
+              OR COALESCE(p.sku, '') ILIKE ${skuPat}
+              OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+              OR COALESCE(p.name, '') ILIKE ${skuPat}
+              OR COALESCE(si.description, '') ILIKE ${skuPat}
+              OR COALESCE(p.brand, '') ILIKE ${skuPat}
+              OR COALESCE(p.model, '') ILIKE ${skuPat}
+              OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+            )
+        ) it ON true
+        WHERE (${isAll} OR COALESCE(i.company_id, s.company_id) = ${cId})
+          AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, s.created_at)::date >= ${fromDate}::date)
+          AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, s.created_at)::date <= ${toDate}::date)
+          AND (
+            ${deliveryStatus === 'all'}
+            OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+            OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+          )
+          AND (${skuPat === null} OR it.qty_sum > 0)
+        ORDER BY s.created_at DESC
+        LIMIT 500
+      `;
+
+      const buyerMap = new Map();
+      let invCount = 0;
+      let openCount = 0;
+      let delivCount = 0;
+      let totalUnits = 0;
+      for (const r of matched) {
+        if (r.invoice_id) invCount++;
+        else openCount++;
+        const hasDc = r.challan_number && String(r.challan_number).trim() !== '' && String(r.challan_number).toLowerCase() !== 'null';
+        if (hasDc) delivCount++;
+        totalUnits += (r.matched_units || 0);
+        const key = `${String(r.customer_name).trim().toLowerCase()}|${String(r.customer_phone || '').trim()}`;
+        if (!buyerMap.has(key)) {
+          buyerMap.set(key, { name: r.customer_name, phone: r.customer_phone || '', qty: 0, docs: [] });
+        }
+        const entry = buyerMap.get(key);
+        entry.qty += (r.matched_units || 0);
+        entry.docs.push(r.invoice_number || (r.challan_number ? `DC #${r.challan_number}` : `Order #${r.sale_id}`));
+      }
+
+      return res.status(200).json({
+        success: true,
+        customer_count: buyerMap.size,
+        invoice_count: invCount,
+        pending_order_count: openCount,
+        delivered_count: delivCount,
+        pending_delivery_count: matched.length - delivCount,
+        total_units: totalUnits,
+        buyers: Array.from(buyerMap.values()).slice(0, 15)
+      });
     }
 
     // ═══════════════ RESEQUENCE INVOICES MANUAL TRIGGER ═══════════════
@@ -2746,49 +3022,71 @@ module.exports = async function handler(req, res) {
         await resequenceReceipts(sql, null);
       }
 
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
-                 s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
-                 s.terms_conditions,
-                 c.name as company_name, u.username as cashier_name, inv.invoice_number,
-                 COALESCE(ret.return_count, 0)::int as return_count,
-                 COALESCE(ret.total_refunded, 0)::numeric as total_refunded
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : parseInt(compQuery, 10);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
           FROM sale_payments sp
           LEFT JOIN sales s ON sp.sale_id = s.id
           LEFT JOIN invoices inv ON inv.sale_id = s.id
           LEFT JOIN companies c ON sp.company_id = c.id
-          LEFT JOIN users u ON sp.cashier_id = u.id
-          LEFT JOIN (
-            SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-            FROM sales_returns GROUP BY sale_id
-          ) ret ON ret.sale_id = sp.sale_id
-          ORDER BY sp.payment_date DESC, sp.id DESC
+          WHERE (${isAll} OR sp.company_id = ${cId})
+            AND (
+              ${searchPat === null}
+              OR COALESCE(sp.receipt_number, 'RCP-' || LPAD(sp.id::text, 3, '0')) ILIKE ${searchPat}
+              OR COALESCE(inv.invoice_number, '') ILIKE ${searchPat}
+              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+              OR COALESCE(s.customer_name, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              OR COALESCE(sp.payment_mode, '') ILIKE ${searchPat}
+              OR COALESCE(sp.notes, '') ILIKE ${searchPat}
+              OR COALESCE(sp.transaction_ref, '') ILIKE ${searchPat}
+            )
         `;
-      } else {
-        const cId = parseInt(compQuery);
-        rows = await sql`
-          SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
-                 s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
-                 s.terms_conditions,
-                 c.name as company_name, u.username as cashier_name, inv.invoice_number,
-                 COALESCE(ret.return_count, 0)::int as return_count,
-                 COALESCE(ret.total_refunded, 0)::numeric as total_refunded
-          FROM sale_payments sp
-          LEFT JOIN sales s ON sp.sale_id = s.id
-          LEFT JOIN invoices inv ON inv.sale_id = s.id
-          LEFT JOIN companies c ON sp.company_id = c.id
-          LEFT JOIN users u ON sp.cashier_id = u.id
-          LEFT JOIN (
-            SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-            FROM sales_returns GROUP BY sale_id
-          ) ret ON ret.sale_id = sp.sale_id
-          WHERE sp.company_id = ${cId}
-          ORDER BY sp.payment_date DESC, sp.id DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, receipts: rows });
+
+      const rows = await sql`
+        SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
+               s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
+               s.terms_conditions,
+               c.name as company_name, u.username as cashier_name, inv.invoice_number,
+               COALESCE(ret.return_count, 0)::int as return_count,
+               COALESCE(ret.total_refunded, 0)::numeric as total_refunded
+        FROM sale_payments sp
+        LEFT JOIN sales s ON sp.sale_id = s.id
+        LEFT JOIN invoices inv ON inv.sale_id = s.id
+        LEFT JOIN companies c ON sp.company_id = c.id
+        LEFT JOIN users u ON sp.cashier_id = u.id
+        LEFT JOIN (
+          SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
+          FROM sales_returns GROUP BY sale_id
+        ) ret ON ret.sale_id = sp.sale_id
+        WHERE (${isAll} OR sp.company_id = ${cId})
+          AND (
+            ${searchPat === null}
+            OR COALESCE(sp.receipt_number, 'RCP-' || LPAD(sp.id::text, 3, '0')) ILIKE ${searchPat}
+            OR COALESCE(inv.invoice_number, '') ILIKE ${searchPat}
+            OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+            OR COALESCE(s.customer_name, '') ILIKE ${searchPat}
+            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            OR COALESCE(sp.payment_mode, '') ILIKE ${searchPat}
+            OR COALESCE(sp.notes, '') ILIKE ${searchPat}
+            OR COALESCE(sp.transaction_ref, '') ILIKE ${searchPat}
+          )
+        ORDER BY sp.payment_date DESC, sp.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        receipts: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ DELETE PAYMENT RECEIPT (SUPERADMIN ONLY) ═══════════════
@@ -2839,146 +3137,83 @@ module.exports = async function handler(req, res) {
     // ═══════════════ SEARCH SOLD ITEMS FOR RETURNS ═══════════════
     else if (action === "search-sold-items") {
       const { q } = req.query;
+      const pg = parsePaginationParams(req, 10);
       const searchStr = (q || "").trim();
+      const pattern = searchStr ? ('%' + searchStr + '%') : null;
       const cId = isNaN(parseInt(compQuery, 10)) ? null : parseInt(compQuery, 10);
+      const useAll = isAll || !cId;
 
-      let rows;
-      if (!searchStr) {
-        if (isAll || !cId) {
-          rows = await sql`
-            SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
-                   COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
-                   COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
-                   CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
-                   sr.return_number, sr.return_date
-            FROM sale_items si
-            JOIN sales s ON si.sale_id = s.id
-            LEFT JOIN invoices inv ON inv.sale_id = s.id
-            LEFT JOIN products p ON si.product_id = p.id
-            LEFT JOIN companies c ON s.company_id = c.id
-            LEFT JOIN (
-              SELECT sale_id, product_id, serial_number,
-                     SUM(quantity_returned)::int as total_returned_qty,
-                     MAX(return_number) as return_number,
-                     MAX(return_date) as return_date
-              FROM sales_returns
-              GROUP BY sale_id, product_id, serial_number
-            ) sr ON sr.sale_id = si.sale_id
-                 AND (
-                   (si.serial_number IS NOT NULL AND si.serial_number != '' AND LOWER(TRIM(sr.serial_number)) = LOWER(TRIM(si.serial_number)))
-                   OR ((si.serial_number IS NULL OR si.serial_number = '') AND (sr.product_id = si.product_id OR sr.product_id IS NULL))
-                 )
-            WHERE (s.is_custom IS NOT TRUE OR s.is_custom = false)
-            ORDER BY s.created_at DESC
-            LIMIT 50
-          `;
-        } else {
-          rows = await sql`
-            SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
-                   COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
-                   COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
-                   CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
-                   sr.return_number, sr.return_date
-            FROM sale_items si
-            JOIN sales s ON si.sale_id = s.id
-            LEFT JOIN invoices inv ON inv.sale_id = s.id
-            LEFT JOIN products p ON si.product_id = p.id
-            LEFT JOIN companies c ON s.company_id = c.id
-            LEFT JOIN (
-              SELECT sale_id, product_id, serial_number,
-                     SUM(quantity_returned)::int as total_returned_qty,
-                     MAX(return_number) as return_number,
-                     MAX(return_date) as return_date
-              FROM sales_returns
-              GROUP BY sale_id, product_id, serial_number
-            ) sr ON sr.sale_id = si.sale_id
-                 AND (
-                   (si.serial_number IS NOT NULL AND si.serial_number != '' AND LOWER(TRIM(sr.serial_number)) = LOWER(TRIM(si.serial_number)))
-                   OR ((si.serial_number IS NULL OR si.serial_number = '') AND (sr.product_id = si.product_id OR sr.product_id IS NULL))
-                 )
-            WHERE s.company_id = ${cId} AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-            ORDER BY s.created_at DESC
-            LIMIT 50
-          `;
-        }
-      } else {
-        const pattern = '%' + searchStr + '%';
-        if (isAll || !cId) {
-          rows = await sql`
-            SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
-                   COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
-                   COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
-                   CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
-                   sr.return_number, sr.return_date
-            FROM sale_items si
-            JOIN sales s ON si.sale_id = s.id
-            LEFT JOIN invoices inv ON inv.sale_id = s.id
-            LEFT JOIN products p ON si.product_id = p.id
-            LEFT JOIN companies c ON s.company_id = c.id
-            LEFT JOIN (
-              SELECT sale_id, product_id, serial_number,
-                     SUM(quantity_returned)::int as total_returned_qty,
-                     MAX(return_number) as return_number,
-                     MAX(return_date) as return_date
-              FROM sales_returns
-              GROUP BY sale_id, product_id, serial_number
-            ) sr ON sr.sale_id = si.sale_id
-                 AND (
-                   (si.serial_number IS NOT NULL AND si.serial_number != '' AND LOWER(TRIM(sr.serial_number)) = LOWER(TRIM(si.serial_number)))
-                   OR ((si.serial_number IS NULL OR si.serial_number = '') AND (sr.product_id = si.product_id OR sr.product_id IS NULL))
-                 )
-            WHERE (s.is_custom IS NOT TRUE OR s.is_custom = false) AND (
-              s.challan_number ILIKE ${pattern}
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM sale_items si
+          JOIN sales s ON si.sale_id = s.id
+          LEFT JOIN invoices inv ON inv.sale_id = s.id
+          LEFT JOIN products p ON si.product_id = p.id
+          WHERE (${useAll} OR s.company_id = ${cId})
+            AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
+            AND (
+              ${pattern === null}
+              OR s.challan_number ILIKE ${pattern}
               OR inv.invoice_number ILIKE ${pattern}
               OR s.customer_name ILIKE ${pattern}
               OR s.cell_phone ILIKE ${pattern}
               OR p.name ILIKE ${pattern}
+              OR p.brand ILIKE ${pattern}
+              OR p.model ILIKE ${pattern}
               OR si.description ILIKE ${pattern}
               OR si.serial_number ILIKE ${pattern}
             )
-            ORDER BY s.created_at DESC
-            LIMIT 50
-          `;
-        } else {
-          rows = await sql`
-            SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
-                   COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
-                   COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
-                   CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
-                   sr.return_number, sr.return_date
-            FROM sale_items si
-            JOIN sales s ON si.sale_id = s.id
-            LEFT JOIN invoices inv ON inv.sale_id = s.id
-            LEFT JOIN products p ON si.product_id = p.id
-            LEFT JOIN companies c ON s.company_id = c.id
-            LEFT JOIN (
-              SELECT sale_id, product_id, serial_number,
-                     SUM(quantity_returned)::int as total_returned_qty,
-                     MAX(return_number) as return_number,
-                     MAX(return_date) as return_date
-              FROM sales_returns
-              GROUP BY sale_id, product_id, serial_number
-            ) sr ON sr.sale_id = si.sale_id
-                 AND (
-                   (si.serial_number IS NOT NULL AND si.serial_number != '' AND LOWER(TRIM(sr.serial_number)) = LOWER(TRIM(si.serial_number)))
-                   OR ((si.serial_number IS NULL OR si.serial_number = '') AND (sr.product_id = si.product_id OR sr.product_id IS NULL))
-                 )
-            WHERE s.company_id = ${cId} AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-              AND (
-                s.challan_number ILIKE ${pattern}
-                OR inv.invoice_number ILIKE ${pattern}
-                OR s.customer_name ILIKE ${pattern}
-                OR s.cell_phone ILIKE ${pattern}
-                OR p.name ILIKE ${pattern}
-                OR si.description ILIKE ${pattern}
-                OR si.serial_number ILIKE ${pattern}
-              )
-            ORDER BY s.created_at DESC
-            LIMIT 50
-          `;
-        }
+        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, items: rows });
+
+      const rows = await sql`
+        SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
+               COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
+               COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
+               CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
+               sr.return_number, sr.return_date
+        FROM sale_items si
+        JOIN sales s ON si.sale_id = s.id
+        LEFT JOIN invoices inv ON inv.sale_id = s.id
+        LEFT JOIN products p ON si.product_id = p.id
+        LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN (
+          SELECT sale_id, product_id, serial_number,
+                 SUM(quantity_returned)::int as total_returned_qty,
+                 MAX(return_number) as return_number,
+                 MAX(return_date) as return_date
+          FROM sales_returns
+          GROUP BY sale_id, product_id, serial_number
+        ) sr ON sr.sale_id = si.sale_id
+             AND (
+               (si.serial_number IS NOT NULL AND si.serial_number != '' AND LOWER(TRIM(sr.serial_number)) = LOWER(TRIM(si.serial_number)))
+               OR ((si.serial_number IS NULL OR si.serial_number = '') AND (sr.product_id = si.product_id OR sr.product_id IS NULL))
+             )
+        WHERE (${useAll} OR s.company_id = ${cId})
+          AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
+          AND (
+            ${pattern === null}
+            OR s.challan_number ILIKE ${pattern}
+            OR inv.invoice_number ILIKE ${pattern}
+            OR s.customer_name ILIKE ${pattern}
+            OR s.cell_phone ILIKE ${pattern}
+            OR p.name ILIKE ${pattern}
+            OR p.brand ILIKE ${pattern}
+            OR p.model ILIKE ${pattern}
+            OR si.description ILIKE ${pattern}
+            OR si.serial_number ILIKE ${pattern}
+          )
+        ORDER BY s.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 50} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        items: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ PROCESS SALES RETURN ═══════════════
@@ -3156,26 +3391,30 @@ module.exports = async function handler(req, res) {
 
     // ═══════════════ LIST SALES RETURNS ═══════════════
     else if (action === "list-returns") {
-      let rows;
-      if (isAll) {
-        rows = await sql`
-          SELECT r.*, c.name as company_name, s.challan_number
-          FROM sales_returns r
-          LEFT JOIN sales s ON r.sale_id = s.id
-          LEFT JOIN companies c ON r.company_id = c.id
-          ORDER BY r.created_at DESC
+      const pg = parsePaginationParams(req, 10);
+      const cId = isAll ? null : parseInt(compQuery, 10);
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total FROM sales_returns r
+          WHERE (${isAll} OR r.company_id = ${cId})
         `;
-      } else {
-        rows = await sql`
-          SELECT r.*, c.name as company_name, s.challan_number
-          FROM sales_returns r
-          LEFT JOIN sales s ON r.sale_id = s.id
-          LEFT JOIN companies c ON r.company_id = c.id
-          WHERE r.company_id = ${parseInt(compQuery)}
-          ORDER BY r.created_at DESC
-        `;
+        totalCount = cntRows[0]?.total || 0;
       }
-      return res.status(200).json({ success: true, returns: rows });
+      const rows = await sql`
+        SELECT r.*, c.name as company_name, s.challan_number
+        FROM sales_returns r
+        LEFT JOIN sales s ON r.sale_id = s.id
+        LEFT JOIN companies c ON r.company_id = c.id
+        WHERE (${isAll} OR r.company_id = ${cId})
+        ORDER BY r.created_at DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      return res.status(200).json({
+        success: true,
+        returns: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     // ═══════════════ GET RETURN DETAILS FOR PRINTING ═══════════════

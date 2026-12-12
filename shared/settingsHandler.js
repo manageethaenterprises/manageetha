@@ -45,34 +45,84 @@ async function ensureSettingsTables(sql) {
   } catch (_) {}
 }
 
-async function getSmtpConfigForCompany(sql, companyId) {
-  let smtp = null;
-  if (companyId) {
-    const compSmtp = await sql`
-      SELECT * FROM smtp_settings 
-      WHERE company_id = ${parseInt(companyId)}
-      ORDER BY is_default DESC, id ASC 
-      LIMIT 1
-    `;
-    if (compSmtp.length > 0) smtp = compSmtp[0];
-  }
+function escapeEmailHtml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
-  if (!smtp) {
-    const defSmtp = await sql`
-      SELECT * FROM smtp_settings 
-      WHERE is_default = true OR company_id IS NULL
-      ORDER BY is_default DESC, id ASC 
-      LIMIT 1
-    `;
-    if (defSmtp.length > 0) smtp = defSmtp[0];
-  }
+function hasUsableSmtpConfig(smtp) {
+  if (!smtp) return false;
+  const host = String(smtp.smtp_host || "").trim();
+  const fromEmail = String(smtp.from_email || "").trim();
+  const authUser = String(smtp.smtp_user || smtp.from_email || "").trim();
+  return Boolean(host && fromEmail && authUser);
+}
 
-  if (!smtp) {
-    const anySmtp = await sql`SELECT * FROM smtp_settings ORDER BY id ASC LIMIT 1`;
-    if (anySmtp.length > 0) smtp = anySmtp[0];
-  }
+async function getSmtpConfigForCompany(sql, companyId, userId = null) {
+  try {
+    let smtp = null;
+    const cId = companyId ? parseInt(companyId, 10) : null;
+    const uId = userId ? parseInt(userId, 10) : null;
 
-  return smtp;
+    if (cId) {
+      const compSmtp = await sql`
+        SELECT * FROM smtp_settings
+        WHERE company_id = ${cId}
+          AND user_id IS NULL
+          AND NULLIF(TRIM(COALESCE(smtp_host, '')), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(from_email, '')), '') IS NOT NULL
+        ORDER BY is_default DESC, id ASC
+        LIMIT 1
+      `;
+      if (compSmtp.length > 0) smtp = compSmtp[0];
+    }
+
+    if (!smtp) {
+      const globalSmtp = await sql`
+        SELECT * FROM smtp_settings
+        WHERE company_id IS NULL
+          AND user_id IS NULL
+          AND NULLIF(TRIM(COALESCE(smtp_host, '')), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(from_email, '')), '') IS NOT NULL
+        ORDER BY is_default DESC, id ASC
+        LIMIT 1
+      `;
+      if (globalSmtp.length > 0) smtp = globalSmtp[0];
+    }
+
+    if (!smtp && uId) {
+      const userSmtp = await sql`
+        SELECT * FROM smtp_settings
+        WHERE user_id = ${uId}
+          AND NULLIF(TRIM(COALESCE(smtp_host, '')), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(from_email, '')), '') IS NOT NULL
+        ORDER BY is_default DESC, id ASC
+        LIMIT 1
+      `;
+      if (userSmtp.length > 0) smtp = userSmtp[0];
+    }
+
+    if (!smtp) {
+      const defSmtp = await sql`
+        SELECT * FROM smtp_settings
+        WHERE user_id IS NULL
+          AND NULLIF(TRIM(COALESCE(smtp_host, '')), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(from_email, '')), '') IS NOT NULL
+        ORDER BY is_default DESC, id ASC
+        LIMIT 1
+      `;
+      if (defSmtp.length > 0) smtp = defSmtp[0];
+    }
+
+    return hasUsableSmtpConfig(smtp) ? smtp : null;
+  } catch (err) {
+    console.warn("getSmtpConfigForCompany warning:", err.message);
+    return null;
+  }
 }
 
 function createTransporter(smtp) {
@@ -143,10 +193,12 @@ async function handleSettings(req, res) {
 
       const userProfile = rows[0];
 
-      // Check if SMTP is configured for this company/user
-      const smtp = await getSmtpConfigForCompany(sql, userProfile.company_id);
+      // Check if SMTP is configured for this company/user (or fallback Inspenox mailer)
+      const smtp = await getSmtpConfigForCompany(sql, userProfile.company_id, userProfile.id);
+      const fallbackGmail = smtp ? null : await getInspenoxGmailConfig(sql).catch(() => null);
       const emailConfig = {
         has_smtp: Boolean(smtp),
+        has_fallback_mailer: Boolean(fallbackGmail && fallbackGmail.pass),
         smtp_host: smtp ? smtp.smtp_host : null,
         from_email: smtp ? maskEmail(smtp.from_email) : null,
         from_name: smtp ? (smtp.from_name || smtp.profile_name) : null
@@ -244,14 +296,6 @@ async function handleSettings(req, res) {
 
       const targetEmail = curUser.email.trim();
 
-      // Find company SMTP
-      const smtp = await getSmtpConfigForCompany(sql, curUser.company_id);
-      if (!smtp) {
-        return res.status(400).json({
-          error: "No outgoing email (SMTP) server configured for your company. Please ask your administrator to configure SMTP under Marketing / Email Settings first."
-        });
-      }
-
       // Invalidate existing unused OTPs for this user
       await sql`UPDATE password_reset_otps SET is_used = true WHERE user_id = ${user.id} AND is_used = false`;
 
@@ -264,72 +308,16 @@ async function handleSettings(req, res) {
         VALUES (${user.id}, ${targetEmail}, ${otpCode}, ${expiresAt}, false)
       `;
 
-      const compName = curUser.company_name || smtp.from_name || "Business ERP Suite";
-      const displayName = curUser.full_name || curUser.username;
-
-      const htmlBody = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta charset="utf-8">
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #1e293b; }
-            .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.06); }
-            .header { background: linear-gradient(135deg, #1e3a8a, #2563eb); color: #ffffff; padding: 24px 28px; text-align: center; }
-            .content { padding: 28px; }
-            .otp-box { background: #f1f5f9; border: 2px dashed #93c5fd; border-radius: 8px; padding: 18px; text-align: center; margin: 22px 0; }
-            .otp-number { font-size: 34px; font-weight: 800; letter-spacing: 8px; color: #1d4ed8; font-family: monospace; }
-            .footer { background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px; text-align: center; font-size: 11px; color: #64748b; }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <div class="header">
-              <h2 style="margin:0;font-size:20px;font-weight:700;">${compName}</h2>
-              <div style="font-size:12px;opacity:0.85;margin-top:4px;">Security & Account Authentication</div>
-            </div>
-            <div class="content">
-              <p style="font-size:15px;margin-top:0;">Hello <strong>${displayName}</strong>,</p>
-              <p style="font-size:13.5px;color:#475569;line-height:1.5;">
-                We received a request to reset your password for your account (<strong>${curUser.username}</strong>). Use the verification code below to confirm your request:
-              </p>
-              <div class="otp-box">
-                <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Your One-Time Password (OTP)</div>
-                <div class="otp-number">${otpCode}</div>
-                <div style="font-size:11px;color:#dc2626;font-weight:600;margin-top:6px;">⏱️ Valid for 10 minutes only</div>
-              </div>
-              <p style="font-size:12.5px;color:#64748b;line-height:1.4;">
-                If you did not request this password reset, please contact your company administrator immediately. Never share your OTP with anyone.
-              </p>
-            </div>
-            <div class="footer">
-              <p style="margin:0 0 10px 0;">This is an automated system email generated by ${compName} ERP. Please do not reply.</p>
-              <div style="padding-top:10px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;">
-                ⚡ Powered by <a href="https://inspenox.in/products/business-suite" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;font-weight:700;">inspenox Business Suite</a>
-              </div>
-            </div>
-          </div>
-        </body>
-        </html>
-      `;
-
       try {
-        const transporter = createTransporter(smtp);
-        await transporter.sendMail({
-          from: smtp.from_name ? `"${smtp.from_name}" <${smtp.from_email}>` : smtp.from_email,
-          to: targetEmail,
-          subject: `🔐 Your Password Reset OTP: ${otpCode} — ${compName}`,
-          html: htmlBody,
-          text: `Your password reset code is ${otpCode}. It is valid for 10 minutes. If you did not request this, please ignore this email.\n\nPowered by inspenox (https://inspenox.in)`
+        await sendPasswordResetOtpMail(sql, {
+          companyId: curUser.company_id,
+          userId: curUser.id,
+          username: curUser.username,
+          fullName: curUser.full_name,
+          companyName: curUser.company_name,
+          targetEmail,
+          otpCode
         });
-
-        // Log to email_logs
-        try {
-          await sql`
-            INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status)
-            VALUES (${curUser.company_id}, ${user.id}, ${smtp.id}, ${smtp.from_email}, ${targetEmail}, 'Password Reset OTP', 'OTP Code Sent', 'sent')
-          `;
-        } catch (_) {}
 
         return res.status(200).json({
           success: true,
@@ -338,8 +326,8 @@ async function handleSettings(req, res) {
         });
       } catch (mailErr) {
         console.error("Email send error:", mailErr);
-        return res.status(500).json({
-          error: `Failed to send email OTP via company mail server: ${mailErr.message}. Please verify SMTP settings.`
+        return res.status(mailErr.code === "SMTP_NOT_CONFIGURED" ? 400 : 500).json({
+          error: `Failed to send email OTP: ${mailErr.message}. Please verify SMTP / mail configuration.`
         });
       }
     }
@@ -575,11 +563,6 @@ async function handleSettings(req, res) {
         return res.status(400).json({ error: "User does not have an email address registered." });
       }
 
-      const smtp = await getSmtpConfigForCompany(sql, targetUser.company_id);
-      if (!smtp) {
-        return res.status(400).json({ error: "No outgoing email (SMTP) server configured for this company." });
-      }
-
       const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -589,32 +572,26 @@ async function handleSettings(req, res) {
         VALUES (${targetId}, ${targetUser.email}, ${otpCode}, ${expiresAt}, false)
       `;
 
-      const compName = targetUser.company_name || smtp.from_name || "Business ERP Suite";
-      const transporter = createTransporter(smtp);
+      try {
+        await sendPasswordResetOtpMail(sql, {
+          companyId: targetUser.company_id,
+          userId: targetUser.id,
+          username: targetUser.username,
+          fullName: targetUser.full_name,
+          companyName: targetUser.company_name,
+          targetEmail: targetUser.email,
+          otpCode
+        });
 
-      await transporter.sendMail({
-        from: smtp.from_name ? `"${smtp.from_name}" <${smtp.from_email}>` : smtp.from_email,
-        to: targetUser.email,
-        subject: `🔐 Password Reset OTP: ${otpCode} — ${compName}`,
-        html: `
-          <div style="font-family:sans-serif;padding:24px;max-width:500px;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff;margin:0 auto;">
-            <h3 style="color:#1d4ed8;margin-top:0;">${compName} Password Reset</h3>
-            <p style="font-size:14px;color:#334155;">Hello <strong>${targetUser.full_name || targetUser.username}</strong>,</p>
-            <p style="font-size:13.5px;color:#475569;line-height:1.5;">An administrator has initiated a password reset for your account. Your verification OTP code is:</p>
-            <div style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#1e40af;text-align:center;padding:15px;background:#f1f5f9;border-radius:8px;margin:15px 0;">${otpCode}</div>
-            <p style="color:#64748b;font-size:12px;margin-bottom:18px;">⏱️ Valid for 10 minutes. If you did not expect this, please notify your administrator.</p>
-            <div style="padding-top:12px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;text-align:center;">
-              ⚡ Powered by <a href="https://inspenox.in" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;font-weight:700;">inspenox</a> (<a href="https://inspenox.in" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;">inspenox.in</a>)
-            </div>
-          </div>
-        `,
-        text: `Your password reset code is ${otpCode}. Valid for 10 minutes.\n\nPowered by inspenox (https://inspenox.in)`
-      });
-
-      return res.status(200).json({
-        success: true,
-        message: `OTP successfully emailed to ${maskEmail(targetUser.email)}!`
-      });
+        return res.status(200).json({
+          success: true,
+          message: `OTP successfully emailed to ${maskEmail(targetUser.email)}!`
+        });
+      } catch (mailErr) {
+        return res.status(mailErr.code === "SMTP_NOT_CONFIGURED" ? 400 : 500).json({
+          error: `Failed to send OTP email: ${mailErr.message}`
+        });
+      }
     }
 
     else {
@@ -627,39 +604,15 @@ async function handleSettings(req, res) {
 }
 
 async function sendPasswordResetOtpMail(sql, { companyId, userId, username, fullName, companyName, targetEmail, otpCode }) {
-  const compName = companyName || "Business ERP Suite";
+  const safeCompNameRaw = String(companyName || "").replace(/["\r\n]+/g, "").trim();
+  const smtp = await getSmtpConfigForCompany(sql, companyId, userId);
+  const compName = safeCompNameRaw || String(smtp?.from_name || "").replace(/["\r\n]+/g, "").trim() || "Business ERP Suite";
   const displayName = fullName || username || "User";
-  const smtp = await getSmtpConfigForCompany(sql, companyId);
 
-  let transporter = null;
-  let fromAddr = "";
-  let smtpId = null;
-
-  if (smtp && smtp.smtp_host) {
-    transporter = createTransporter(smtp);
-    fromAddr = smtp.from_name ? `"${smtp.from_name}" <${smtp.from_email}>` : smtp.from_email;
-    smtpId = smtp.id || null;
-  } else {
-    const gmailCfg = await getInspenoxGmailConfig(sql);
-    if (gmailCfg && gmailCfg.pass) {
-      transporter = nodemailer.createTransport({
-        host: "smtp.gmail.com",
-        port: 465,
-        secure: true,
-        auth: { user: gmailCfg.user, pass: gmailCfg.pass },
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000
-      });
-      fromAddr = `"${compName} Security" <${gmailCfg.user}>`;
-    }
-  }
-
-  if (!transporter) {
-    const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP or INSPENOX_GMAIL_APP_PASSWORD.");
-    err.code = "SMTP_NOT_CONFIGURED";
-    throw err;
-  }
+  const compHtml = escapeEmailHtml(compName);
+  const displayHtml = escapeEmailHtml(displayName);
+  const userHtml = escapeEmailHtml(username || "user");
+  const otpHtml = escapeEmailHtml(otpCode);
 
   const htmlBody = `
     <!DOCTYPE html>
@@ -679,17 +632,17 @@ async function sendPasswordResetOtpMail(sql, { companyId, userId, username, full
     <body>
       <div class="card">
         <div class="header">
-          <h2 style="margin:0;font-size:20px;font-weight:700;">${compName}</h2>
+          <h2 style="margin:0;font-size:20px;font-weight:700;">${compHtml}</h2>
           <div style="font-size:12px;opacity:0.85;margin-top:4px;">Password Recovery &amp; Verification</div>
         </div>
         <div class="content">
-          <p style="font-size:15px;margin-top:0;">Hello <strong>${displayName}</strong>,</p>
+          <p style="font-size:15px;margin-top:0;">Hello <strong>${displayHtml}</strong>,</p>
           <p style="font-size:13.5px;color:#475569;line-height:1.5;">
-            We received a request to reset the password for account (<strong>${username}</strong>). Use the verification code below:
+            We received a request to reset the password for account (<strong>${userHtml}</strong>). Use the verification code below:
           </p>
           <div class="otp-box">
             <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;">Your One-Time Password (OTP)</div>
-            <div class="otp-number">${otpCode}</div>
+            <div class="otp-number">${otpHtml}</div>
             <div style="font-size:11px;color:#dc2626;font-weight:600;margin-top:6px;">⏱️ Valid for 10 minutes only</div>
           </div>
           <p style="font-size:12.5px;color:#64748b;line-height:1.4;">
@@ -697,7 +650,7 @@ async function sendPasswordResetOtpMail(sql, { companyId, userId, username, full
           </p>
         </div>
         <div class="footer">
-          <p style="margin:0 0 10px 0;">Automated security email from ${compName} ERP.</p>
+          <p style="margin:0 0 10px 0;">Automated security email from ${compHtml} ERP.</p>
           <div style="padding-top:10px;border-top:1px solid #e2e8f0;font-size:11.5px;color:#64748b;">
             ⚡ Powered by <a href="https://inspenox.in/products/business-suite" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:none;font-weight:700;">inspenox Business Suite</a>
           </div>
@@ -707,13 +660,57 @@ async function sendPasswordResetOtpMail(sql, { companyId, userId, username, full
     </html>
   `;
 
-  await transporter.sendMail({
-    from: fromAddr,
+  const mailContent = {
     to: targetEmail,
     subject: `🔐 Your Password Reset OTP: ${otpCode} — ${compName}`,
     html: htmlBody,
     text: `Your password reset OTP for ${username} is ${otpCode}. Valid for 10 minutes.`
-  });
+  };
+
+  let sentVia = null;
+  let fromAddr = "";
+  let smtpId = null;
+
+  // 1. Try ERP SMTP configuration first if present
+  if (hasUsableSmtpConfig(smtp)) {
+    const cleanFromName = String(smtp.from_name || "").replace(/["\r\n]+/g, "").trim();
+    const cleanFromEmail = String(smtp.from_email).trim();
+    const erpFromAddr = cleanFromName ? `"${cleanFromName}" <${cleanFromEmail}>` : cleanFromEmail;
+    try {
+      const erpTransporter = createTransporter(smtp);
+      await erpTransporter.sendMail({ from: erpFromAddr, ...mailContent });
+      sentVia = "erp_smtp";
+      fromAddr = erpFromAddr;
+      smtpId = smtp.id || null;
+    } catch (smtpErr) {
+      console.warn("ERP SMTP OTP send failed, falling back to inspenox@gmail.com:", smtpErr.message);
+    }
+  }
+
+  // 2. Fallback to inspenox@gmail.com when ERP SMTP is absent or unavailable
+  if (!sentVia) {
+    const gmailCfg = await getInspenoxGmailConfig(sql);
+    if (!gmailCfg || !gmailCfg.pass) {
+      const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP or INSPENOX_GMAIL_APP_PASSWORD.");
+      err.code = "SMTP_NOT_CONFIGURED";
+      throw err;
+    }
+    const senderEmail = String(gmailCfg.user || "inspenox@gmail.com").trim() || "inspenox@gmail.com";
+    const gmailFromAddr = `"${compName} Security" <${senderEmail}>`;
+    const gmailTransporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: { user: senderEmail, pass: gmailCfg.pass },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
+    });
+    await gmailTransporter.sendMail({ from: gmailFromAddr, ...mailContent });
+    sentVia = "inspenox_gmail";
+    fromAddr = gmailFromAddr;
+    smtpId = null;
+  }
 
   try {
     await sql`
@@ -721,6 +718,8 @@ async function sendPasswordResetOtpMail(sql, { companyId, userId, username, full
       VALUES (${companyId || null}, ${userId || null}, ${smtpId}, ${fromAddr}, ${targetEmail}, 'Password Reset OTP', 'OTP Code Sent', 'sent')
     `;
   } catch (_) {}
+
+  return { mailer: sentVia, from_email: fromAddr, smtp_id: smtpId };
 }
 
 module.exports = {

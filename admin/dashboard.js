@@ -1409,7 +1409,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261210_v10";
+const ERP_MODULE_VERSION = "20261212_v2";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

@@ -278,6 +278,7 @@ function loadSecuritySubTab() {
   const cfg = settingsEmailConfig || {};
   const hasEmail = Boolean(u.email && u.email.trim());
   const hasSmtp = Boolean(cfg.has_smtp);
+  const hasFallbackMailer = Boolean(cfg.has_fallback_mailer);
 
   container.innerHTML = `
     <div style="max-width:800px;margin:0 auto;">
@@ -288,7 +289,7 @@ function loadSecuritySubTab() {
           <div style="flex:1;">
             <h4 style="margin:0 0 4px 0;font-size:14.5px;font-weight:700;color:var(--text1);">Two-Factor Verified Password Reset</h4>
             <div style="font-size:12.5px;color:var(--text2);line-height:1.5;">
-              To protect your business account, password resets require email authentication. An authorized 6-digit One-Time Password (OTP) will be sent through your company's secure outgoing mail server (SMTP) to your registered email address.
+              To protect your business account, password resets require email authentication. A 6-digit One-Time Password (OTP) will be sent via your ERP's configured SMTP server (or the default system mailer if no ERP SMTP is configured) to your registered email address.
             </div>
             <div style="display:flex;gap:16px;margin-top:10px;font-size:12px;flex-wrap:wrap;">
               <div>
@@ -296,8 +297,8 @@ function loadSecuritySubTab() {
                 <strong>${hasEmail ? esc(u.email) : '<span style="color:#dc2626;">Not Set (Required)</span>'}</strong>
               </div>
               <div>
-                <span style="color:var(--text3);">Company Mail Server:</span> 
-                <strong>${hasSmtp ? `<span style="color:#16a34a;">🟢 Connected (${esc(cfg.smtp_host || 'SMTP')})</span>` : '<span style="color:#eab308;">⚠️ Pending SMTP Setup</span>'}</strong>
+                <span style="color:var(--text3);">Outgoing Mail Server:</span> 
+                <strong>${hasSmtp ? `<span style="color:#16a34a;">🟢 Connected (${esc(cfg.smtp_host || 'SMTP')})</span>` : (hasFallbackMailer ? '<span style="color:#16a34a;">🟢 Active (System Default Mailer)</span>' : '<span style="color:#eab308;">⚠️ Pending SMTP Setup</span>')}</strong>
               </div>
             </div>
           </div>

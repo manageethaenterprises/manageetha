@@ -1338,11 +1338,16 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
   // Save Permissions handler
   on("saveMatrixBtn", "click", async (e) => {
     const btn = e.target.closest("button") || document.getElementById("saveMatrixBtn");
-    if (btn && btn.disabled) return;
-    const origHtml = btn ? btn.innerHTML : "💾 Save Permissions";
+    if (btn && (btn.disabled || btn.dataset.btnLoading === "true")) return;
+    const origHtml = btn ? (btn.dataset.origHtml || btn.innerHTML) : "💾 Save Permissions";
     if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Saving...`;
+      if (typeof window.setButtonLoading === "function") {
+        window.setButtonLoading(btn, true, "Saving...", origHtml);
+      } else {
+        btn.dataset.btnLoading = "true";
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Saving...`;
+      }
     }
 
     const isUserScope = scopeSelect.value === "user";
@@ -1380,9 +1385,9 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
               window.currentMenus = currentMenus = meData.menus;
               renderSidebar();
             }
-          });
+          }).catch(() => {});
         }
-        loadMatrix();
+        await loadMatrix();
       } else {
         showToast(data.error || "Failed to save permissions", "error");
       }
@@ -1390,8 +1395,13 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
       showToast("Save error: " + err.message, "error");
     } finally {
       if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = origHtml;
+        if (typeof window.setButtonLoading === "function") {
+          window.setButtonLoading(btn, false);
+        } else {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+          delete btn.dataset.btnLoading;
+        }
       }
     }
   });

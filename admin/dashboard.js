@@ -116,9 +116,10 @@ document.addEventListener("click", function (e) {
   if (btn.hasAttribute("data-page") || btn.hasAttribute("data-sort-key") || btn.classList.contains("modal-close") || btn.classList.contains("close") || btn.classList.contains("closeModalBtn") || btn.classList.contains("closeSupModal") || btn.classList.contains("closeDispModal") || btn.classList.contains("closeImpModal") || btn.classList.contains("closeRecModal") || btn.classList.contains("closeQpModal") || btn.textContent.trim() === "×" || btn.textContent.trim().toLowerCase() === "cancel") return;
 
   // Provide tactile loading feedback for action buttons that don't have explicit handlers
+  const capturedHtmlAtClick = btn.innerHTML;
   setTimeout(() => {
-    // If the button's own click handler already took control, don't interfere
-    if (btn.dataset.btnLoading === "true" || !document.body.contains(btn)) return;
+    // If the button's own click handler already took control or modified it, don't interfere
+    if (btn.disabled || btn.dataset.btnLoading === "true" || !document.body.contains(btn) || btn.innerHTML !== capturedHtmlAtClick) return;
 
     // Detect contextual label
     const rawText = (btn.textContent || "").trim();
@@ -639,7 +640,8 @@ window.createServerPagedTable = function(config = {}) {
     }
 
     if (total === 0 || items.length === 0) {
-      tbodyEl.innerHTML = config.emptyHtml || `<tr><td colspan="100" style="text-align:center;padding:24px;color:var(--text3);">No records found.</td></tr>`;
+      const emptyMarkup = typeof config.emptyHtml === "function" ? config.emptyHtml(meta) : config.emptyHtml;
+      tbodyEl.innerHTML = emptyMarkup || `<tr><td colspan="100" style="text-align:center;padding:24px;color:var(--text3);">No records found.</td></tr>`;
       if (pagEl) pagEl.innerHTML = "";
       if (infoEl) infoEl.innerHTML = `<span style="font-size:12px;color:var(--text3);font-weight:500;">Showing 0 entries</span>`;
       if (typeof config.onRender === "function") config.onRender([], safePage, meta);
@@ -1096,7 +1098,7 @@ function renderCompanySwitcher() {
   select.value = selectedCompanyId;
 
   select.addEventListener("change", () => {
-    selectedCompanyId = select.value;
+    window.selectedCompanyId = selectedCompanyId = select.value;
     localStorage.setItem("selectedCompanyId", selectedCompanyId);
     // Refresh current tab data
     if (activeTab) switchTab(activeTab);
@@ -1487,7 +1489,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261212_v5";
+const ERP_MODULE_VERSION = "20261212_v6";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

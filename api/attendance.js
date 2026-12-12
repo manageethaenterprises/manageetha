@@ -32,6 +32,8 @@ function getISTTime(d = new Date()) {
   return d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false });
 }
 
+let attendanceSchemaEnsured = false;
+
 module.exports = withRequestMonitor("attendance", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
@@ -42,7 +44,10 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
   const action = req.query.action || req.body?.action || "list";
 
   try {
-    try { await sql`ALTER TABLE attendance ADD COLUMN IF NOT EXISTS remarks TEXT`; } catch (e) {}
+    if (!attendanceSchemaEnsured) {
+      try { await sql`ALTER TABLE attendance ADD COLUMN IF NOT EXISTS remarks TEXT`; } catch (e) {}
+      attendanceSchemaEnsured = true;
+    }
     try { await sql`ALTER TABLE attendance ADD COLUMN IF NOT EXISTS correction_reason TEXT`; } catch (e) {}
 
     const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
@@ -590,22 +595,61 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
         }
       }
 
-      // Handle bulk records array from HR Attendance
+      // Handle bulk records array cleanly in batched SQL instead of N+1 queries per employee
       if (Array.isArray(records) && records.length > 0) {
+        const empIds = [...new Set(records.map(r => parseInt(r.employee_id, 10)).filter(n => !isNaN(n)))];
+        const hasLeaveRows = records.some(r => r.status === "unexpected_leave" || r.status === "leave");
+
+        const [empRows, ltRows] = await Promise.all([
+          empIds.length > 0
+            ? sql`SELECT id, company_id FROM employees WHERE id = ANY(${empIds})`
+            : Promise.resolve([]),
+          hasLeaveRows
+            ? sql`SELECT id FROM leave_types ORDER BY id ASC LIMIT 1`.catch(() => [])
+            : Promise.resolve([])
+        ]);
+
+        const empCompMap = new Map(empRows.map(e => [parseInt(e.id, 10), e.company_id]));
+        const defaultLeaveTypeId = ltRows.length > 0 ? ltRows[0].id : 1;
+
+        const attCIds = [], attEmpIds = [], attIn = [], attOut = [], attSt = [], attNotes = [];
+        const lvCIds = [], lvEmpIds = [], lvReasons = [];
+
         for (const r of records) {
-          const empIdVal = parseInt(r.employee_id);
-          const stVal = r.status === "unexpected_leave" ? "leave" : r.status;
+          const empIdVal = parseInt(r.employee_id, 10);
+          if (isNaN(empIdVal)) continue;
+          const stVal = r.status === "unexpected_leave" ? "leave" : (r.status || "present");
           const noteVal = r.status === "unexpected_leave" ? (r.notes || "Unexpected Leave marked by Admin") : (r.notes || null);
           const inVal = (stVal === "leave" || stVal === "absent") ? null : (r.check_in || null);
           const outVal = (stVal === "leave" || stVal === "absent") ? null : (r.check_out || null);
+          const cId = empCompMap.get(empIdVal) || user.company_id || 1;
 
-          // Get employee company_id
-          const empComp = await sql`SELECT company_id FROM employees WHERE id = ${empIdVal}`;
-          const cId = empComp.length > 0 ? empComp[0].company_id : (user.company_id || 1);
+          attCIds.push(cId);
+          attEmpIds.push(empIdVal);
+          attIn.push(inVal);
+          attOut.push(outVal);
+          attSt.push(stVal);
+          attNotes.push(noteVal);
 
+          if (r.status === "unexpected_leave" || r.status === "leave") {
+            lvCIds.push(cId);
+            lvEmpIds.push(empIdVal);
+            lvReasons.push(noteVal || "Unexpected Leave");
+          }
+        }
+
+        if (attEmpIds.length > 0) {
           await sql`
             INSERT INTO attendance (company_id, employee_id, date, login_time, logout_time, status, remarks, marked_by)
-            VALUES (${cId}, ${empIdVal}, ${targetDate}, ${inVal}, ${outVal}, ${stVal}, ${noteVal}, ${user.id})
+            SELECT v.c_id, v.emp_id, ${targetDate}::date, NULLIF(v.in_time, '')::time, NULLIF(v.out_time, '')::time, v.st, v.rem, ${user.id}
+            FROM unnest(
+              ${attCIds}::int[],
+              ${attEmpIds}::int[],
+              ${attIn}::text[],
+              ${attOut}::text[],
+              ${attSt}::text[],
+              ${attNotes}::text[]
+            ) AS v(c_id, emp_id, in_time, out_time, st, rem)
             ON CONFLICT (company_id, employee_id, date) DO UPDATE SET
               login_time = EXCLUDED.login_time,
               logout_time = EXCLUDED.logout_time,
@@ -613,23 +657,15 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
               remarks = EXCLUDED.remarks,
               marked_by = EXCLUDED.marked_by
           `;
+        }
 
-          // If status is leave / unexpected_leave, also record in leave_applications
-          if (r.status === "unexpected_leave" || r.status === "leave") {
-            let leaveTypeId = 1;
-            try {
-              const lt = await sql`SELECT id FROM leave_types ORDER BY id ASC LIMIT 1`;
-              if (lt.length > 0) leaveTypeId = lt[0].id;
-            } catch (e) {}
-
-            try {
-              await sql`
-                INSERT INTO leave_applications (company_id, employee_id, leave_type_id, start_date, end_date, total_days, reason, status, approved_by, approval_remarks)
-                VALUES (${cId}, ${empIdVal}, ${leaveTypeId}, ${targetDate}, ${targetDate}, 1, ${noteVal || 'Unexpected Leave'}, 'approved', ${user.id}, 'Marked by Admin')
-                ON CONFLICT DO NOTHING
-              `;
-            } catch (e) {}
-          }
+        if (lvEmpIds.length > 0) {
+          await sql`
+            INSERT INTO leave_applications (company_id, employee_id, leave_type_id, start_date, end_date, total_days, reason, status, approved_by, approval_remarks)
+            SELECT v.c_id, v.emp_id, ${defaultLeaveTypeId}, ${targetDate}::date, ${targetDate}::date, 1, v.reason, 'approved', ${user.id}, 'Marked by Admin'
+            FROM unnest(${lvCIds}::int[], ${lvEmpIds}::int[], ${lvReasons}::text[]) AS v(c_id, emp_id, reason)
+            ON CONFLICT DO NOTHING
+          `.catch(() => {});
         }
         return res.status(200).json({ success: true, message: "Attendance records saved successfully" });
       }

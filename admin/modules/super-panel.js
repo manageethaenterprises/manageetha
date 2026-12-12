@@ -1013,7 +1013,7 @@ async function loadMenuMappingSubTab(preselectUserId, preselectCompanyId) {
         }
       } else {
         const roleName = roleSelect.value;
-        const mapRes = await fetch(`${API_BASE}/super?action=get-role-menu-mapping&role_name=${roleName}&company_id=${compId}`, { headers: authHeaders() });
+        const mapRes = await fetch(`${API_BASE}/super?action=get-role-menu-mapping&role_name=${encodeURIComponent(roleName)}&company_id=${encodeURIComponent(compId)}`, { headers: authHeaders() });
         const mapData = await mapRes.json();
         mappedKeys = new Set(mapData.mapped_keys || []);
         resetBtn.style.display = "none";

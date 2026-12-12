@@ -153,6 +153,81 @@ function authHeaders() {
   return headers;
 }
 
+// Global SQL Injection Input Guard across ALL forms, inputs, and API requests
+const CLIENT_SQLI_PATTERNS = [
+  /\bUNION\s+(?:ALL\s+)?(?:\/\*[\s\S]*?\*\/\s*)?SELECT\b/i,
+  /;\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|GRANT|REVOKE|EXEC(?:UTE)?|CALL|COPY|DO)\b/i,
+  /(?:['"`]|\))\s*(?:OR|AND)\s+(?:['"`]?[A-Za-z0-9_]+['"`]?\s*(?:=|!=|<>|LIKE|ILIKE)\s*['"`]?[A-Za-z0-9_]+|TRUE\b|FALSE\b)/i,
+  /(?:['"`]\s*;\s*--|^\s*['"`]\s*--|['"`]\s*--(?:\s|$))/i,
+  /\b(?:PG_SLEEP|SLEEP|WAITFOR\s+DELAY|BENCHMARK|DBMS_PIPE\.RECEIVE_MESSAGE|XP_CMDSHELL|LO_IMPORT|LO_EXPORT|PG_READ_FILE)\s*\(/i,
+  /\b(?:INFORMATION_SCHEMA\.(?:TABLES|COLUMNS|SCHEMATA|ROUTINES)|PG_CATALOG\.|SQLITE_MASTER)\b/i,
+  /\/\*![0-9]*[\s\S]*?\*\/|['"`]\s*\/\*[\s\S]*?\*\//i
+];
+
+const CLIENT_SQLI_EXEMPT_KEYS = /(password|passcode|app_password|dataUrl|logo_data|opening_balance_doc|doc_data|signature_data|image_data|attachments_json|custom_menus_json|body_html|html_content)/i;
+
+window.containsSqlInjectionPattern = function (val) {
+  if (typeof val !== "string") return false;
+  const clean = val.replace(/\u0000/g, "");
+  if (clean.length < 3) return false;
+  if (/^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i.test(clean)) return false;
+  return CLIENT_SQLI_PATTERNS.some((re) => re.test(clean));
+};
+
+window.sanitizeSafeInputValue = function (val) {
+  return String(val || "").replace(/\u0000/g, "");
+};
+
+function scanPayloadForSqli(val, keyPath = "", depth = 0) {
+  if (depth > 14 || val === null || val === undefined) return false;
+  if (typeof val === "string") {
+    if (CLIENT_SQLI_EXEMPT_KEYS.test(keyPath)) return false;
+    return window.containsSqlInjectionPattern(val);
+  }
+  if (Array.isArray(val)) {
+    return val.some((item, idx) => scanPayloadForSqli(item, `${keyPath}[${idx}]`, depth + 1));
+  }
+  if (typeof val === "object") {
+    for (const [k, v] of Object.entries(val)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") return true;
+      if (scanPayloadForSqli(v, keyPath ? `${keyPath}.${k}` : k, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+document.addEventListener("input", function (e) {
+  const el = e.target;
+  if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return;
+  if (el.type === "password" || el.type === "file" || el.dataset?.allowRawHtml === "true") return;
+  if (typeof el.value === "string" && el.value.includes("\u0000")) {
+    el.value = el.value.replace(/\u0000/g, "");
+  }
+  if (window.containsSqlInjectionPattern(el.value)) {
+    el.setCustomValidity("Unsafe SQL syntax is blocked for security.");
+  } else {
+    el.setCustomValidity("");
+  }
+}, true);
+
+document.addEventListener("submit", function (e) {
+  const form = e.target;
+  if (!form || !form.querySelectorAll) return;
+  const fields = form.querySelectorAll("input:not([type='password']):not([type='file']):not([data-allow-raw-html='true']), textarea:not([data-allow-raw-html='true'])");
+  for (const field of fields) {
+    if (window.containsSqlInjectionPattern(field.value || "")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      field.setCustomValidity("Unsafe SQL syntax is blocked for security.");
+      field.reportValidity();
+      if (typeof showToast === "function") {
+        showToast("Invalid SQL syntax blocked in input field.", "error");
+      }
+      return;
+    }
+  }
+}, true);
+
 function esc(str) {
   if (!str) return "";
   const d = document.createElement("div");
@@ -1596,14 +1671,40 @@ function initSessionTimeout(authData) {
   }
 }
 
-// Global API interceptor to catch token expiration (401) on any API call & track activity
+// Global API interceptor to enforce SQLi checks, track activity & handle 401 expiry
 (function setupApiAuthInterceptor() {
   const nativeFetch = window.fetch;
   window.fetch = async function (...args) {
     // Reset inactivity timer when an API call is made (excluding background heartbeat)
     const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url ? args[0].url : '');
+    const init = (args[1] && typeof args[1] === 'object') ? args[1] : null;
     if (url.includes('/api/') && !url.includes('/auth?action=heartbeat')) {
       resetSessionActivity();
+    }
+
+    if (url.includes('/api/')) {
+      try {
+        const parsedUrl = new URL(url, window.location.origin);
+        for (const [qk, qv] of parsedUrl.searchParams.entries()) {
+          if (scanPayloadForSqli(qv, qk)) {
+            if (typeof showToast === "function") showToast("Unsafe SQL syntax blocked in request query.", "error");
+            return new Response(JSON.stringify({ error: "Invalid characters or unsafe SQL syntax detected in input.", sql_injection_blocked: true }), {
+              status: 400,
+              headers: { "Content-Type": "application/json" }
+            });
+          }
+        }
+        if (init && typeof init.body === "string" && init.body.trim().startsWith("{")) {
+          const parsedBody = JSON.parse(init.body);
+          if (scanPayloadForSqli(parsedBody, "body")) {
+            if (typeof showToast === "function") showToast("Unsafe SQL syntax blocked in form submission.", "error");
+            return new Response(JSON.stringify({ error: "Invalid characters or unsafe SQL syntax detected in input.", sql_injection_blocked: true }), {
+              status: 400,
+              headers: { "Content-Type": "application/json" }
+            });
+          }
+        }
+      } catch (_) {}
     }
 
     const res = await nativeFetch.apply(this, args);

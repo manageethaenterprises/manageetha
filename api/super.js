@@ -16,7 +16,8 @@ const {
 } = require('../shared/companyFamily');
 const { ensureMenuCatalogSynced } = require('../shared/menuCatalog');
 const { validateAndNormalizeUpload } = require('../shared/uploadSecurity');
-const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery, applyPagedSliceFallback } = require('../shared/pagination');
+const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery, buildSafeIlikePattern, applyPagedSliceFallback } = require('../shared/pagination');
+const { toSafeInt, toSafeDateStr } = require('../shared/sqlSafety');
 const { handleSecurityAdminAction } = require('../shared/securityAdminHandler');
 const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMonitor } = require('../shared/securityMonitor');
 
@@ -116,11 +117,11 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
     // ═══════════════ 1. DASHBOARD STATS ═══════════════
     if (action === 'dashboard-stats') {
       const companyId = req.query.company_id || user.company_id || 'all';
-      const startDate = req.query.start_date || '1970-01-01';
-      const endDate = req.query.end_date || '2099-12-31';
+      const startDate = toSafeDateStr(req.query.start_date, '1970-01-01');
+      const endDate = toSafeDateStr(req.query.end_date, '2099-12-31');
 
-      const filterCompany = companyId !== 'all' && !isNaN(parseInt(companyId));
-      const cId = filterCompany ? parseInt(companyId) : null;
+      const cId = companyId !== 'all' ? toSafeInt(companyId) : null;
+      const filterCompany = Boolean(cId);
 
       let companyIds = [];
       if (filterCompany) {
@@ -131,112 +132,98 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         } catch (e) {}
       }
 
-      // Sales total
-      const salesQuery = filterCompany
-        ? await sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
-        : await sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate}`;
-
-      // Sales returns total
-      let returnsQuery = [{ total_returns: 0, count_returns: 0 }];
-      try {
-        returnsQuery = filterCompany
-          ? await sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE (return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
-          : await sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})`;
-      } catch (e) {
-        console.warn("Returns check:", e.message);
-      }
-
-      // Services total
-      const serviceQuery = filterCompany
-        ? await sql`SELECT COALESCE(SUM(grand_total), 0) as total_service, COUNT(id) as count_services FROM service_jobs WHERE created_at::date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
-        : await sql`SELECT COALESCE(SUM(grand_total), 0) as total_service, COUNT(id) as count_services FROM service_jobs WHERE created_at::date BETWEEN ${startDate} AND ${endDate}`;
-
-      // Expenses total (exclude auto-recorded EXP-PUR stock purchase expenses since purchases are already tracked separately below)
-      const expenseQuery = filterCompany
-        ? await sql`SELECT COALESCE(SUM(amount), 0) as total_expenses, COUNT(id) as count_expenses FROM expenses WHERE expense_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds}) AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')`
-        : await sql`SELECT COALESCE(SUM(amount), 0) as total_expenses, COUNT(id) as count_expenses FROM expenses WHERE expense_date BETWEEN ${startDate} AND ${endDate} AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')`;
-
-      // Salaries paid (filtered by date)
-      let salaryQuery = [{ total_salaries: 0 }];
-      try {
-        salaryQuery = filterCompany
-          ? await sql`SELECT COALESCE(SUM(net_salary), 0) as total_salaries FROM payroll WHERE payment_status = 'paid' AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
-          : await sql`SELECT COALESCE(SUM(net_salary), 0) as total_salaries FROM payroll WHERE payment_status = 'paid' AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))`;
-      } catch (e) {
-        console.warn("Payroll check:", e.message);
-      }
-
-      // Purchases total
-      const purchaseQuery = filterCompany
-        ? await sql`SELECT COALESCE(SUM(grand_total), 0) as total_purchases FROM purchases WHERE purchase_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
-        : await sql`SELECT COALESCE(SUM(grand_total), 0) as total_purchases FROM purchases WHERE purchase_date BETWEEN ${startDate} AND ${endDate}`;
-
-      // Capital total
-      const capitalQuery = filterCompany
-        ? await sql`SELECT COALESCE(SUM(new_value), 0) as current_capital FROM capital_entries WHERE id IN (SELECT MAX(id) FROM capital_entries GROUP BY company_id) AND company_id = ANY(${companyIds})`
-        : await sql`SELECT COALESCE(SUM(new_value), 0) as current_capital FROM capital_entries WHERE id IN (SELECT MAX(id) FROM capital_entries GROUP BY company_id)`;
-
-      // Breakdown by company (All or filtered company + branches)
-      let companyBreakdown = [];
-      if (companyId === 'all') {
-        companyBreakdown = await sql`
-          SELECT c.id, c.name, c.city,
-                 COALESCE(s.total_sales, 0) as sales,
-                 COALESCE(ret.total_returns, 0) as returns,
-                 COALESCE(e.total_expenses, 0) as expenses,
-                 COALESCE(srv.total_service, 0) as services
-          FROM companies c
-          LEFT JOIN (
-            SELECT company_id, SUM(grand_total) as total_sales FROM sales
-            WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
-          ) s ON c.id = s.company_id
-          LEFT JOIN (
-            SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
-            WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}) GROUP BY company_id
-          ) ret ON c.id = ret.company_id
-          LEFT JOIN (
-            SELECT company_id, SUM(amount) as total_expenses FROM expenses
-            WHERE expense_date BETWEEN ${startDate} AND ${endDate}
-              AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
-            GROUP BY company_id
-          ) e ON c.id = e.company_id
-          LEFT JOIN (
-            SELECT company_id, SUM(grand_total) as total_service FROM service_jobs
-            WHERE created_at::date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
-          ) srv ON c.id = srv.company_id
-          WHERE c.is_active = true
-          ORDER BY c.name
-        `;
-      } else {
-        companyBreakdown = await sql`
-          SELECT c.id, c.name, c.city,
-                 COALESCE(s.total_sales, 0) as sales,
-                 COALESCE(ret.total_returns, 0) as returns,
-                 COALESCE(e.total_expenses, 0) as expenses,
-                 COALESCE(srv.total_service, 0) as services
-          FROM companies c
-          LEFT JOIN (
-            SELECT company_id, SUM(grand_total) as total_sales FROM sales
-            WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
-          ) s ON c.id = s.company_id
-          LEFT JOIN (
-            SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
-            WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}) GROUP BY company_id
-          ) ret ON c.id = ret.company_id
-          LEFT JOIN (
-            SELECT company_id, SUM(amount) as total_expenses FROM expenses
-            WHERE expense_date BETWEEN ${startDate} AND ${endDate}
-              AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
-            GROUP BY company_id
-          ) e ON c.id = e.company_id
-          LEFT JOIN (
-            SELECT company_id, SUM(grand_total) as total_service FROM service_jobs
-            WHERE created_at::date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
-          ) srv ON c.id = srv.company_id
-          WHERE c.id = ANY(${companyIds})
-          ORDER BY c.name
-        `;
-      }
+      // Run all KPI & company-breakdown aggregations concurrently instead of 8 serial round-trips
+      const [
+        salesQuery,
+        returnsQuery,
+        serviceQuery,
+        expenseQuery,
+        salaryQuery,
+        purchaseQuery,
+        capitalQuery,
+        companyBreakdown
+      ] = await Promise.all([
+        filterCompany
+          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
+          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate}`,
+        (filterCompany
+          ? sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE (return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
+          : sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})`
+        ).catch(() => [{ total_returns: 0, count_returns: 0 }]),
+        filterCompany
+          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_service, COUNT(id) as count_services FROM service_jobs WHERE created_at::date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
+          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_service, COUNT(id) as count_services FROM service_jobs WHERE created_at::date BETWEEN ${startDate} AND ${endDate}`,
+        filterCompany
+          ? sql`SELECT COALESCE(SUM(amount), 0) as total_expenses, COUNT(id) as count_expenses FROM expenses WHERE expense_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds}) AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')`
+          : sql`SELECT COALESCE(SUM(amount), 0) as total_expenses, COUNT(id) as count_expenses FROM expenses WHERE expense_date BETWEEN ${startDate} AND ${endDate} AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')`,
+        (filterCompany
+          ? sql`SELECT COALESCE(SUM(net_salary), 0) as total_salaries FROM payroll WHERE payment_status = 'paid' AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
+          : sql`SELECT COALESCE(SUM(net_salary), 0) as total_salaries FROM payroll WHERE payment_status = 'paid' AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))`
+        ).catch(() => [{ total_salaries: 0 }]),
+        filterCompany
+          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_purchases FROM purchases WHERE purchase_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
+          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_purchases FROM purchases WHERE purchase_date BETWEEN ${startDate} AND ${endDate}`,
+        filterCompany
+          ? sql`SELECT COALESCE(SUM(new_value), 0) as current_capital FROM capital_entries WHERE id IN (SELECT MAX(id) FROM capital_entries GROUP BY company_id) AND company_id = ANY(${companyIds})`
+          : sql`SELECT COALESCE(SUM(new_value), 0) as current_capital FROM capital_entries WHERE id IN (SELECT MAX(id) FROM capital_entries GROUP BY company_id)`,
+        companyId === 'all'
+          ? sql`
+              SELECT c.id, c.name, c.city,
+                     COALESCE(s.total_sales, 0) as sales,
+                     COALESCE(ret.total_returns, 0) as returns,
+                     COALESCE(e.total_expenses, 0) as expenses,
+                     COALESCE(srv.total_service, 0) as services
+              FROM companies c
+              LEFT JOIN (
+                SELECT company_id, SUM(grand_total) as total_sales FROM sales
+                WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
+              ) s ON c.id = s.company_id
+              LEFT JOIN (
+                SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
+                WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}) GROUP BY company_id
+              ) ret ON c.id = ret.company_id
+              LEFT JOIN (
+                SELECT company_id, SUM(amount) as total_expenses FROM expenses
+                WHERE expense_date BETWEEN ${startDate} AND ${endDate}
+                  AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
+                GROUP BY company_id
+              ) e ON c.id = e.company_id
+              LEFT JOIN (
+                SELECT company_id, SUM(grand_total) as total_service FROM service_jobs
+                WHERE created_at::date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
+              ) srv ON c.id = srv.company_id
+              WHERE c.is_active = true
+              ORDER BY c.name
+            `
+          : sql`
+              SELECT c.id, c.name, c.city,
+                     COALESCE(s.total_sales, 0) as sales,
+                     COALESCE(ret.total_returns, 0) as returns,
+                     COALESCE(e.total_expenses, 0) as expenses,
+                     COALESCE(srv.total_service, 0) as services
+              FROM companies c
+              LEFT JOIN (
+                SELECT company_id, SUM(grand_total) as total_sales FROM sales
+                WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
+              ) s ON c.id = s.company_id
+              LEFT JOIN (
+                SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
+                WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}) GROUP BY company_id
+              ) ret ON c.id = ret.company_id
+              LEFT JOIN (
+                SELECT company_id, SUM(amount) as total_expenses FROM expenses
+                WHERE expense_date BETWEEN ${startDate} AND ${endDate}
+                  AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
+                GROUP BY company_id
+              ) e ON c.id = e.company_id
+              LEFT JOIN (
+                SELECT company_id, SUM(grand_total) as total_service FROM service_jobs
+                WHERE created_at::date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
+              ) srv ON c.id = srv.company_id
+              WHERE c.id = ANY(${companyIds})
+              ORDER BY c.name
+            `
+      ]);
 
       const totalSalesGross = parseFloat(salesQuery[0].total_sales || 0);
       const totalReturnsAmt = parseFloat(returnsQuery[0].total_returns || 0);
@@ -272,7 +259,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
     else if (action === 'companies-list') {
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
 
       if (user.role === 'superadmin') {
         let totalCount = 0;
@@ -308,29 +295,19 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
 
       let rows = [];
       if (user.company_id) {
-        const userCompId = parseInt(user.company_id);
-        const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
-        const uComp = compRows[0];
-        const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
-        const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
-
-        if (gstinVal) {
+        const userCompId = toSafeInt(user.company_id);
+        if (userCompId) {
           rows = await sql`
+            WITH target AS (
+              SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}
+            )
             SELECT c.*, p.name as parent_name
             FROM companies c
             LEFT JOIN companies p ON c.parent_company_id = p.id
-            WHERE c.id = ${rootId}
-               OR c.parent_company_id = ${rootId}
-               OR (c.gstin IS NOT NULL AND c.gstin != '' AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(${gstinVal})))
-            ORDER BY c.id ASC
-          `;
-        } else {
-          rows = await sql`
-            SELECT c.*, p.name as parent_name
-            FROM companies c
-            LEFT JOIN companies p ON c.parent_company_id = p.id
-            WHERE c.id = ${rootId}
-               OR c.parent_company_id = ${rootId}
+            CROSS JOIN target t
+            WHERE c.id = COALESCE(t.parent_company_id, t.id)
+               OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
+               OR (NULLIF(TRIM(COALESCE(t.gstin, '')), '') IS NOT NULL AND c.gstin IS NOT NULL AND c.gstin != '' AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(t.gstin)))
             ORDER BY c.id ASC
           `;
         }
@@ -523,15 +500,17 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
 
       if (entries.length === 0) return res.status(400).json({ error: 'payment_mode or terms_list required' });
 
-      for (const entry of entries) {
-        await sql`
-          INSERT INTO company_payment_terms (company_id, payment_mode, terms_text, updated_at)
-          VALUES (${cId}, ${entry.payment_mode}, ${entry.terms_text}, NOW())
-          ON CONFLICT (company_id, payment_mode) DO UPDATE SET
-            terms_text = EXCLUDED.terms_text,
-            updated_at = NOW()
-        `;
-      }
+      await sql`
+        INSERT INTO company_payment_terms (company_id, payment_mode, terms_text, updated_at)
+        SELECT ${cId}, v.payment_mode, v.terms_text, NOW()
+        FROM unnest(
+          ${entries.map(e => e.payment_mode)}::text[],
+          ${entries.map(e => e.terms_text)}::text[]
+        ) AS v(payment_mode, terms_text)
+        ON CONFLICT (company_id, payment_mode) DO UPDATE SET
+          terms_text = EXCLUDED.terms_text,
+          updated_at = NOW()
+      `;
 
       const savedTerms = await sql`SELECT * FROM company_payment_terms WHERE company_id = ${cId} ORDER BY payment_mode ASC`;
       return res.status(200).json({
@@ -632,9 +611,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           ? familyInfo.familyCompIds.map(x => parseInt(x))
           : [cId];
 
-        // Build summary of ALL active series rules for this company family
-        const allRulesSummary = [];
-        for (const r of allRules) {
+        // Build summary of ALL active series rules concurrently
+        const allRulesSummary = await Promise.all(allRules.map(async (r) => {
           let rFromDate = '2026-04-01';
           if (r.invoice_from_date) {
             try {
@@ -644,41 +622,39 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           }
           let rNextPreview = formatInvoiceNumber(r, r.invoice_start_number || 1, new Date(), c.name);
           let rNextSeq = r.invoice_start_number || 1;
-          try {
-            const seqRes = await getNextFamilyInvoiceNumber(sql, cId, new Date(), {
-              forcedSeriesKey: r.series_key,
-              partyType: r.party_type,
-              billingType: r.billing_type,
-              isCustom: r.billing_type === 'Custom Invoice'
-            });
-            if (seqRes) {
-              rNextPreview = seqRes.invNo;
-              rNextSeq = seqRes.nextSeq;
-            }
-          } catch (_) {}
-
           let rCount = 0;
-          try {
-            if (r.series_key === 'all::all') {
-              const cntR = await sql`
+
+          const countPromise = (r.series_key === 'all::all')
+            ? sql`
                 SELECT COUNT(*)::int as count FROM invoices
                 WHERE company_id = ANY(${targetCompIds})
                   AND (series_key IS NULL OR series_key = '' OR series_key = 'all::all')
                   AND (invoice_date >= ${rFromDate} OR created_at >= ${rFromDate})
-              `;
-              rCount = cntR[0]?.count || 0;
-            } else {
-              const cntR = await sql`
+              `.catch(() => [{ count: 0 }])
+            : sql`
                 SELECT COUNT(*)::int as count FROM invoices
                 WHERE company_id = ANY(${targetCompIds})
                   AND series_key = ${r.series_key}
                   AND (invoice_date >= ${rFromDate} OR created_at >= ${rFromDate})
-              `;
-              rCount = cntR[0]?.count || 0;
-            }
-          } catch (_) {}
+              `.catch(() => [{ count: 0 }]);
 
-          allRulesSummary.push({
+          const [seqRes, cntR] = await Promise.all([
+            getNextFamilyInvoiceNumber(sql, cId, new Date(), {
+              forcedSeriesKey: r.series_key,
+              partyType: r.party_type,
+              billingType: r.billing_type,
+              isCustom: r.billing_type === 'Custom Invoice'
+            }).catch(() => null),
+            countPromise
+          ]);
+
+          if (seqRes) {
+            rNextPreview = seqRes.invNo;
+            rNextSeq = seqRes.nextSeq;
+          }
+          rCount = cntR?.[0]?.count || 0;
+
+          return {
             id: r.id || null,
             series_key: r.series_key,
             party_type: r.party_type,
@@ -698,8 +674,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             next_seq: rNextSeq,
             active_count: rCount,
             is_default: r.series_key === 'all::all'
-          });
-        }
+          };
+        }));
 
         // Active invoices count on/after from_date for selected rule
         let activeCount = 0;
@@ -873,8 +849,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         `;
       }
 
-      // Upsert into live invoice_series_rules for each target company
-      for (const tId of targetIds) {
+      // Batch upsert into live invoice_series_rules across all target companies
+      if (targetIds.length > 0) {
         await sql`
           INSERT INTO invoice_series_rules (
             company_id, party_type, billing_type, series_name,
@@ -882,13 +858,14 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             invoice_year_format, invoice_month_format, invoice_date_format,
             invoice_padding_digits, invoice_start_number, invoice_from_date,
             invoice_suffix, invoice_custom_template, is_active, updated_at
-          ) VALUES (
-            ${tId}, ${pTypeVal}, ${bTypeVal}, ${seriesNameVal},
+          )
+          SELECT
+            t_id, ${pTypeVal}, ${bTypeVal}, ${seriesNameVal},
             ${enabledVal}, ${prefixVal}, ${sepVal},
             ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
             ${padDigitsVal}, ${startNumVal}, ${fromDateVal},
             ${suffixVal}, ${customTplVal}, true, NOW()
-          )
+          FROM unnest(${targetIds}::int[]) AS t_id
           ON CONFLICT (company_id, party_type, billing_type)
           DO UPDATE SET
             series_name = EXCLUDED.series_name,
@@ -906,23 +883,18 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             is_active = true,
             updated_at = NOW()
         `;
-      }
 
-      // Log into audit trail for each target company
-      try {
-        for (const tId of targetIds) {
-          await sql`
-            INSERT INTO company_invoice_formats (
-              company_id, party_type, billing_type, prefix, year_format, month_format, date_format,
-              separator, padding_digits, start_number, from_date, suffix, custom_template
-            ) VALUES (
-              ${tId}, ${pTypeVal}, ${bTypeVal}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
-              ${sepVal}, ${padDigitsVal}, ${startNumVal}, ${fromDateVal}, ${suffixVal}, ${customTplVal}
-            )
-          `;
-        }
-      } catch (logErr) {
-        console.warn("Audit format log warning:", logErr.message);
+        // Log into audit trail in 1 batch
+        await sql`
+          INSERT INTO company_invoice_formats (
+            company_id, party_type, billing_type, prefix, year_format, month_format, date_format,
+            separator, padding_digits, start_number, from_date, suffix, custom_template
+          )
+          SELECT
+            t_id, ${pTypeVal}, ${bTypeVal}, ${prefixVal}, ${yearFmtVal}, ${monthFmtVal}, ${dateFmtVal},
+            ${sepVal}, ${padDigitsVal}, ${startNumVal}, ${fromDateVal}, ${suffixVal}, ${customTplVal}
+          FROM unnest(${targetIds}::int[]) AS t_id
+        `.catch((logErr) => console.warn("Audit format log warning:", logErr.message));
       }
 
       // Auto-resequence existing invoices from effective date if requested (scoped to THIS series)
@@ -1095,7 +1067,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         || resolveInvoiceSeriesRule(loaded.rules || [], pTypeVal, bTypeVal)
         || {};
 
-      for (const tId of targetIds) {
+      if (targetIds.length > 0) {
         await sql`
           INSERT INTO invoice_series_rules (
             company_id, party_type, billing_type, series_name,
@@ -1103,13 +1075,14 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             invoice_year_format, invoice_month_format, invoice_date_format,
             invoice_padding_digits, invoice_start_number, invoice_from_date,
             invoice_suffix, invoice_custom_template, is_active, updated_at
-          ) VALUES (
-            ${tId}, ${pTypeVal}, ${bTypeVal}, ${existingRule.series_name || null},
+          )
+          SELECT
+            t_id, ${pTypeVal}, ${bTypeVal}, ${existingRule.series_name || null},
             ${existingRule.invoice_format_enabled !== false}, ${existingRule.invoice_prefix || ''}, ${existingRule.invoice_separator || '/'},
             ${existingRule.invoice_year_format || 'NONE'}, ${existingRule.invoice_month_format || 'NONE'}, ${existingRule.invoice_date_format || 'NONE'},
             ${existingRule.invoice_padding_digits ?? 0}, ${startNumVal}, ${fromDateVal},
             ${existingRule.invoice_suffix || null}, ${existingRule.invoice_custom_template || null}, true, NOW()
-          )
+          FROM unnest(${targetIds}::int[]) AS t_id
           ON CONFLICT (company_id, party_type, billing_type)
           DO UPDATE SET
             invoice_start_number = EXCLUDED.invoice_start_number,
@@ -1285,19 +1258,16 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         WHERE company_id = ${parseInt(company_id)} AND role_name = ${role_name}
       `;
 
-      // Get metadata for requested menu_keys
+      // Batch insert metadata in single round-trip instead of per-menu loop
       if (sanitizedKeys.length > 0) {
-        const menuRows = await sql`
-          SELECT menu_key, menu_label, icon FROM menus WHERE menu_key = ANY(${sanitizedKeys})
+        const compIdInt = toSafeInt(company_id);
+        await sql`
+          INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
+          SELECT ${compIdInt}, ${role_name}, m.menu_key, m.menu_label, m.icon
+          FROM menus m
+          WHERE m.menu_key = ANY(${sanitizedKeys})
+          ON CONFLICT DO NOTHING
         `;
-
-        for (const m of menuRows) {
-          await sql`
-            INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
-            VALUES (${parseInt(company_id)}, ${role_name}, ${m.menu_key}, ${m.menu_label}, ${m.icon})
-            ON CONFLICT DO NOTHING
-          `;
-        }
       }
 
       return res.status(200).json({ success: true, message: 'Role menu mappings saved successfully' });
@@ -1309,10 +1279,17 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const { menu_orders } = req.body;
       if (!Array.isArray(menu_orders)) return res.status(400).json({ error: 'menu_orders array required' });
 
-      for (const m of menu_orders) {
-        if (m.menu_key && m.sort_order !== undefined) {
-          await sql`UPDATE menus SET sort_order = ${parseInt(m.sort_order)} WHERE menu_key = ${m.menu_key}`;
-        }
+      const validOrders = menu_orders.filter(m => m && m.menu_key && m.sort_order !== undefined);
+      if (validOrders.length > 0) {
+        await sql`
+          UPDATE menus AS m SET
+            sort_order = v.sort_order
+          FROM unnest(
+            ${validOrders.map(m => String(m.menu_key))}::text[],
+            ${validOrders.map(m => toSafeInt(m.sort_order, 0))}::int[]
+          ) AS v(menu_key, sort_order)
+          WHERE m.menu_key = v.menu_key
+        `;
       }
 
       return res.status(200).json({ success: true, message: 'Menu order updated successfully' });
@@ -1322,33 +1299,13 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
     else if (action === 'users-list') {
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const companyId = req.query.company_id || user.company_id || 'all';
       const allowedUserMgmtRoles = ['superadmin', 'storeadmin', 'hr', 'hr_manager'];
       const isAllUsers = companyId === 'all' && allowedUserMgmtRoles.includes(user.role);
-      const cId = isAllUsers ? null : parseInt(companyId, 10);
+      const cId = isAllUsers ? null : toSafeInt(companyId);
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM users u
-          LEFT JOIN companies c ON u.company_id = c.id
-          LEFT JOIN employees e ON u.employee_id = e.id
-          WHERE (${isAllUsers} OR u.company_id = ${cId})
-            AND (
-              ${searchPat === null}
-              OR COALESCE(u.username, '') ILIKE ${searchPat}
-              OR COALESCE(u.email, '') ILIKE ${searchPat}
-              OR COALESCE(u.phone, '') ILIKE ${searchPat}
-              OR COALESCE(u.role, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
-            )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const usersList = await sql`
+      const listPromise = sql`
         SELECT u.id, u.username, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
                u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name
         FROM users u
@@ -1366,6 +1323,28 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         ORDER BY u.created_at DESC, u.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+
+      const [cntRows, usersList] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM users u
+              LEFT JOIN companies c ON u.company_id = c.id
+              LEFT JOIN employees e ON u.employee_id = e.id
+              WHERE (${isAllUsers} OR u.company_id = ${cId})
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(u.username, '') ILIKE ${searchPat}
+                  OR COALESCE(u.email, '') ILIKE ${searchPat}
+                  OR COALESCE(u.phone, '') ILIKE ${searchPat}
+                  OR COALESCE(u.role, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                )
+            `
+          : Promise.resolve(null),
+        listPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
 
       return res.status(200).json({
         success: true,
@@ -1546,7 +1525,10 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const companyId = req.query.company_id || user.company_id || 'all';
       const todayDate = new Date().toISOString().split('T')[0];
 
-      try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_logout_at TIMESTAMP`; } catch (e) {}
+      if (!global.__usersLogoutMigrated) {
+        try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_logout_at TIMESTAMP`; } catch (e) {}
+        global.__usersLogoutMigrated = true;
+      }
 
       let onlineUsers;
       if (companyId === 'all' && user.role === 'superadmin') {
@@ -1573,12 +1555,12 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           LEFT JOIN companies c ON e.company_id = c.id
           LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${todayDate}
           WHERE (e.employment_status IS NULL OR e.employment_status = 'active') 
-            AND e.id NOT IN (SELECT employee_id FROM users WHERE employee_id IS NOT NULL AND is_active = true)
+            AND NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.employee_id = e.id AND u2.is_active = true)
 
           ORDER BY last_login_at DESC NULLS LAST, employee_name ASC
         `;
       } else {
-        const cId = parseInt(companyId);
+        const cId = toSafeInt(companyId, 1);
         onlineUsers = await sql`
           SELECT u.id, u.username, u.role, u.last_login_at, u.last_logout_at, 
                  COALESCE(u.company_id, e.company_id) as company_id, 
@@ -1602,7 +1584,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           LEFT JOIN companies c ON e.company_id = c.id
           LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${todayDate}
           WHERE e.company_id = ${cId} AND (e.employment_status IS NULL OR e.employment_status = 'active') 
-            AND e.id NOT IN (SELECT employee_id FROM users WHERE employee_id IS NOT NULL AND is_active = true)
+            AND NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.employee_id = e.id AND u2.is_active = true)
 
           ORDER BY last_login_at DESC NULLS LAST, employee_name ASC
         `;

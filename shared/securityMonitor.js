@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 const { getSQL, requestMetricsStorage } = require("./db");
+const { validateAndSanitizeRequest } = require("./sqlSafety");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 const ALLOWED_SECURITY_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
@@ -316,9 +317,7 @@ async function ensureSecurityMonitorSchema(sql) {
         "CREATE INDEX IF NOT EXISTS idx_srv_metrics_created ON server_request_metrics(created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_srv_metrics_ep ON server_request_metrics(endpoint, action, created_at DESC)"
       ];
-      for (const idx of indexes) {
-        try { await sql.unsafe(idx); } catch (_) {}
-      }
+      await Promise.all(indexes.map((idx) => sql.unsafe(idx).catch(() => {})));
 
       securitySchemaEnsured = true;
     } catch (err) {
@@ -660,6 +659,15 @@ function withRequestMonitor(serviceName, handler) {
       }
 
       try {
+        if (req && req.method !== "OPTIONS") {
+          const safeCheck = validateAndSanitizeRequest(req);
+          if (!safeCheck.ok) {
+            return res.status(400).json({
+              error: safeCheck.error,
+              sql_injection_blocked: true
+            });
+          }
+        }
         return await handler(req, res);
       } finally {
         if (pendingMetricPromise && process.env.VERCEL) {

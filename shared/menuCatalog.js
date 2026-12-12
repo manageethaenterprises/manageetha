@@ -192,58 +192,114 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
 
   const runSync = async () => {
     try {
-      const existingCats = await sql`SELECT id, category_key FROM menu_categories`;
-      const catIdMap = new Map(existingCats.map((c) => [c.category_key, c.id]));
+      const [existingCats, existingMenus] = await Promise.all([
+        sql`SELECT id, category_key, category_label, icon, sort_order FROM menu_categories`,
+        sql`SELECT menu_key, menu_label, icon, category_id, sort_order FROM menus`
+      ]);
 
-      for (const c of MENU_CATEGORIES) {
-        if (!catIdMap.has(c.key) || force) {
-          const rows = await sql`
-            INSERT INTO menu_categories (category_key, category_label, icon, sort_order)
-            VALUES (${c.key}, ${c.label}, ${c.icon}, ${c.sort})
-            ON CONFLICT (category_key) DO UPDATE SET
-              category_label = ${c.label},
-              icon = ${c.icon},
-              sort_order = ${c.sort}
-            RETURNING id
-          `;
-          if (rows[0]) catIdMap.set(c.key, rows[0].id);
-        }
+      const catIdMap = new Map(existingCats.map((c) => [c.category_key, c.id]));
+      const prevCatMap = new Map(existingCats.map((c) => [c.category_key, c]));
+
+      const catsToUpsert = MENU_CATEGORIES.filter((c) => {
+        const prev = prevCatMap.get(c.key);
+        return !prev || force || prev.category_label !== c.label || prev.icon !== c.icon || Number(prev.sort_order) !== Number(c.sort);
+      });
+
+      if (catsToUpsert.length > 0) {
+        const cKeys = catsToUpsert.map((c) => c.key);
+        const cLabels = catsToUpsert.map((c) => c.label);
+        const cIcons = catsToUpsert.map((c) => c.icon);
+        const cSorts = catsToUpsert.map((c) => c.sort);
+
+        const upsertedCats = await sql`
+          INSERT INTO menu_categories (category_key, category_label, icon, sort_order)
+          SELECT * FROM unnest(
+            ${cKeys}::text[],
+            ${cLabels}::text[],
+            ${cIcons}::text[],
+            ${cSorts}::int[]
+          ) AS v(category_key, category_label, icon, sort_order)
+          ON CONFLICT (category_key) DO UPDATE SET
+            category_label = EXCLUDED.category_label,
+            icon = EXCLUDED.icon,
+            sort_order = EXCLUDED.sort_order
+          RETURNING id, category_key
+        `;
+        upsertedCats.forEach((row) => catIdMap.set(row.category_key, row.id));
       }
 
-      const existingMenus = await sql`SELECT menu_key, menu_label, icon, category_id FROM menus`;
       const existingMap = new Map(existingMenus.map((m) => [m.menu_key, m]));
       const newlyInsertedItems = [];
+      const menusToUpdate = [];
 
       for (const m of MENU_ITEMS) {
         const catId = catIdMap.get(m.cat) || null;
         const prev = existingMap.get(m.key);
 
         if (!prev) {
-          await sql`
-            INSERT INTO menus (category_id, menu_key, menu_label, icon, sort_order)
-            VALUES (${catId}, ${m.key}, ${m.label}, ${m.icon}, ${m.sort})
-            ON CONFLICT (menu_key) DO NOTHING
-          `;
-          newlyInsertedItems.push(m);
+          newlyInsertedItems.push({ ...m, catId });
         } else if (
           force ||
           prev.category_id !== catId ||
           prev.menu_label !== m.label ||
-          prev.icon !== m.icon
+          prev.icon !== m.icon ||
+          (resetSortOrder && Number(prev.sort_order) !== Number(m.sort))
         ) {
-          if (resetSortOrder) {
-            await sql`
-              UPDATE menus
-              SET category_id = ${catId}, menu_label = ${m.label}, icon = ${m.icon}, sort_order = ${m.sort}
-              WHERE menu_key = ${m.key}
-            `;
-          } else {
-            await sql`
-              UPDATE menus
-              SET category_id = ${catId}, menu_label = ${m.label}, icon = ${m.icon}
-              WHERE menu_key = ${m.key}
-            `;
-          }
+          menusToUpdate.push({ ...m, catId });
+        }
+      }
+
+      if (newlyInsertedItems.length > 0) {
+        await sql`
+          INSERT INTO menus (category_id, menu_key, menu_label, icon, sort_order)
+          SELECT * FROM unnest(
+            ${newlyInsertedItems.map((m) => m.catId)}::int[],
+            ${newlyInsertedItems.map((m) => m.key)}::text[],
+            ${newlyInsertedItems.map((m) => m.label)}::text[],
+            ${newlyInsertedItems.map((m) => m.icon)}::text[],
+            ${newlyInsertedItems.map((m) => m.sort)}::int[]
+          ) AS v(category_id, menu_key, menu_label, icon, sort_order)
+          ON CONFLICT (menu_key) DO NOTHING
+        `;
+      }
+
+      if (menusToUpdate.length > 0) {
+        const uKeys = menusToUpdate.map((m) => m.key);
+        const uCats = menusToUpdate.map((m) => m.catId);
+        const uLabels = menusToUpdate.map((m) => m.label);
+        const uIcons = menusToUpdate.map((m) => m.icon);
+        const uSorts = menusToUpdate.map((m) => m.sort);
+
+        if (resetSortOrder) {
+          await sql`
+            UPDATE menus AS m SET
+              category_id = v.category_id,
+              menu_label = v.menu_label,
+              icon = v.icon,
+              sort_order = v.sort_order
+            FROM unnest(
+              ${uKeys}::text[],
+              ${uCats}::int[],
+              ${uLabels}::text[],
+              ${uIcons}::text[],
+              ${uSorts}::int[]
+            ) AS v(menu_key, category_id, menu_label, icon, sort_order)
+            WHERE m.menu_key = v.menu_key
+          `;
+        } else {
+          await sql`
+            UPDATE menus AS m SET
+              category_id = v.category_id,
+              menu_label = v.menu_label,
+              icon = v.icon
+            FROM unnest(
+              ${uKeys}::text[],
+              ${uCats}::int[],
+              ${uLabels}::text[],
+              ${uIcons}::text[]
+            ) AS v(menu_key, category_id, menu_label, icon)
+            WHERE m.menu_key = v.menu_key
+          `;
         }
       }
 
@@ -263,15 +319,18 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
           } catch (_) {}
         }
 
+        const grantOps = [];
         for (const m of newlyInsertedItems) {
           if (Array.isArray(m.inheritFromKeys) && m.inheritFromKeys.length > 0) {
-            await sql`
-              INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
-              SELECT DISTINCT rmm.company_id, rmm.role_name, ${m.key}, ${m.label}, ${m.icon}
-              FROM role_menu_mappings rmm
-              WHERE rmm.menu_key = ANY(${m.inheritFromKeys})
-              ON CONFLICT DO NOTHING
-            `.catch(() => {});
+            grantOps.push(
+              sql`
+                INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
+                SELECT DISTINCT rmm.company_id, rmm.role_name, ${m.key}, ${m.label}, ${m.icon}
+                FROM role_menu_mappings rmm
+                WHERE rmm.menu_key = ANY(${m.inheritFromKeys})
+                ON CONFLICT DO NOTHING
+              `.catch(() => {})
+            );
 
             for (const entry of parsedUserMenus.values()) {
               if (m.inheritFromKeys.some((pk) => entry.set.has(pk)) && !entry.set.has(m.key)) {
@@ -282,12 +341,14 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
           }
 
           if (m.grantExistingRolesOnFirstSeed && !m.superadminOnly) {
-            await sql`
-              INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
-              SELECT DISTINCT rmm.company_id, rmm.role_name, ${m.key}, ${m.label}, ${m.icon}
-              FROM role_menu_mappings rmm
-              ON CONFLICT DO NOTHING
-            `.catch(() => {});
+            grantOps.push(
+              sql`
+                INSERT INTO role_menu_mappings (company_id, role_name, menu_key, menu_label, menu_icon)
+                SELECT DISTINCT rmm.company_id, rmm.role_name, ${m.key}, ${m.label}, ${m.icon}
+                FROM role_menu_mappings rmm
+                ON CONFLICT DO NOTHING
+              `.catch(() => {})
+            );
 
             for (const entry of parsedUserMenus.values()) {
               if (entry.set.size > 0 && !entry.set.has(m.key)) {
@@ -297,15 +358,22 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
             }
           }
         }
+        if (grantOps.length > 0) await Promise.all(grantOps);
 
+        const dirtyUsers = [];
         for (const [uid, entry] of parsedUserMenus.entries()) {
-          if (entry.dirty) {
-            await sql`
-              UPDATE users
-              SET custom_menus_json = ${JSON.stringify(Array.from(entry.set))}
-              WHERE id = ${uid}
-            `.catch(() => {});
-          }
+          if (entry.dirty) dirtyUsers.push({ id: uid, json: JSON.stringify(Array.from(entry.set)) });
+        }
+        if (dirtyUsers.length > 0) {
+          await sql`
+            UPDATE users AS u SET
+              custom_menus_json = v.json
+            FROM unnest(
+              ${dirtyUsers.map((x) => x.id)}::int[],
+              ${dirtyUsers.map((x) => x.json)}::text[]
+            ) AS v(id, json)
+            WHERE u.id = v.id
+          `.catch(() => {});
         }
       }
 
@@ -317,21 +385,29 @@ async function ensureMenuCatalogSynced(sql, options = {}) {
           WHERE custom_menus_json LIKE '%sa_superpanel%'
         `.catch(() => []);
 
+        const migratedUsers = [];
         for (const u of legacyUsers) {
           try {
             const arr = JSON.parse(u.custom_menus_json);
             if (Array.isArray(arr) && arr.includes("sa_superpanel")) {
               const nextSet = new Set(arr.filter((k) => k !== "sa_superpanel"));
               ["sa_companies", "sa_menu_mapping", "sa_users", "sa_controls"].forEach((k) => nextSet.add(k));
-              await sql`
-                UPDATE users SET custom_menus_json = ${JSON.stringify(Array.from(nextSet))} WHERE id = ${u.id}
-              `.catch(() => {});
+              migratedUsers.push({ id: u.id, json: JSON.stringify(Array.from(nextSet)) });
             }
           } catch (_) {}
         }
 
-        await sql`DELETE FROM role_menu_mappings WHERE menu_key = 'sa_superpanel'`.catch(() => {});
-        await sql`DELETE FROM menus WHERE menu_key = 'sa_superpanel'`.catch(() => {});
+        await Promise.all([
+          migratedUsers.length > 0
+            ? sql`
+                UPDATE users AS u SET custom_menus_json = v.json
+                FROM unnest(${migratedUsers.map((x) => x.id)}::int[], ${migratedUsers.map((x) => x.json)}::text[]) AS v(id, json)
+                WHERE u.id = v.id
+              `.catch(() => {})
+            : Promise.resolve(),
+          sql`DELETE FROM role_menu_mappings WHERE menu_key = 'sa_superpanel'`.catch(() => {}),
+          sql`DELETE FROM menus WHERE menu_key = 'sa_superpanel'`.catch(() => {})
+        ]);
       }
 
       // Never allow restricted superadmin security pages in non-superadmin role mappings

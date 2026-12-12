@@ -98,7 +98,7 @@ module.exports = withRequestMonitor("auth", async function handler(req, res) {
       const rows = await sql`
         SELECT u.*, c.name as company_name, c.logo_data as company_logo,
                c.gstin as company_gstin, c.state as company_state,
-               c.parent_company_id
+               c.parent_company_id, c.settings_json as company_settings_json
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
         WHERE (u.username = ${identifier} OR u.phone = ${identifier} OR u.email = ${identifier})
@@ -176,16 +176,12 @@ function getISTTime(d = new Date()) {
         `;
 
         if (existingAtt.length === 0) {
-          // Get company attendance settings
+          // Reuse company settings fetched in login query instead of redundant companies round-trip
           let cutoffNormal = "10:30";
           let cutoffLeave = "11:00";
           try {
-            if (user.settings_json) {
-              // settings_json is on the companies table, need to fetch
-            }
-            const compSettings = await sql`SELECT settings_json FROM companies WHERE id = ${user.company_id}`;
-            if (compSettings.length > 0 && compSettings[0].settings_json) {
-              const settings = JSON.parse(compSettings[0].settings_json);
+            if (user.company_settings_json) {
+              const settings = JSON.parse(user.company_settings_json);
               if (settings.attendance_cutoff_normal) cutoffNormal = settings.attendance_cutoff_normal;
               if (settings.attendance_cutoff_leave) cutoffLeave = settings.attendance_cutoff_leave;
             }
@@ -219,7 +215,7 @@ function getISTTime(d = new Date()) {
       // Token is valid for 24 hours so active users typing and working are not logged out. Inactivity timeout (10 minutes) is enforced when user is idle.
       const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: "24h" });
 
-      // Get companies list (all for superadmin, assigned company + branches for others)
+      // Get companies list (all for superadmin, assigned company + branches for others in 1 CTE query)
       const menusOnly = String(req.query.menus_only || "") === "1";
       let companies = [];
       if (!menusOnly) {
@@ -228,28 +224,19 @@ function getISTTime(d = new Date()) {
             SELECT * FROM companies ORDER BY name ASC
           `;
         } else if (user.company_id) {
-          const userCompId = parseInt(user.company_id);
-          const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
-          const uComp = compRows[0];
-          const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
-          const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
-
-          if (gstinVal) {
-            companies = await sql`
-              SELECT * FROM companies 
-              WHERE id = ${rootId}
-                 OR parent_company_id = ${rootId}
-                 OR (gstin IS NOT NULL AND gstin != '' AND LOWER(TRIM(gstin)) = LOWER(TRIM(${gstinVal})))
-              ORDER BY id ASC
-            `;
-          } else {
-            companies = await sql`
-              SELECT * FROM companies 
-              WHERE id = ${rootId}
-                 OR parent_company_id = ${rootId}
-              ORDER BY id ASC
-            `;
-          }
+          const userCompId = parseInt(user.company_id, 10);
+          companies = await sql`
+            WITH target AS (
+              SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}
+            )
+            SELECT c.*
+            FROM companies c
+            CROSS JOIN target t
+            WHERE c.id = COALESCE(t.parent_company_id, t.id)
+               OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
+               OR (NULLIF(TRIM(COALESCE(t.gstin, '')), '') IS NOT NULL AND c.gstin IS NOT NULL AND c.gstin != '' AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(t.gstin)))
+            ORDER BY c.id ASC
+          `;
         }
       }
 
@@ -346,23 +333,23 @@ function getISTTime(d = new Date()) {
       const token = authHeader.split(" ")[1];
       const decoded = jwt.verify(token, JWT_SECRET);
 
-      // Update activity pulse
-      await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${decoded.id}`;
-
-      const userRows = await sql`
-        SELECT u.*, c.name as company_name, c.logo_data as company_logo,
-               c.gstin as company_gstin, c.state as company_state
-        FROM users u
-        LEFT JOIN companies c ON u.company_id = c.id
-        WHERE u.id = ${decoded.id} AND u.is_active = true
-      `;
+      // Fetch user + update activity pulse + sync menu catalog in parallel (no serial round-trips)
+      const [, userRows] = await Promise.all([
+        sql`UPDATE users SET last_login_at = NOW() WHERE id = ${decoded.id}`,
+        sql`
+          SELECT u.*, c.name as company_name, c.logo_data as company_logo,
+                 c.gstin as company_gstin, c.state as company_state
+          FROM users u
+          LEFT JOIN companies c ON u.company_id = c.id
+          WHERE u.id = ${decoded.id} AND u.is_active = true
+        `,
+        ensureMenuCatalogSynced(sql)
+      ]);
 
       if (userRows.length === 0) {
         return res.status(404).json({ error: "User not found" });
       }
       const user = userRows[0];
-
-      await ensureMenuCatalogSynced(sql);
 
       // Get mapped menus for this user (supports custom per-user menu configuration or role defaults)
       let mappedMenus = [];
@@ -426,7 +413,7 @@ function getISTTime(d = new Date()) {
         });
       }
 
-      // Send companies (all for superadmin, assigned company + branches for others)
+      // Send companies (all for superadmin, assigned company + branches in 1 CTE query)
       const menusOnly = String(req.query.menus_only || "") === "1";
       let companies = [];
       if (!menusOnly) {
@@ -435,28 +422,19 @@ function getISTTime(d = new Date()) {
             SELECT * FROM companies ORDER BY name ASC
           `;
         } else if (user.company_id) {
-          const userCompId = parseInt(user.company_id);
-          const compRows = await sql`SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}`;
-          const uComp = compRows[0];
-          const rootId = uComp?.parent_company_id ? parseInt(uComp.parent_company_id) : (uComp ? parseInt(uComp.id) : userCompId);
-          const gstinVal = uComp?.gstin ? uComp.gstin.trim() : null;
-
-          if (gstinVal) {
-            companies = await sql`
-              SELECT * FROM companies 
-              WHERE id = ${rootId}
-                 OR parent_company_id = ${rootId}
-                 OR (gstin IS NOT NULL AND gstin != '' AND LOWER(TRIM(gstin)) = LOWER(TRIM(${gstinVal})))
-              ORDER BY id ASC
-            `;
-          } else {
-            companies = await sql`
-              SELECT * FROM companies 
-              WHERE id = ${rootId}
-                 OR parent_company_id = ${rootId}
-              ORDER BY id ASC
-            `;
-          }
+          const userCompId = parseInt(user.company_id, 10);
+          companies = await sql`
+            WITH target AS (
+              SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}
+            )
+            SELECT c.*
+            FROM companies c
+            CROSS JOIN target t
+            WHERE c.id = COALESCE(t.parent_company_id, t.id)
+               OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
+               OR (NULLIF(TRIM(COALESCE(t.gstin, '')), '') IS NOT NULL AND c.gstin IS NOT NULL AND c.gstin != '' AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(t.gstin)))
+            ORDER BY c.id ASC
+          `;
         }
       }
 

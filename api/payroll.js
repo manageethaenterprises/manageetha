@@ -31,6 +31,129 @@ function safeInt(val, fallback = 1) {
   return isNaN(p) ? fallback : p;
 }
 
+let payrollSchemaEnsured = false;
+async function ensurePayrollSchema(sql) {
+  if (payrollSchemaEnsured) return;
+  try {
+    await sql`
+      CREATE TABLE IF NOT EXISTS payroll (
+        id SERIAL PRIMARY KEY,
+        company_id INT,
+        employee_id INT,
+        month VARCHAR(10) NOT NULL,
+        month_year VARCHAR(10),
+        basic_salary NUMERIC(15,2) DEFAULT 0,
+        hra NUMERIC(15,2) DEFAULT 0,
+        da NUMERIC(15,2) DEFAULT 0,
+        ta NUMERIC(15,2) DEFAULT 0,
+        special_allowance NUMERIC(15,2) DEFAULT 0,
+        incentives NUMERIC(15,2) DEFAULT 0,
+        bonuses NUMERIC(15,2) DEFAULT 0,
+        gross_salary NUMERIC(15,2) DEFAULT 0,
+        leave_deductions NUMERIC(15,2) DEFAULT 0,
+        advance_deductions NUMERIC(15,2) DEFAULT 0,
+        pf_deduction NUMERIC(15,2) DEFAULT 0,
+        esi_deduction NUMERIC(15,2) DEFAULT 0,
+        other_deductions NUMERIC(15,2) DEFAULT 0,
+        total_deductions NUMERIC(15,2) DEFAULT 0,
+        net_salary NUMERIC(15,2) DEFAULT 0,
+        offered_lpa NUMERIC(10,2) DEFAULT 0,
+        actual_lpa NUMERIC(10,2) DEFAULT 0,
+        payment_status VARCHAR(20) DEFAULT 'pending',
+        payment_type VARCHAR(20) DEFAULT 'full',
+        paid_amount NUMERIC(15,2) DEFAULT 0,
+        remaining_balance NUMERIC(15,2) DEFAULT 0,
+        hold_reason TEXT,
+        payment_date DATE,
+        payment_mode VARCHAR(20),
+        transaction_ref VARCHAR(100),
+        present_days INT DEFAULT 0,
+        late_days INT DEFAULT 0,
+        absent_days INT DEFAULT 0,
+        leave_days INT DEFAULT 0,
+        paid_leave_days INT DEFAULT 0,
+        unpaid_leave_days INT DEFAULT 0,
+        processed_by INT,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      )
+    `;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS month VARCHAR(10);`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS hra NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS da NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS ta NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS special_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS incentives NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS bonuses NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS lta_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS children_edu_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS uniform_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS learning_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS car_fuel_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS cca_allowance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS gross_salary NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS pf_calculation_mode VARCHAR(30) DEFAULT 'capped_1800';`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS vpf_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS pf_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS esi_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS tds_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS pt_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS insurance_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS facility_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS other_deductions NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS offered_lpa NUMERIC(10,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS actual_lpa NUMERIC(10,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS payment_type VARCHAR(20) DEFAULT 'full';`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS remaining_balance NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS hold_reason TEXT;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS transaction_ref VARCHAR(100);`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS paid_leave_days INT DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS unpaid_leave_days INT DEFAULT 0;`;
+    await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();`;
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_payroll_comp_emp_month ON payroll(company_id, employee_id, month);`;
+    await sql`
+      CREATE TABLE IF NOT EXISTS employee_advances (
+        id SERIAL PRIMARY KEY,
+        company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+        employee_id INT REFERENCES employees(id) ON DELETE CASCADE,
+        advance_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        payment_mode VARCHAR(30) DEFAULT 'cash',
+        transaction_ref VARCHAR(100),
+        monthly_deduction NUMERIC(15,2) DEFAULT 0,
+        total_repaid NUMERIC(15,2) DEFAULT 0,
+        outstanding NUMERIC(15,2) DEFAULT 0,
+        repayment_status VARCHAR(20) DEFAULT 'active',
+        approved_by INT REFERENCES users(id) ON DELETE SET NULL,
+        receipt_number VARCHAR(50),
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS employee_advance_receipts (
+        id SERIAL PRIMARY KEY,
+        advance_id INT REFERENCES employee_advances(id) ON DELETE CASCADE,
+        receipt_number VARCHAR(50) NOT NULL,
+        receipt_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        amount NUMERIC(15,2) DEFAULT 0,
+        type VARCHAR(20) DEFAULT 'repayment'
+      )
+    `;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS advance_date DATE DEFAULT CURRENT_DATE;`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(30) DEFAULT 'cash';`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS transaction_ref VARCHAR(100);`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS monthly_deduction NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS total_repaid NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS outstanding NUMERIC(15,2) DEFAULT 0;`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS repayment_status VARCHAR(20) DEFAULT 'active';`;
+    await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(50);`;
+    payrollSchemaEnsured = true;
+  } catch (e) {
+    console.warn("Payroll table migration warning:", e.message);
+  }
+}
+
 module.exports = withRequestMonitor("payroll", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
@@ -46,127 +169,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
     const isAll = (rawComp === "all" || (!rawComp && isSuper));
     const compQuery = isAll ? "all" : String(safeInt(rawComp, user.company_id || 1));
 
-    // Ensure database columns for Annexure allowances, LPAs, and Holds exist
-    try {
-      await sql`
-        CREATE TABLE IF NOT EXISTS payroll (
-          id SERIAL PRIMARY KEY,
-          company_id INT,
-          employee_id INT,
-          month VARCHAR(10) NOT NULL,
-          month_year VARCHAR(10),
-          basic_salary NUMERIC(15,2) DEFAULT 0,
-          hra NUMERIC(15,2) DEFAULT 0,
-          da NUMERIC(15,2) DEFAULT 0,
-          ta NUMERIC(15,2) DEFAULT 0,
-          special_allowance NUMERIC(15,2) DEFAULT 0,
-          incentives NUMERIC(15,2) DEFAULT 0,
-          bonuses NUMERIC(15,2) DEFAULT 0,
-          gross_salary NUMERIC(15,2) DEFAULT 0,
-          leave_deductions NUMERIC(15,2) DEFAULT 0,
-          advance_deductions NUMERIC(15,2) DEFAULT 0,
-          pf_deduction NUMERIC(15,2) DEFAULT 0,
-          esi_deduction NUMERIC(15,2) DEFAULT 0,
-          other_deductions NUMERIC(15,2) DEFAULT 0,
-          total_deductions NUMERIC(15,2) DEFAULT 0,
-          net_salary NUMERIC(15,2) DEFAULT 0,
-          offered_lpa NUMERIC(10,2) DEFAULT 0,
-          actual_lpa NUMERIC(10,2) DEFAULT 0,
-          payment_status VARCHAR(20) DEFAULT 'pending',
-          payment_type VARCHAR(20) DEFAULT 'full',
-          paid_amount NUMERIC(15,2) DEFAULT 0,
-          remaining_balance NUMERIC(15,2) DEFAULT 0,
-          hold_reason TEXT,
-          payment_date DATE,
-          payment_mode VARCHAR(20),
-          transaction_ref VARCHAR(100),
-          present_days INT DEFAULT 0,
-          late_days INT DEFAULT 0,
-          absent_days INT DEFAULT 0,
-          leave_days INT DEFAULT 0,
-          paid_leave_days INT DEFAULT 0,
-          unpaid_leave_days INT DEFAULT 0,
-          processed_by INT,
-          created_at TIMESTAMP DEFAULT NOW(),
-          updated_at TIMESTAMP DEFAULT NOW()
-        )
-      `;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS month VARCHAR(10);`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS hra NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS da NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS ta NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS special_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS incentives NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS bonuses NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS lta_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS children_edu_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS uniform_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS learning_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS car_fuel_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS cca_allowance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS gross_salary NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS pf_calculation_mode VARCHAR(30) DEFAULT 'capped_1800';`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS vpf_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS pf_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS esi_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS tds_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS pt_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS insurance_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS facility_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS other_deductions NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS offered_lpa NUMERIC(10,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS actual_lpa NUMERIC(10,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS payment_type VARCHAR(20) DEFAULT 'full';`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS remaining_balance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS hold_reason TEXT;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS transaction_ref VARCHAR(100);`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS paid_leave_days INT DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS unpaid_leave_days INT DEFAULT 0;`;
-      await sql`ALTER TABLE payroll ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();`;
-      await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_payroll_comp_emp_month ON payroll(company_id, employee_id, month);`;
-
-      await sql`
-        CREATE TABLE IF NOT EXISTS employee_advances (
-          id SERIAL PRIMARY KEY,
-          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-          employee_id INT REFERENCES employees(id) ON DELETE CASCADE,
-          advance_date DATE NOT NULL DEFAULT CURRENT_DATE,
-          amount NUMERIC(15,2) NOT NULL DEFAULT 0,
-          payment_mode VARCHAR(30) DEFAULT 'cash',
-          transaction_ref VARCHAR(100),
-          monthly_deduction NUMERIC(15,2) DEFAULT 0,
-          total_repaid NUMERIC(15,2) DEFAULT 0,
-          outstanding NUMERIC(15,2) DEFAULT 0,
-          repayment_status VARCHAR(20) DEFAULT 'active',
-          approved_by INT REFERENCES users(id) ON DELETE SET NULL,
-          receipt_number VARCHAR(50),
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `;
-
-      await sql`
-        CREATE TABLE IF NOT EXISTS employee_advance_receipts (
-          id SERIAL PRIMARY KEY,
-          advance_id INT REFERENCES employee_advances(id) ON DELETE CASCADE,
-          receipt_number VARCHAR(50) NOT NULL,
-          receipt_date DATE NOT NULL DEFAULT CURRENT_DATE,
-          amount NUMERIC(15,2) DEFAULT 0,
-          type VARCHAR(20) DEFAULT 'repayment'
-        )
-      `;
-
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS advance_date DATE DEFAULT CURRENT_DATE;`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(30) DEFAULT 'cash';`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS transaction_ref VARCHAR(100);`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS monthly_deduction NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS total_repaid NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS outstanding NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS repayment_status VARCHAR(20) DEFAULT 'active';`;
-      await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(50);`;
-    } catch (e) {
-      console.warn("Payroll table migration warning:", e.message);
-    }
+    await ensurePayrollSchema(sql);
 
     // ═══════════════ PAYROLL LIST ═══════════════
     if (action === "list") {
@@ -233,9 +236,9 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days
           FROM employees e
           LEFT JOIN payroll p ON (p.employee_id = e.id AND (p.month = ${month} OR p.month_year = ${month}))
-          LEFT JOIN LATERAL (
-            SELECT * FROM payroll WHERE employee_id = e.id ORDER BY updated_at DESC, id DESC LIMIT 1
-          ) p_prev ON true
+          LEFT JOIN (
+            SELECT DISTINCT ON (employee_id) * FROM payroll ORDER BY employee_id, updated_at DESC, id DESC
+          ) p_prev ON p_prev.employee_id = e.id
           LEFT JOIN (
             SELECT employee_id, SUM(LEAST(GREATEST(0, amount - COALESCE(total_repaid, 0)), COALESCE(NULLIF(monthly_deduction, 0), GREATEST(0, amount - COALESCE(total_repaid, 0))))) as active_adv_deduction
             FROM employee_advances
@@ -309,9 +312,9 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days
           FROM employees e
           LEFT JOIN payroll p ON (p.employee_id = e.id AND (p.month = ${month} OR p.month_year = ${month}))
-          LEFT JOIN LATERAL (
-            SELECT * FROM payroll WHERE employee_id = e.id ORDER BY updated_at DESC, id DESC LIMIT 1
-          ) p_prev ON true
+          LEFT JOIN (
+            SELECT DISTINCT ON (employee_id) * FROM payroll ORDER BY employee_id, updated_at DESC, id DESC
+          ) p_prev ON p_prev.employee_id = e.id
           LEFT JOIN (
             SELECT employee_id, SUM(LEAST(GREATEST(0, amount - COALESCE(total_repaid, 0)), COALESCE(NULLIF(monthly_deduction, 0), GREATEST(0, amount - COALESCE(total_repaid, 0))))) as active_adv_deduction
             FROM employee_advances
@@ -379,23 +382,65 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       const startDate = `${month}-01`;
       const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
 
-      const processedRecords = [];
+      const empIds = employees.map(e => parseInt(e.id, 10)).filter(n => !isNaN(n));
+
+      // Batch-fetch ALL month payrolls, latest fallback payrolls, attendance aggregates, paid leaves, and active advances in parallel (5 queries total vs 7*N!)
+      const [
+        monthPayrolls,
+        latestPayrolls,
+        attAggRows,
+        leaveAggRows,
+        allActiveAdvs
+      ] = await Promise.all([
+        sql`SELECT * FROM payroll WHERE company_id = ${compId} AND employee_id = ANY(${empIds}) AND (month = ${month} OR month_year = ${month})`,
+        sql`SELECT DISTINCT ON (employee_id) * FROM payroll WHERE company_id = ${compId} AND employee_id = ANY(${empIds}) ORDER BY employee_id, month DESC, id DESC`,
+        sql`
+          SELECT employee_id,
+            COUNT(CASE WHEN status = 'present' THEN 1 END)::int as present_days,
+            COUNT(CASE WHEN status = 'late' THEN 1 END)::int as late_days,
+            COUNT(CASE WHEN status = 'absent' THEN 1 END)::int as absent_days,
+            COUNT(CASE WHEN status = 'leave' THEN 1 END)::int as leave_days
+          FROM attendance
+          WHERE employee_id = ANY(${empIds}) AND date BETWEEN ${startDate} AND ${endDate}
+          GROUP BY employee_id
+        `,
+        sql`
+          SELECT l.employee_id, COALESCE(SUM(l.total_days), 0) as paid_days
+          FROM leave_applications l
+          LEFT JOIN leave_types lt ON l.leave_type_id = lt.id
+          WHERE l.employee_id = ANY(${empIds}) AND l.status = 'approved'
+            AND l.start_date <= ${endDate} AND l.end_date >= ${startDate}
+            AND (lt.is_paid IS NULL OR lt.is_paid = true)
+          GROUP BY l.employee_id
+        `,
+        sql`
+          SELECT id, employee_id, amount, monthly_deduction, total_repaid, outstanding
+          FROM employee_advances
+          WHERE employee_id = ANY(${empIds}) AND repayment_status = 'active'
+          ORDER BY advance_date ASC, id ASC
+        `
+      ]);
+
+      const monthPayrollMap = new Map(monthPayrolls.map(p => [p.employee_id, p]));
+      const latestPayrollMap = new Map(latestPayrolls.map(p => [p.employee_id, p]));
+      const attMap = new Map(attAggRows.map(a => [a.employee_id, a]));
+      const leaveMap = new Map(leaveAggRows.map(l => [l.employee_id, l]));
+      const advsMap = new Map();
+      for (const adv of allActiveAdvs) {
+        if (!advsMap.has(adv.employee_id)) advsMap.set(adv.employee_id, []);
+        advsMap.get(adv.employee_id).push(adv);
+      }
+
+      const overrideMap = new Map((req.body?.employee_overrides || []).map(o => [parseInt(o.employee_id, 10), o]));
+      const staleCompletedAdvIds = [];
+      const allAdvsToSettle = [];
+      const payrollUpsertPromises = [];
 
       for (const emp of employees) {
-        // Fetch existing payroll for this employee in this month, or fallback to their most recent saved configuration
-        let existingPayroll = await sql`
-          SELECT * FROM payroll WHERE company_id = ${compId} AND employee_id = ${emp.id} AND (month = ${month} OR month_year = ${month}) LIMIT 1
-        `;
-        if (existingPayroll.length === 0) {
-          existingPayroll = await sql`
-            SELECT * FROM payroll WHERE company_id = ${compId} AND employee_id = ${emp.id} ORDER BY month DESC, id DESC LIMIT 1
-          `;
-        }
-        const hasPrev = existingPayroll.length > 0;
-        const prev = hasPrev ? existingPayroll[0] : {};
+        const prev = monthPayrollMap.get(emp.id) || latestPayrollMap.get(emp.id);
+        const hasPrev = Boolean(prev);
 
         const basic = hasPrev && prev.basic_salary ? parseFloat(prev.basic_salary) : parseFloat(emp.basic_salary || 0);
-
         const hra = hasPrev && prev.hra !== undefined ? parseFloat(prev.hra) : Math.round(basic * 0.40 * 100) / 100;
         const da = hasPrev && prev.da !== undefined ? parseFloat(prev.da) : Math.round(basic * 0.10 * 100) / 100;
         const ta = hasPrev && prev.ta !== undefined ? parseFloat(prev.ta) : Math.round(Math.max(1600, basic * 0.05) * 100) / 100;
@@ -408,62 +453,35 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         const fuel = hasPrev ? parseFloat(prev.car_fuel_allowance || 0) : 0;
         const cca = hasPrev ? parseFloat(prev.cca_allowance || 0) : 0;
 
-        // Check overrides array passed from modal, else retain prev, else 0
-        const overrideObj = (req.body?.employee_overrides || []).find(o => parseInt(o.employee_id) === emp.id);
+        const overrideObj = overrideMap.get(emp.id);
         const incentives = overrideObj ? parseFloat(overrideObj.incentives || 0) : (hasPrev ? parseFloat(prev.incentives || 0) : 0);
         const bonuses = overrideObj ? parseFloat(overrideObj.bonuses || 0) : (hasPrev ? parseFloat(prev.bonuses || 0) : 0);
 
         const grossMonthly = basic + hra + da + ta + specialAllowance + lta + edu + uni + learn + fuel + cca + incentives + bonuses;
         const offeredLpa = hasPrev && prev.offered_lpa ? parseFloat(prev.offered_lpa) : Math.round((grossMonthly * 12 / 100000) * 100) / 100;
 
-        // Attendance stats
-        const attStats = await sql`
-          SELECT
-            COUNT(CASE WHEN status = 'present' THEN 1 END) as present_days,
-            COUNT(CASE WHEN status = 'late' THEN 1 END) as late_days,
-            COUNT(CASE WHEN status = 'absent' THEN 1 END) as absent_days,
-            COUNT(CASE WHEN status = 'leave' THEN 1 END) as leave_days
-          FROM attendance
-          WHERE employee_id = ${emp.id} AND date BETWEEN ${startDate} AND ${endDate}
-        `;
+        const attStats = attMap.get(emp.id) || {};
+        const pDays = parseInt(attStats.present_days || 0, 10);
+        const lDays = parseInt(attStats.late_days || 0, 10);
+        const aDays = parseInt(attStats.absent_days || 0, 10);
+        const lvDays = parseInt(attStats.leave_days || 0, 10);
 
-        const pDays = parseInt(attStats[0].present_days || 0);
-        const lDays = parseInt(attStats[0].late_days || 0);
-        const aDays = parseInt(attStats[0].absent_days || 0);
-        const lvDays = parseInt(attStats[0].leave_days || 0);
-
-        // Check paid vs unpaid leave applications
-        const leavesQuery = await sql`
-          SELECT COALESCE(SUM(l.total_days), 0) as paid_days
-          FROM leave_applications l
-          LEFT JOIN leave_types lt ON l.leave_type_id = lt.id
-          WHERE l.employee_id = ${emp.id} AND l.status = 'approved'
-            AND l.start_date <= ${endDate} AND l.end_date >= ${startDate}
-            AND (lt.is_paid IS NULL OR lt.is_paid = true)
-        `;
-        const paidLeaveDays = Math.min(lvDays, parseInt(leavesQuery[0].paid_days || 0));
+        const lvPaid = leaveMap.get(emp.id);
+        const paidLeaveDays = Math.min(lvDays, parseInt(lvPaid?.paid_days || 0, 10));
         const unpaidLeaveDays = Math.max(0, lvDays - paidLeaveDays);
 
-        // Unexcused absence & late cut calculation
         const totalUnpaidDays = aDays + unpaidLeaveDays + (lDays * 0.5);
         const dailyRate = grossMonthly / workingDays;
         const leaveDeduction = Math.round(dailyRate * totalUnpaidDays * 100) / 100;
 
-        // Active advance deductions calculation
-        const activeAdvs = await sql`
-          SELECT id, amount, monthly_deduction, total_repaid, outstanding
-          FROM employee_advances
-          WHERE employee_id = ${emp.id} AND repayment_status = 'active'
-          ORDER BY advance_date ASC, id ASC
-        `;
+        const activeAdvs = advsMap.get(emp.id) || [];
         let advanceDeduction = 0;
-        const advsToSettle = [];
         for (const adv of activeAdvs) {
           const curRepaid = parseFloat(adv.total_repaid || 0);
           const totalAmt = parseFloat(adv.amount || 0);
           const pending = Math.max(0, Math.round((totalAmt - curRepaid) * 100) / 100);
           if (pending <= 0) {
-            await sql`UPDATE employee_advances SET repayment_status = 'completed', outstanding = 0, updated_at = NOW() WHERE id = ${adv.id}`;
+            staleCompletedAdvIds.push(adv.id);
             continue;
           }
           const mDed = adv.monthly_deduction && parseFloat(adv.monthly_deduction) > 0
@@ -471,11 +489,10 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             : pending;
           const ded = Math.min(pending, mDed);
           advanceDeduction += ded;
-          advsToSettle.push({ id: adv.id, ded, curRepaid, totalAmt, pending });
+          if (ded > 0) allAdvsToSettle.push({ id: adv.id, ded, curRepaid, totalAmt, pending });
         }
         advanceDeduction = Math.round(advanceDeduction * 100) / 100;
 
-        // EPF / PF Deduction Strategy
         const pfMode = hasPrev && prev.pf_calculation_mode ? prev.pf_calculation_mode : 'capped_1800';
         const vpfDed = hasPrev ? parseFloat(prev.vpf_deduction || 0) : 0;
         let pfDeduction = 0;
@@ -489,7 +506,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             pfDeduction = Math.min(1800, Math.round((basic + da) * 0.12 * 100) / 100) + vpfDed;
           } else if (pfMode === 'custom') {
             pfDeduction = hasPrev ? parseFloat(prev.pf_deduction || 0) : 0;
-          } else { // capped_1800
+          } else {
             pfDeduction = Math.min(1800, Math.round((basic + da) * 0.12 * 100) / 100);
           }
         }
@@ -509,103 +526,114 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         const pType = hasPrev && prev.payment_type ? prev.payment_type : 'full';
         const holdReason = hasPrev ? prev.hold_reason : null;
 
-        const rec = await sql`
-          INSERT INTO payroll (
-            company_id, employee_id, month, month_year, basic_salary, hra, da, ta, special_allowance,
-            incentives, bonuses, lta_allowance, children_edu_allowance, uniform_allowance, learning_allowance,
-            car_fuel_allowance, cca_allowance, gross_salary, present_days, late_days, absent_days, leave_days,
-            paid_leave_days, unpaid_leave_days, leave_deductions, advance_deductions, pf_calculation_mode, vpf_deduction,
-            pf_deduction, esi_deduction, tds_deduction, pt_deduction, insurance_deduction, facility_deduction,
-            other_deductions, total_deductions, net_salary, offered_lpa, actual_lpa,
-            payment_status, payment_type, paid_amount, remaining_balance, hold_reason, processed_by
-          ) VALUES (
-            ${compId}, ${emp.id}, ${month}, ${month}, ${basic}, ${hra}, ${da}, ${ta}, ${specialAllowance},
-            ${incentives}, ${bonuses}, ${lta}, ${edu}, ${uni}, ${learn},
-            ${fuel}, ${cca}, ${grossMonthly}, ${pDays + lDays}, ${lDays}, ${aDays}, ${lvDays},
-            ${paidLeaveDays}, ${unpaidLeaveDays}, ${leaveDeduction}, ${advanceDeduction}, ${pfMode}, ${vpfDed},
-            ${pfDeduction}, ${esiDeduction}, ${tdsDeduction}, ${ptDeduction}, ${insuranceDeduction}, ${facilityDeduction},
-            ${otherDeductions}, ${totalDeductions}, ${netSalary}, ${offeredLpa}, ${actualLpa},
-            ${pStatus}, ${pType}, 0, ${netSalary}, ${holdReason}, ${user.id}
-          )
-          ON CONFLICT (company_id, employee_id, month) DO UPDATE SET
-            basic_salary = EXCLUDED.basic_salary,
-            hra = EXCLUDED.hra,
-            da = EXCLUDED.da,
-            ta = EXCLUDED.ta,
-            special_allowance = EXCLUDED.special_allowance,
-            incentives = EXCLUDED.incentives,
-            bonuses = EXCLUDED.bonuses,
-            lta_allowance = EXCLUDED.lta_allowance,
-            children_edu_allowance = EXCLUDED.children_edu_allowance,
-            uniform_allowance = EXCLUDED.uniform_allowance,
-            learning_allowance = EXCLUDED.learning_allowance,
-            car_fuel_allowance = EXCLUDED.car_fuel_allowance,
-            cca_allowance = EXCLUDED.cca_allowance,
-            gross_salary = EXCLUDED.gross_salary,
-            present_days = EXCLUDED.present_days,
-            late_days = EXCLUDED.late_days,
-            absent_days = EXCLUDED.absent_days,
-            leave_days = EXCLUDED.leave_days,
-            paid_leave_days = EXCLUDED.paid_leave_days,
-            unpaid_leave_days = EXCLUDED.unpaid_leave_days,
-            leave_deductions = EXCLUDED.leave_deductions,
-            advance_deductions = EXCLUDED.advance_deductions,
-            pf_calculation_mode = EXCLUDED.pf_calculation_mode,
-            vpf_deduction = EXCLUDED.vpf_deduction,
-            pf_deduction = EXCLUDED.pf_deduction,
-            esi_deduction = EXCLUDED.esi_deduction,
-            tds_deduction = EXCLUDED.tds_deduction,
-            pt_deduction = EXCLUDED.pt_deduction,
-            insurance_deduction = EXCLUDED.insurance_deduction,
-            facility_deduction = EXCLUDED.facility_deduction,
-            other_deductions = EXCLUDED.other_deductions,
-            total_deductions = EXCLUDED.total_deductions,
-            net_salary = EXCLUDED.net_salary,
-            offered_lpa = EXCLUDED.offered_lpa,
-            actual_lpa = EXCLUDED.actual_lpa,
-            payment_status = EXCLUDED.payment_status,
-            payment_type = EXCLUDED.payment_type,
-            hold_reason = EXCLUDED.hold_reason,
-            processed_by = EXCLUDED.processed_by
-          RETURNING *
-        `;
-
-        // Apply advance repayment updates for active advances
-        for (const item of advsToSettle) {
-          if (item.ded > 0) {
-            const nextRepaid = Math.round((item.curRepaid + item.ded) * 100) / 100;
-            const nextOutstanding = Math.max(0, Math.round((item.totalAmt - nextRepaid) * 100) / 100);
-            const nextStatus = nextOutstanding <= 0 ? 'completed' : 'active';
-            await sql`
-              UPDATE employee_advances SET
-                total_repaid = ${nextRepaid},
-                outstanding = ${nextOutstanding},
-                repayment_status = ${nextStatus},
-                updated_at = NOW()
-              WHERE id = ${item.id}
-            `;
-            const rNum = 'DED-' + month + '-' + Math.floor(1000 + Math.random() * 9000);
-            try {
-              await sql`
-                INSERT INTO employee_advance_receipts (
-                  advance_id, receipt_number, receipt_date, amount, type
-                ) VALUES (
-                  ${item.id}, ${rNum}, CURRENT_DATE, ${item.ded}, 'salary_deduction'
-                )
-              `;
-            } catch (rErr) {
-              console.warn("Receipt creation warning:", rErr.message);
-            }
-          }
-        }
-
-        processedRecords.push(rec[0]);
+        payrollUpsertPromises.push(
+          sql`
+            INSERT INTO payroll (
+              company_id, employee_id, month, month_year, basic_salary, hra, da, ta, special_allowance,
+              incentives, bonuses, lta_allowance, children_edu_allowance, uniform_allowance, learning_allowance,
+              car_fuel_allowance, cca_allowance, gross_salary, present_days, late_days, absent_days, leave_days,
+              paid_leave_days, unpaid_leave_days, leave_deductions, advance_deductions, pf_calculation_mode, vpf_deduction,
+              pf_deduction, esi_deduction, tds_deduction, pt_deduction, insurance_deduction, facility_deduction,
+              other_deductions, total_deductions, net_salary, offered_lpa, actual_lpa,
+              payment_status, payment_type, paid_amount, remaining_balance, hold_reason, processed_by
+            ) VALUES (
+              ${compId}, ${emp.id}, ${month}, ${month}, ${basic}, ${hra}, ${da}, ${ta}, ${specialAllowance},
+              ${incentives}, ${bonuses}, ${lta}, ${edu}, ${uni}, ${learn},
+              ${fuel}, ${cca}, ${grossMonthly}, ${pDays + lDays}, ${lDays}, ${aDays}, ${lvDays},
+              ${paidLeaveDays}, ${unpaidLeaveDays}, ${leaveDeduction}, ${advanceDeduction}, ${pfMode}, ${vpfDed},
+              ${pfDeduction}, ${esiDeduction}, ${tdsDeduction}, ${ptDeduction}, ${insuranceDeduction}, ${facilityDeduction},
+              ${otherDeductions}, ${totalDeductions}, ${netSalary}, ${offeredLpa}, ${actualLpa},
+              ${pStatus}, ${pType}, 0, ${netSalary}, ${holdReason}, ${user.id}
+            )
+            ON CONFLICT (company_id, employee_id, month) DO UPDATE SET
+              basic_salary = EXCLUDED.basic_salary,
+              hra = EXCLUDED.hra,
+              da = EXCLUDED.da,
+              ta = EXCLUDED.ta,
+              special_allowance = EXCLUDED.special_allowance,
+              incentives = EXCLUDED.incentives,
+              bonuses = EXCLUDED.bonuses,
+              lta_allowance = EXCLUDED.lta_allowance,
+              children_edu_allowance = EXCLUDED.children_edu_allowance,
+              uniform_allowance = EXCLUDED.uniform_allowance,
+              learning_allowance = EXCLUDED.learning_allowance,
+              car_fuel_allowance = EXCLUDED.car_fuel_allowance,
+              cca_allowance = EXCLUDED.cca_allowance,
+              gross_salary = EXCLUDED.gross_salary,
+              present_days = EXCLUDED.present_days,
+              late_days = EXCLUDED.late_days,
+              absent_days = EXCLUDED.absent_days,
+              leave_days = EXCLUDED.leave_days,
+              paid_leave_days = EXCLUDED.paid_leave_days,
+              unpaid_leave_days = EXCLUDED.unpaid_leave_days,
+              leave_deductions = EXCLUDED.leave_deductions,
+              advance_deductions = EXCLUDED.advance_deductions,
+              pf_calculation_mode = EXCLUDED.pf_calculation_mode,
+              vpf_deduction = EXCLUDED.vpf_deduction,
+              pf_deduction = EXCLUDED.pf_deduction,
+              esi_deduction = EXCLUDED.esi_deduction,
+              tds_deduction = EXCLUDED.tds_deduction,
+              pt_deduction = EXCLUDED.pt_deduction,
+              insurance_deduction = EXCLUDED.insurance_deduction,
+              facility_deduction = EXCLUDED.facility_deduction,
+              other_deductions = EXCLUDED.other_deductions,
+              total_deductions = EXCLUDED.total_deductions,
+              net_salary = EXCLUDED.net_salary,
+              offered_lpa = EXCLUDED.offered_lpa,
+              actual_lpa = EXCLUDED.actual_lpa,
+              payment_status = EXCLUDED.payment_status,
+              payment_type = EXCLUDED.payment_type,
+              hold_reason = EXCLUDED.hold_reason,
+              processed_by = EXCLUDED.processed_by
+            RETURNING *
+          `
+        );
       }
+
+      const writeOps = [...payrollUpsertPromises];
+      if (staleCompletedAdvIds.length > 0) {
+        writeOps.push(
+          sql`UPDATE employee_advances SET repayment_status = 'completed', outstanding = 0, updated_at = NOW() WHERE id = ANY(${staleCompletedAdvIds})`
+        );
+      }
+      if (allAdvsToSettle.length > 0) {
+        const settleIds = allAdvsToSettle.map(it => it.id);
+        const nextRepaids = allAdvsToSettle.map(it => Math.round((it.curRepaid + it.ded) * 100) / 100);
+        const nextOutstandings = allAdvsToSettle.map((it, idx) => Math.max(0, Math.round((it.totalAmt - nextRepaids[idx]) * 100) / 100));
+        const nextStatuses = nextOutstandings.map(o => (o <= 0 ? 'completed' : 'active'));
+        const recNums = allAdvsToSettle.map(() => 'DED-' + month + '-' + Math.floor(1000 + Math.random() * 9000));
+        const recAmts = allAdvsToSettle.map(it => it.ded);
+
+        writeOps.push(
+          sql`
+            UPDATE employee_advances AS ea SET
+              total_repaid = v.next_repaid,
+              outstanding = v.next_outstanding,
+              repayment_status = v.next_status,
+              updated_at = NOW()
+            FROM unnest(
+              ${settleIds}::int[],
+              ${nextRepaids}::numeric[],
+              ${nextOutstandings}::numeric[],
+              ${nextStatuses}::text[]
+            ) AS v(id, next_repaid, next_outstanding, next_status)
+            WHERE ea.id = v.id
+          `,
+          sql`
+            INSERT INTO employee_advance_receipts (advance_id, receipt_number, receipt_date, amount, type)
+            SELECT v.id, v.rnum, CURRENT_DATE, v.amt, 'salary_deduction'
+            FROM unnest(${settleIds}::int[], ${recNums}::text[], ${recAmts}::numeric[]) AS v(id, rnum, amt)
+          `.catch(() => {})
+        );
+      }
+
+      await Promise.all(writeOps);
+      const processedCount = employees.length;
 
       return res.status(200).json({
         success: true,
-        processed_count: processedRecords.length,
-        message: `Payroll processed for ${processedRecords.length} employees for ${month}`
+        processed_count: processedCount,
+        message: `Payroll processed for ${processedCount} employees for ${month}`
       });
     }
 

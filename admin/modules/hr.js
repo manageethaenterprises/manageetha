@@ -4387,11 +4387,10 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
 
     try {
       if (checkedRows.length > 0 && (!pId || pId === 'null')) {
-        let successCount = 0;
-        for (const chk of checkedRows) {
+        await Promise.all(checkedRows.map((chk) => {
           const rowPId = chk.dataset.id;
           const rowEmpId = chk.dataset.empid;
-          await fetch(`${API_BASE}/payroll?action=salary-adjust`, {
+          return fetch(`${API_BASE}/payroll?action=salary-adjust`, {
             method: "POST",
             headers: authHeaders(),
             body: JSON.stringify({
@@ -4404,9 +4403,8 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
               hold_reason: reason
             })
           });
-          successCount++;
-        }
-        showToast(`${successCount} salaries placed on HOLD!`, "success");
+        }));
+        showToast(`${checkedRows.length} salaries placed on HOLD!`, "success");
       } else {
         const rec = payrollDataList.find(x => (pId && pId !== 'null' && x.id == pId) || (empId && x.employee_id == empId));
         const res = await fetch(`${API_BASE}/payroll?action=salary-adjust`, {

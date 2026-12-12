@@ -4,6 +4,49 @@
 
 const API_BASE = "/api";
 
+const LOGIN_SQLI_PATTERNS = [
+  /\bUNION\s+(?:ALL\s+)?(?:\/\*[\s\S]*?\*\/\s*)?SELECT\b/i,
+  /;\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP|TRUNCATE|ALTER|CREATE|GRANT|REVOKE|EXEC(?:UTE)?|CALL|COPY|DO)\b/i,
+  /(?:['"`]|\))\s*(?:OR|AND)\s+(?:['"`]?[A-Za-z0-9_]+['"`]?\s*(?:=|!=|<>|LIKE|ILIKE)\s*['"`]?[A-Za-z0-9_]+|TRUE\b|FALSE\b)/i,
+  /(?:['"`]\s*;\s*--|^\s*['"`]\s*--|['"`]\s*--(?:\s|$))/i,
+  /\b(?:PG_SLEEP|SLEEP|WAITFOR\s+DELAY|BENCHMARK|DBMS_PIPE\.RECEIVE_MESSAGE|XP_CMDSHELL)\s*\(/i,
+  /\b(?:INFORMATION_SCHEMA\.(?:TABLES|COLUMNS|SCHEMATA|ROUTINES)|PG_CATALOG\.|SQLITE_MASTER)\b/i
+];
+
+function hasSqlInjectionInput(val) {
+  if (typeof val !== "string" || val.length < 3) return false;
+  return LOGIN_SQLI_PATTERNS.some((re) => re.test(val));
+}
+
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return;
+  if (el.type === "password" || el.type === "file") return;
+  if (typeof el.value === "string" && el.value.includes("\u0000")) {
+    el.value = el.value.replace(/\u0000/g, "");
+  }
+  if (hasSqlInjectionInput(el.value)) {
+    el.setCustomValidity("Unsafe SQL syntax is not allowed in input fields.");
+  } else {
+    el.setCustomValidity("");
+  }
+}, true);
+
+document.addEventListener("submit", (e) => {
+  const form = e.target;
+  if (!form || !form.querySelectorAll) return;
+  const fields = form.querySelectorAll("input:not([type='password']):not([type='file']), textarea");
+  for (const field of fields) {
+    if (hasSqlInjectionInput(field.value || "")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      field.setCustomValidity("Unsafe SQL syntax is not allowed in input fields.");
+      field.reportValidity();
+      return;
+    }
+  }
+}, true);
+
 // Check if already logged in or session expired
 function checkAuthAndRedirect() {
   const token = localStorage.getItem("erp_token");

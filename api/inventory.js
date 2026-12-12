@@ -10,10 +10,12 @@ const {
   parsePaginationParams,
   buildPaginationMeta,
   normalizeSearchQuery,
+  buildSafeIlikePattern,
   applyPagedSliceFallback
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
+const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -1185,178 +1187,188 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
   const sql = getSQL();
   let body = req.body || {};
   if (typeof body === 'string') {
-    try { body = JSON.parse(body); } catch (e) { }
+    try {
+      body = JSON.parse(body);
+      const bodyCheck = validateAndSanitizeRequest({ body });
+      if (!bodyCheck.ok) {
+        return res.status(400).json({ error: bodyCheck.error, sql_injection_blocked: true });
+      }
+      body = bodyCheck.ok ? body : {};
+    } catch (e) { }
   }
   const action = req.query.action || body.action || "products";
 
   try {
     if (!inventoryBootSchemaDone) {
       try {
-        // Ensure entity_ledger table and columns exist for suppliers & dealers
-      try {
-        await sql`
-          CREATE TABLE IF NOT EXISTS entity_ledger (
-            id SERIAL PRIMARY KEY,
-            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-            entity_type VARCHAR(20) NOT NULL,
-            entity_id INT NOT NULL,
-            post_date DATE NOT NULL DEFAULT CURRENT_DATE,
-            document_no VARCHAR(100),
-            entry_type VARCHAR(50) NOT NULL,
-            narration TEXT,
-            debit NUMERIC(15,2) DEFAULT 0,
-            credit NUMERIC(15,2) DEFAULT 0,
-            balance NUMERIC(15,2) DEFAULT 0,
-            payment_mode VARCHAR(50),
-            bank_name VARCHAR(100),
-            reference_id INT,
-            attachments_json TEXT,
-            created_by INT,
-            created_at TIMESTAMP DEFAULT NOW()
-          );
-        `;
-        try { await sql`CREATE INDEX IF NOT EXISTS idx_entity_ledger_lookup ON entity_ledger (entity_type, entity_id, post_date);`; } catch(e){}
-        try {
-          await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_date DATE;`;
-          await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_type VARCHAR(50) DEFAULT 'credit';`;
-          await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS account_code VARCHAR(50);`;
-          await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS opening_balance_date DATE;`;
-          await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS opening_balance_type VARCHAR(50) DEFAULT 'debit';`;
-          await sql`ALTER TABLE dealers ADD COLUMN IF NOT EXISTS account_code VARCHAR(50);`;
-        } catch(e){}
-      } catch(e) {}
+        await Promise.all([
+          sql`
+            CREATE TABLE IF NOT EXISTS entity_ledger (
+              id SERIAL PRIMARY KEY,
+              company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+              entity_type VARCHAR(20) NOT NULL,
+              entity_id INT NOT NULL,
+              post_date DATE NOT NULL DEFAULT CURRENT_DATE,
+              document_no VARCHAR(100),
+              entry_type VARCHAR(50) NOT NULL,
+              narration TEXT,
+              debit NUMERIC(15,2) DEFAULT 0,
+              credit NUMERIC(15,2) DEFAULT 0,
+              balance NUMERIC(15,2) DEFAULT 0,
+              payment_mode VARCHAR(50),
+              bank_name VARCHAR(100),
+              reference_id INT,
+              attachments_json TEXT,
+              created_by INT,
+              created_at TIMESTAMP DEFAULT NOW()
+            )
+          `.catch(() => {}),
+          sql`
+            CREATE TABLE IF NOT EXISTS inter_branch_transfers (
+              id SERIAL PRIMARY KEY,
+              transfer_number VARCHAR(50) UNIQUE NOT NULL,
+              from_company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+              to_company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+              product_id INT REFERENCES products(id) ON DELETE SET NULL,
+              product_name VARCHAR(255) NOT NULL,
+              brand VARCHAR(100),
+              model VARCHAR(100),
+              hsn_sac VARCHAR(20),
+              quantity INT NOT NULL,
+              dispatch_date_time TIMESTAMP DEFAULT NOW(),
+              transport_charges NUMERIC(15,2) DEFAULT 0,
+              vehicle_details VARCHAR(255),
+              driver_info VARCHAR(255),
+              dispatch_notes TEXT,
+              dispatched_by_user_id INT,
+              received_date_time TIMESTAMP,
+              receiving_vehicle_details VARCHAR(255),
+              receipt_attachment_url TEXT,
+              receiving_notes TEXT,
+              received_by_user_id INT,
+              status VARCHAR(30) DEFAULT 'in_transit',
+              created_at TIMESTAMP DEFAULT NOW()
+            )
+          `.catch(() => {})
+        ]);
 
-      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_rate_incl_tax NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS transport_expenses NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS packaging_charges NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS selling_percentage NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS serial_no VARCHAR(255);`;
-      await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS sync_suppliers_across_branches BOOLEAN DEFAULT true;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS serial_no VARCHAR(255);`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS packaging_charges NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS transport_expenses NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(15,2);`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS discount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS taxable_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS cgst_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS sgst_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchase_items ADD COLUMN IF NOT EXISTS igst_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS tax_type VARCHAR(50) DEFAULT 'intra';`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS subtotal NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_type VARCHAR(20) DEFAULT 'flat';`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_value NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_amount NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_tax_adj NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS overall_discount_scope VARCHAR(20) DEFAULT 'before_gst';`;
-      try { await sql`ALTER TABLE products ALTER COLUMN selling_percentage TYPE NUMERIC(15,2);`; } catch (e) { }
-      try { await sql`ALTER TABLE products ALTER COLUMN gst_rate TYPE NUMERIC(15,2);`; } catch (e) { }
-      try {
-        // Backfill gst_rate on purchase_items where missing from line total and taxable base
-        await sql`
-          UPDATE purchase_items
-          SET gst_rate = CASE 
-            WHEN ((quantity * rate) - COALESCE(discount, 0) + COALESCE(packaging_charges, 0) + COALESCE(transport_expenses, 0)) > 0 
-                 AND total > ((quantity * rate) - COALESCE(discount, 0) + COALESCE(packaging_charges, 0) + COALESCE(transport_expenses, 0))
-            THEN ROUND((((total / ((quantity * rate) - COALESCE(discount, 0) + COALESCE(packaging_charges, 0) + COALESCE(transport_expenses, 0))) - 1.0) * 100)::numeric, 2)
-            ELSE 18
-          END
-          WHERE gst_rate IS NULL;
-        `;
-        await sql`ALTER TABLE purchases ADD COLUMN IF NOT EXISTS round_off NUMERIC(10,2) DEFAULT 0;`;
+        await Promise.all([
+          sql`CREATE INDEX IF NOT EXISTS idx_entity_ledger_lookup ON entity_ledger (entity_type, entity_id, post_date)`.catch(() => {}),
+          sql`
+            ALTER TABLE dealers
+              ADD COLUMN IF NOT EXISTS opening_balance_date DATE,
+              ADD COLUMN IF NOT EXISTS opening_balance_type VARCHAR(50) DEFAULT 'debit',
+              ADD COLUMN IF NOT EXISTS account_code VARCHAR(50)
+          `.catch(() => {}),
+          sql`
+            ALTER TABLE products
+              ADD COLUMN IF NOT EXISTS purchase_rate_incl_tax NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS transport_expenses NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS packaging_charges NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS selling_percentage NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS serial_no VARCHAR(255),
+              ADD COLUMN IF NOT EXISTS sync_suppliers_across_branches BOOLEAN DEFAULT true
+          `.catch(() => {}),
+          sql`
+            ALTER TABLE purchase_items
+              ADD COLUMN IF NOT EXISTS serial_no VARCHAR(255),
+              ADD COLUMN IF NOT EXISTS packaging_charges NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS transport_expenses NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS gst_rate NUMERIC(15,2),
+              ADD COLUMN IF NOT EXISTS discount NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat',
+              ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS taxable_amount NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS cgst_amount NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS sgst_amount NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS igst_amount NUMERIC(15,2) DEFAULT 0
+          `.catch(() => {}),
+          sql`
+            ALTER TABLE purchases
+              ADD COLUMN IF NOT EXISTS tax_type VARCHAR(50) DEFAULT 'intra',
+              ADD COLUMN IF NOT EXISTS subtotal NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS overall_discount_type VARCHAR(20) DEFAULT 'flat',
+              ADD COLUMN IF NOT EXISTS overall_discount_value NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS overall_discount_amount NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS overall_discount_tax_adj NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS overall_discount_scope VARCHAR(20) DEFAULT 'before_gst',
+              ADD COLUMN IF NOT EXISTS round_off NUMERIC(10,2) DEFAULT 0
+          `.catch(() => {}),
+          sql`
+            ALTER TABLE suppliers
+              ADD COLUMN IF NOT EXISTS opening_balance_date DATE,
+              ADD COLUMN IF NOT EXISTS opening_balance_type VARCHAR(20) DEFAULT 'payable',
+              ADD COLUMN IF NOT EXISTS account_code VARCHAR(50),
+              ADD COLUMN IF NOT EXISTS company_id INT REFERENCES companies(id) ON DELETE SET NULL,
+              ADD COLUMN IF NOT EXISTS supply_state VARCHAR(100) DEFAULT 'Andhra Pradesh',
+              ADD COLUMN IF NOT EXISTS designation VARCHAR(100),
+              ADD COLUMN IF NOT EXISTS contacts_json TEXT,
+              ADD COLUMN IF NOT EXISTS bank_name VARCHAR(255),
+              ADD COLUMN IF NOT EXISTS bank_account_no VARCHAR(100),
+              ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(50),
+              ADD COLUMN IF NOT EXISTS bank_branch VARCHAR(255),
+              ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS credit_period_days INT DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS credit_interest_rate NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(15,2) DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS opening_balance_notes TEXT,
+              ADD COLUMN IF NOT EXISTS opening_balance_doc TEXT,
+              ADD COLUMN IF NOT EXISTS share_across_branches BOOLEAN DEFAULT true,
+              ADD COLUMN IF NOT EXISTS is_inhouse BOOLEAN DEFAULT false,
+              ADD COLUMN IF NOT EXISTS source_parent_supplier_id INT
+          `.catch(() => {})
+        ]);
 
-        // Universally reconcile round_off for any existing purchases where grand_total differs slightly from item sum (<= Rs 5)
-        await sql`
-          UPDATE purchases p
-          SET round_off = ROUND((p.grand_total - item_sums.subtotal)::numeric, 2)
-          FROM (
-            SELECT purchase_id, SUM(total) as subtotal
-            FROM purchase_items
-            GROUP BY purchase_id
-          ) item_sums
-          WHERE p.id = item_sums.purchase_id
-            AND (p.round_off IS NULL OR p.round_off = 0)
-            AND COALESCE(p.overall_discount_amount, 0) = 0
-            AND p.grand_total > 0
-            AND ABS(p.grand_total - item_sums.subtotal) > 0.005
-            AND ABS(p.grand_total - item_sums.subtotal) < 5.0;
-        `;
+        await Promise.all([
+          sql`ALTER TABLE products ALTER COLUMN selling_percentage TYPE NUMERIC(15,2)`.catch(() => {}),
+          sql`ALTER TABLE products ALTER COLUMN gst_rate TYPE NUMERIC(15,2)`.catch(() => {}),
+          ensureProductSuppliersTable(sql)
+        ]);
 
-        // Automatically settle tiny pending fractions <= Rs 1.00 (e.g. 63 paise or 34 paise round-off differences)
-        await sql`
-          UPDATE purchases
-          SET pending_amount = 0, payment_status = 'paid'
-          WHERE payment_status != 'paid' AND pending_amount > 0 AND pending_amount <= 1.00;
-        `;
+        await Promise.all([
+          sql`
+            UPDATE purchase_items
+            SET gst_rate = CASE 
+              WHEN ((quantity * rate) - COALESCE(discount, 0) + COALESCE(packaging_charges, 0) + COALESCE(transport_expenses, 0)) > 0 
+                   AND total > ((quantity * rate) - COALESCE(discount, 0) + COALESCE(packaging_charges, 0) + COALESCE(transport_expenses, 0))
+              THEN ROUND((((total / ((quantity * rate) - COALESCE(discount, 0) + COALESCE(packaging_charges, 0) + COALESCE(transport_expenses, 0))) - 1.0) * 100)::numeric, 2)
+              ELSE 18
+            END
+            WHERE gst_rate IS NULL
+          `.catch(() => {}),
+          sql`
+            UPDATE purchases p
+            SET round_off = ROUND((p.grand_total - item_sums.subtotal)::numeric, 2)
+            FROM (SELECT purchase_id, SUM(total) as subtotal FROM purchase_items GROUP BY purchase_id) item_sums
+            WHERE p.id = item_sums.purchase_id
+              AND (p.round_off IS NULL OR p.round_off = 0)
+              AND COALESCE(p.overall_discount_amount, 0) = 0
+              AND p.grand_total > 0
+              AND ABS(p.grand_total - item_sums.subtotal) > 0.005
+              AND ABS(p.grand_total - item_sums.subtotal) < 5.0
+          `.catch(() => {}),
+          sql`
+            UPDATE purchases
+            SET pending_amount = 0, payment_status = 'paid'
+            WHERE payment_status != 'paid' AND pending_amount > 0 AND pending_amount <= 1.00
+          `.catch(() => {}),
+          sql`
+            UPDATE suppliers s
+            SET company_id = p.company_id
+            FROM purchases p
+            WHERE s.company_id IS NULL AND p.supplier_id = s.id AND p.company_id IS NOT NULL
+          `.catch(() => {}),
+          sql`
+            UPDATE suppliers s
+            SET company_id = pr.company_id
+            FROM products pr
+            WHERE s.company_id IS NULL AND pr.supplier_id = s.id AND pr.company_id IS NOT NULL
+          `.catch(() => {})
+        ]);
+
+        inventoryBootSchemaDone = true;
       } catch (e) { }
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS company_id INT REFERENCES companies(id) ON DELETE SET NULL;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS supply_state VARCHAR(100) DEFAULT 'Andhra Pradesh';`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS designation VARCHAR(100);`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS contacts_json TEXT;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS bank_name VARCHAR(255);`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS bank_account_no VARCHAR(100);`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(50);`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS bank_branch VARCHAR(255);`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS credit_period_days INT DEFAULT 0;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS credit_interest_rate NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(15,2) DEFAULT 0;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_type VARCHAR(20) DEFAULT 'payable';`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_date DATE;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_notes TEXT;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS opening_balance_doc TEXT;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS share_across_branches BOOLEAN DEFAULT true;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS is_inhouse BOOLEAN DEFAULT false;`;
-      await sql`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS source_parent_supplier_id INT;`;
-      try {
-        await sql`
-          UPDATE suppliers s
-          SET company_id = p.company_id
-          FROM purchases p
-          WHERE s.company_id IS NULL AND p.supplier_id = s.id AND p.company_id IS NOT NULL;
-        `;
-        await sql`
-          UPDATE suppliers s
-          SET company_id = pr.company_id
-          FROM products pr
-          WHERE s.company_id IS NULL AND pr.supplier_id = s.id AND pr.company_id IS NOT NULL;
-        `;
-      } catch (e) { }
-      await sql`
-        CREATE TABLE IF NOT EXISTS inter_branch_transfers (
-          id SERIAL PRIMARY KEY,
-          transfer_number VARCHAR(50) UNIQUE NOT NULL,
-          from_company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-          to_company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-          product_id INT REFERENCES products(id) ON DELETE SET NULL,
-          product_name VARCHAR(255) NOT NULL,
-          brand VARCHAR(100),
-          model VARCHAR(100),
-          hsn_sac VARCHAR(20),
-          quantity INT NOT NULL,
-
-          dispatch_date_time TIMESTAMP DEFAULT NOW(),
-          transport_charges NUMERIC(15,2) DEFAULT 0,
-          vehicle_details VARCHAR(255),
-          driver_info VARCHAR(255),
-          dispatch_notes TEXT,
-          dispatched_by_user_id INT,
-
-          received_date_time TIMESTAMP,
-          receiving_vehicle_details VARCHAR(255),
-          receipt_attachment_url TEXT,
-          receiving_notes TEXT,
-          received_by_user_id INT,
-
-          status VARCHAR(30) DEFAULT 'in_transit',
-          created_at TIMESTAMP DEFAULT NOW()
-        )
-      `;
-      await ensureProductSuppliersTable(sql);
-      inventoryBootSchemaDone = true;
-    } catch (e) { }
     }
 
     const isSuperAdmin = (user && user.role === "superadmin");
@@ -1383,57 +1395,11 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       }
 
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const sortKey = String(req.query.sort_key || 'legal_name').trim();
       const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM suppliers s
-          LEFT JOIN companies c ON s.company_id = c.id
-          WHERE s.is_active = true
-            AND (
-              ${isAllSup}
-              OR s.company_id = ${compToInspect}
-              OR (
-                COALESCE(s.share_across_branches, true) = true
-                AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
-              )
-              OR (
-                s.company_id IS NULL
-                AND (
-                  EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
-                  OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
-                  OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
-                )
-              )
-            )
-            AND (
-              ${searchPat === null}
-              OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
-              OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
-              OR COALESCE(s.gstin, '') ILIKE ${searchPat}
-              OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
-              OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
-              OR COALESCE(s.designation, '') ILIKE ${searchPat}
-              OR COALESCE(s.email, '') ILIKE ${searchPat}
-              OR COALESCE(s.phone, '') ILIKE ${searchPat}
-              OR COALESCE(s.address, '') ILIKE ${searchPat}
-              OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
-              OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
-              OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
-              OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
-              OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
-            )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const rows = await sql`
+      const rowsPromise = sql`
         SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
                s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
                s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
@@ -1497,6 +1463,53 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           s.legal_name ASC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+
+      const [cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM suppliers s
+              LEFT JOIN companies c ON s.company_id = c.id
+              WHERE s.is_active = true
+                AND (
+                  ${isAllSup}
+                  OR s.company_id = ${compToInspect}
+                  OR (
+                    COALESCE(s.share_across_branches, true) = true
+                    AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
+                  )
+                  OR (
+                    s.company_id IS NULL
+                    AND (
+                      EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
+                      OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
+                      OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
+                    )
+                  )
+                )
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.gstin, '') ILIKE ${searchPat}
+                  OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
+                  OR COALESCE(s.designation, '') ILIKE ${searchPat}
+                  OR COALESCE(s.email, '') ILIKE ${searchPat}
+                  OR COALESCE(s.phone, '') ILIKE ${searchPat}
+                  OR COALESCE(s.address, '') ILIKE ${searchPat}
+                  OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
+                  OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
+                  OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
+                  OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
+                )
+            `
+          : Promise.resolve(null),
+        rowsPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
       return res.status(200).json({
         success: true,
         suppliers: rows,
@@ -2027,23 +2040,47 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     else if (action === "hsn-list") {
       await ensureHsnConstraints(sql);
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const rateRaw = String(req.query.rate || 'all').trim();
       const rateNum = (rateRaw && rateRaw !== 'all' && !isNaN(parseFloat(rateRaw))) ? parseFloat(rateRaw) : null;
 
       let totalCount = 0;
       let summary = null;
-      if (pg.isPaged) {
-        const sumRows = await sql`
-          SELECT
-            COUNT(DISTINCT LOWER(TRIM(code)))::int as distinct_codes,
-            COUNT(*)::int as total_rates,
-            COUNT(*) FILTER (WHERE is_active = true)::int as active_count,
-            COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 18)::int as gst_18_count,
-            COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 12)::int as gst_12_count
-          FROM hsn_codes
-        `;
+      const rowsPromise = sql`
+        SELECT h.*,
+               COUNT(*) OVER (PARTITION BY LOWER(TRIM(h.code)))::int as code_rate_count,
+               string_agg((h.gst_rate::text || '%'), ', ' ORDER BY h.gst_rate ASC) OVER (PARTITION BY LOWER(TRIM(h.code))) as supported_rates
+        FROM hsn_codes h
+        WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
+          AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
+        ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      const [sumRows, cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT
+                COUNT(DISTINCT LOWER(TRIM(code)))::int as distinct_codes,
+                COUNT(*)::int as total_rates,
+                COUNT(*) FILTER (WHERE is_active = true)::int as active_count,
+                COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 18)::int as gst_18_count,
+                COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 12)::int as gst_12_count
+              FROM hsn_codes
+            `
+          : Promise.resolve(null),
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM hsn_codes
+              WHERE (${searchPat === null} OR COALESCE(code, '') ILIKE ${searchPat} OR COALESCE(description, '') ILIKE ${searchPat})
+                AND (${rateNum === null} OR ABS(COALESCE(gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
+            `
+          : Promise.resolve(null),
+        rowsPromise
+      ]);
+
+      if (pg.isPaged && sumRows) {
         const sr = sumRows[0] || {};
         summary = {
           distinct_codes: sr.distinct_codes || 0,
@@ -2052,26 +2089,8 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           gst_18_count: sr.gst_18_count || 0,
           gst_12_count: sr.gst_12_count || 0
         };
-
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM hsn_codes
-          WHERE (${searchPat === null} OR COALESCE(code, '') ILIKE ${searchPat} OR COALESCE(description, '') ILIKE ${searchPat})
-            AND (${rateNum === null} OR ABS(COALESCE(gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
-        `;
-        totalCount = cntRows[0]?.total || 0;
+        totalCount = cntRows?.[0]?.total || 0;
       }
-
-      const rows = await sql`
-        SELECT h.*,
-               (SELECT COUNT(*)::int FROM hsn_codes h2 WHERE LOWER(TRIM(h2.code)) = LOWER(TRIM(h.code))) as code_rate_count,
-               (SELECT string_agg((h2.gst_rate::text || '%'), ', ' ORDER BY h2.gst_rate ASC) FROM hsn_codes h2 WHERE LOWER(TRIM(h2.code)) = LOWER(TRIM(h.code))) as supported_rates
-        FROM hsn_codes h
-        WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
-          AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
-        ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC
-        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
-      `;
       return res.status(200).json({
         success: true,
         hsn_codes: rows,
@@ -2289,80 +2308,19 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           }
         }
       }
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const sortKey = String(req.query.sort_key || '').trim();
       const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
       const filterSupId = safeInt(req.query.supplier_id);
       const compScopeNull = !targetCompId;
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          WITH ranked_products AS (
-            SELECT p.id, p.company_id, p.supplier_id, p.sku, p.name, p.brand, p.model, p.serial_no,
-                   p.hsn_sac, p.rack_no, p.barcode, v.legal_name as supplier_name, c.name as company_name,
-                   ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as all_companies_sku
-            FROM products p
-            LEFT JOIN suppliers v ON p.supplier_id = v.id
-            LEFT JOIN companies c ON p.company_id = c.id
-            WHERE p.is_active = true
-              AND (${compScopeNull} OR p.company_id = ${targetCompId})
-              AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
-          )
-          SELECT COUNT(*)::int as total
-          FROM ranked_products rp
-          WHERE (
-            ${searchPat === null}
-            OR COALESCE(rp.all_companies_sku, '') ILIKE ${searchPat}
-            OR COALESCE(rp.sku, '') ILIKE ${searchPat}
-            OR COALESCE(rp.name, '') ILIKE ${searchPat}
-            OR COALESCE(rp.brand, '') ILIKE ${searchPat}
-            OR COALESCE(rp.model, '') ILIKE ${searchPat}
-            OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
-            OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
-            OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
-            OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
-            OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
-            OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
-            OR EXISTS (
-              SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
-              WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
-            )
-          )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const rows = await sql`
+      const rowsPromise = sql`
         WITH ranked_products AS (
           SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-            COALESCE(ps_agg.suppliers, '[]'::json) AS suppliers,
             ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as computed_all_sku
           FROM products p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
-          LEFT JOIN LATERAL (
-            SELECT json_agg(
-              json_build_object(
-                'id', ps.id,
-                'supplier_id', ps.supplier_id,
-                'supplier_name', COALESCE(s.legal_name, s.trade_name, 'Unknown'),
-                'trade_name', s.trade_name,
-                'is_primary', ps.is_primary,
-                'supplier_part_no', ps.supplier_part_no,
-                'purchase_rate', ps.purchase_rate,
-                'purchase_rate_incl_tax', ps.purchase_rate_incl_tax,
-                'min_order_qty', ps.min_order_qty,
-                'lead_time_days', ps.lead_time_days,
-                'last_purchase_date', ps.last_purchase_date,
-                'notes', ps.notes
-              ) ORDER BY ps.is_primary DESC, ps.id ASC
-            ) AS suppliers
-            FROM product_suppliers ps
-            JOIN suppliers s ON ps.supplier_id = s.id
-            WHERE ps.product_id = p.id
-          ) ps_agg ON true
           WHERE p.is_active = true
             AND (${compScopeNull} OR p.company_id = ${targetCompId})
             AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
@@ -2423,12 +2381,74 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
 
+      const [cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              WITH ranked_products AS (
+                SELECT p.id, p.company_id, p.supplier_id, p.sku, p.name, p.brand, p.model, p.serial_no,
+                       p.hsn_sac, p.rack_no, p.barcode, v.legal_name as supplier_name, c.name as company_name,
+                       ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as all_companies_sku
+                FROM products p
+                LEFT JOIN suppliers v ON p.supplier_id = v.id
+                LEFT JOIN companies c ON p.company_id = c.id
+                WHERE p.is_active = true
+                  AND (${compScopeNull} OR p.company_id = ${targetCompId})
+                  AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
+              )
+              SELECT COUNT(*)::int as total
+              FROM ranked_products rp
+              WHERE (
+                ${searchPat === null}
+                OR COALESCE(rp.all_companies_sku, '') ILIKE ${searchPat}
+                OR COALESCE(rp.sku, '') ILIKE ${searchPat}
+                OR COALESCE(rp.name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+                OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
+                OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
+                OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
+                OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+                OR EXISTS (
+                  SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
+                  WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+                )
+              )
+            `
+          : Promise.resolve(null),
+        rowsPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
+
+      // Batch-fetch product_suppliers ONLY for the 10 returned product IDs instead of LATERAL across all rows
+      const pageProdIds = rows.map(r => parseInt(r.id, 10)).filter(n => !isNaN(n));
+      const supByProd = new Map();
+      if (pageProdIds.length > 0) {
+        const supLinks = await sql`
+          SELECT ps.product_id, ps.id, ps.supplier_id,
+                 COALESCE(s.legal_name, s.trade_name, 'Unknown') AS supplier_name,
+                 s.trade_name, ps.is_primary, ps.supplier_part_no,
+                 ps.purchase_rate, ps.purchase_rate_incl_tax, ps.min_order_qty,
+                 ps.lead_time_days, ps.last_purchase_date, ps.notes
+          FROM product_suppliers ps
+          JOIN suppliers s ON ps.supplier_id = s.id
+          WHERE ps.product_id = ANY(${pageProdIds})
+          ORDER BY ps.is_primary DESC, ps.id ASC
+        `.catch(() => []);
+        for (const sl of supLinks) {
+          if (!supByProd.has(sl.product_id)) supByProd.set(sl.product_id, []);
+          const { product_id, ...supItem } = sl;
+          supByProd.get(sl.product_id).push(supItem);
+        }
+      }
+
       rows.forEach(r => {
         if (compScopeNull && r.computed_all_sku) {
           r.all_companies_sku = r.computed_all_sku;
         }
         delete r.computed_all_sku;
-        if (!r.suppliers) r.suppliers = [];
+        r.suppliers = supByProd.get(r.id) || [];
         if (!r.supplier_name && r.suppliers.length > 0) {
           r.supplier_name = r.suppliers[0].supplier_name;
         }
@@ -2614,8 +2634,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
     else if (action === "deleted-products-list") {
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const filterCompId = isAll ? null : safeInt(compQuery);
       const useAll = !filterCompId;
 
@@ -2995,8 +3014,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       }
 
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const sortKey = String(req.query.sort_key || 'dispatched_at').trim();
       const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
       const hasTargetIds = targetCompanyIds.length > 0;
@@ -3342,8 +3360,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
     else if (action === "reorder-check") {
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
 
       let totalCount = 0;
@@ -3406,6 +3423,19 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         return res.status(400).json({ error: "Orders list required for generating PO" });
       }
 
+      const allProdIds = [...new Set(
+        orders.flatMap(o => (o.items || []).map(i => safeInt(i.product_id))).filter(Boolean)
+      )];
+
+      const [compArr, prodRows] = await Promise.all([
+        sql`SELECT state FROM companies WHERE id = ${compId}`,
+        allProdIds.length > 0
+          ? sql`SELECT id, gst_rate FROM products WHERE id = ANY(${allProdIds})`
+          : Promise.resolve([])
+      ]);
+      const compState = (compArr[0]?.state || "").trim().toLowerCase();
+      const gstByProdId = new Map(prodRows.map(p => [parseInt(p.id, 10), p.gst_rate !== null ? parseFloat(p.gst_rate) : 18]));
+
       const createdPOs = [];
       for (const ord of orders) {
         const supId = safeInt(ord.supplier_id);
@@ -3424,11 +3454,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           const qty = safeInt(i.quantity) || 1;
           const rate = parseFloat(i.rate || 0);
           const pId = safeInt(i.product_id);
-          let gstRate = 18;
-          if (pId) {
-            const pRes = await sql`SELECT gst_rate FROM products WHERE id = ${pId}`;
-            if (pRes.length > 0 && pRes[0].gst_rate !== null) gstRate = parseFloat(pRes[0].gst_rate);
-          }
+          const gstRate = (pId && gstByProdId.has(pId)) ? gstByProdId.get(pId) : 18;
           const lineTaxable = qty * rate;
           const lineTax = (lineTaxable * gstRate) / 100;
           taxableSum += lineTaxable;
@@ -3436,9 +3462,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         }
 
         const grandTotalPO = taxableSum + taxSum;
-
-        const compArr = await sql`SELECT state FROM companies WHERE id = ${compId}`;
-        const compState = (compArr[0]?.state || "").trim().toLowerCase();
         const reqState = (ord.supply_state || "").trim().toLowerCase();
         const isSameState = (!compState || !reqState || reqState === compState || reqState === "same state" || reqState.includes("intra"));
         const gstTypeStr = isSameState ? "Intra-State (CGST+SGST)" : "Inter-State (IGST)";
@@ -3449,20 +3472,30 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           RETURNING *
         `;
 
+        const poItemProdIds = [], poItemQtys = [], poItemRates = [], poItemTotals = [], supBackfillProdIds = [];
         for (const i of items) {
           const pId = safeInt(i.product_id);
           const qty = safeInt(i.quantity) || 1;
           const rate = parseFloat(i.rate || 0);
-          await sql`
-            INSERT INTO purchase_order_items (po_id, product_id, quantity, rate, total)
-            VALUES (${po[0].id}, ${pId}, ${qty}, ${rate}, ${qty * rate})
-          `;
-
-          // If product had no assigned supplier, update supplier_id on product
-          if (pId) {
-            await sql`UPDATE products SET supplier_id = ${supId} WHERE id = ${pId} AND supplier_id IS NULL`;
-          }
+          poItemProdIds.push(pId || null);
+          poItemQtys.push(qty);
+          poItemRates.push(rate);
+          poItemTotals.push(qty * rate);
+          if (pId) supBackfillProdIds.push(pId);
         }
+
+        await Promise.all([
+          poItemQtys.length > 0
+            ? sql`
+                INSERT INTO purchase_order_items (po_id, product_id, quantity, rate, total)
+                SELECT ${po[0].id}, v.pid, v.qty, v.rate, v.total
+                FROM unnest(${poItemProdIds}::int[], ${poItemQtys}::int[], ${poItemRates}::numeric[], ${poItemTotals}::numeric[]) AS v(pid, qty, rate, total)
+              `
+            : Promise.resolve(),
+          supBackfillProdIds.length > 0
+            ? sql`UPDATE products SET supplier_id = ${supId} WHERE id = ANY(${supBackfillProdIds}) AND supplier_id IS NULL`
+            : Promise.resolve()
+        ]);
         createdPOs.push(po[0]);
       }
 
@@ -3476,35 +3509,13 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     // ═══════════════ PURCHASE ORDERS ═══════════════
     else if (action === "po-list") {
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const sortKey = String(req.query.sort_key || '').trim();
       const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM purchase_orders po
-          LEFT JOIN suppliers v ON po.supplier_id = v.id
-          LEFT JOIN companies c ON po.company_id = c.id
-          WHERE (${isAll} OR po.company_id = ${cId})
-            AND (
-              ${searchPat === null}
-              OR COALESCE(po.po_number, '') ILIKE ${searchPat}
-              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
-              OR COALESCE(po.status, '') ILIKE ${searchPat}
-              OR COALESCE(po.order_date::text, '') ILIKE ${searchPat}
-            )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const rows = await sql`
-        SELECT po.*, v.legal_name as supplier_name, c.name as company_name,
-               (SELECT COUNT(*) FROM purchase_order_items poi WHERE poi.po_id = po.id)::int as item_count
+      const rowsPromise = sql`
+        SELECT po.*, v.legal_name as supplier_name, c.name as company_name
         FROM purchase_orders po
         LEFT JOIN suppliers v ON po.supplier_id = v.id
         LEFT JOIN companies c ON po.company_id = c.id
@@ -3529,6 +3540,42 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           po.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+
+      const [cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM purchase_orders po
+              LEFT JOIN suppliers v ON po.supplier_id = v.id
+              LEFT JOIN companies c ON po.company_id = c.id
+              WHERE (${isAll} OR po.company_id = ${cId})
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(po.po_number, '') ILIKE ${searchPat}
+                  OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                  OR COALESCE(po.status, '') ILIKE ${searchPat}
+                  OR COALESCE(po.order_date::text, '') ILIKE ${searchPat}
+                )
+            `
+          : Promise.resolve(null),
+        rowsPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
+
+      if (rows.length > 0) {
+        const poIds = rows.map(r => parseInt(r.id, 10)).filter(n => !isNaN(n));
+        const itemCounts = poIds.length > 0
+          ? await sql`
+              SELECT po_id, COUNT(*)::int as item_count
+              FROM purchase_order_items
+              WHERE po_id = ANY(${poIds})
+              GROUP BY po_id
+            `.catch(() => [])
+          : [];
+        const cntMap = new Map(itemCounts.map(ic => [parseInt(ic.po_id, 10), ic.item_count]));
+        rows.forEach(r => { r.item_count = cntMap.get(r.id) || 0; });
+      }
       return res.status(200).json({
         success: true,
         purchase_orders: rows,
@@ -4195,8 +4242,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
     else if (action === "stock-receipts-list") {
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const sortKey = String(req.query.sort_key || 'purchase_date').trim();
       const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
@@ -4364,8 +4410,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const isAllComps = compParam === "all" || (!compParam && user.role === "superadmin") || compQuery === "all";
       const cId = safeInt(compParam) || safeInt(compQuery) || safeInt(user.company_id) || 1;
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const searchPat = buildSafeIlikePattern(req);
       const statusFilter = String(req.query.status || 'all').toLowerCase().trim();
 
       let totalCount = 0;

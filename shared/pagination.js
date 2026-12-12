@@ -3,6 +3,8 @@
  * Used across API handlers to return 10 rows at a time on demand (avoiding full-table egress).
  */
 
+const { stripNullBytes, escapeIlikePattern } = require("./sqlSafety");
+
 function parsePaginationParams(req, defaultLimit = 10, maxLimit = 200) {
   const q = req.query || {};
   const b = req.body || {};
@@ -33,7 +35,15 @@ function buildPaginationMeta(total, page, limit) {
 
 function normalizeSearchQuery(req) {
   const raw = req.query?.search ?? req.query?.q ?? req.body?.search ?? '';
-  return String(raw || '').trim();
+  return stripNullBytes(raw || '').trim().slice(0, 120);
+}
+
+function buildSafeIlikePattern(reqOrStr) {
+  const clean = (typeof reqOrStr === "string")
+    ? stripNullBytes(reqOrStr).trim().slice(0, 120)
+    : normalizeSearchQuery(reqOrStr);
+  if (!clean) return null;
+  return `%${escapeIlikePattern(clean)}%`;
 }
 
 function resolveSortClause(req, allowedSortMap = {}, defaultClause = 'id DESC') {
@@ -62,6 +72,8 @@ module.exports = {
   parsePaginationParams,
   buildPaginationMeta,
   normalizeSearchQuery,
+  buildSafeIlikePattern,
+  escapeIlikePattern,
   resolveSortClause,
   applyPagedSliceFallback
 };

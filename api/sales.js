@@ -46,26 +46,51 @@ async function attachSaleItemsSummary(sql, rows, idField = 'id') {
     rows.map(r => parseInt(r[idField], 10)).filter(id => !isNaN(id) && id > 0)
   )];
   const itemsMap = {};
+  const returnsMap = new Map();
   if (saleIds.length > 0) {
-    const items = await sql`
-      SELECT si.sale_id, si.product_id, si.quantity, si.rate, si.total,
-             si.serial_number, si.description, si.hsn_code,
-             p.name as product_name, p.sku, p.barcode, p.brand, p.model
-      FROM sale_items si
-      LEFT JOIN products p ON si.product_id = p.id
-      WHERE si.sale_id = ANY(${saleIds})
-      ORDER BY si.id ASC
-    `;
+    const [items, retRows] = await Promise.all([
+      sql`
+        SELECT si.sale_id, si.product_id, si.quantity, si.rate, si.taxable_value, si.total,
+               si.serial_number, si.description, si.hsn_code,
+               p.name as product_name, p.sku, p.barcode, p.brand, p.model
+        FROM sale_items si
+        LEFT JOIN products p ON si.product_id = p.id
+        WHERE si.sale_id = ANY(${saleIds})
+        ORDER BY si.id ASC
+      `,
+      sql`
+        SELECT sale_id, COUNT(id)::int as return_count, COALESCE(SUM(refund_amount), 0)::numeric as total_refunded
+        FROM sales_returns
+        WHERE sale_id = ANY(${saleIds})
+        GROUP BY sale_id
+      `.catch(() => [])
+    ]);
+
     items.forEach(it => {
       const cleanSku = it.sku && String(it.sku).trim() ? String(it.sku).trim() : (it.product_id ? `SKU-${it.product_id}` : '');
       it.display_sku = cleanSku;
       if (!itemsMap[it.sale_id]) itemsMap[it.sale_id] = [];
       itemsMap[it.sale_id].push(it);
     });
+    (retRows || []).forEach(rr => {
+      returnsMap.set(parseInt(rr.sale_id, 10), rr);
+    });
   }
   rows.forEach(r => {
     const sid = parseInt(r[idField], 10);
-    r.items_summary = (!isNaN(sid) && itemsMap[sid]) ? itemsMap[sid] : [];
+    const sItems = (!isNaN(sid) && itemsMap[sid]) ? itemsMap[sid] : [];
+    r.items_summary = sItems;
+    const retInfo = !isNaN(sid) ? returnsMap.get(sid) : null;
+    if (r.return_count === undefined) r.return_count = retInfo?.return_count || 0;
+    if (r.total_refunded === undefined) r.total_refunded = retInfo?.total_refunded || 0;
+    if (r.max_item_rate === undefined) {
+      let maxRate = 0;
+      for (const it of sItems) {
+        const cand = Math.max(Number(it.rate || 0), Number(it.taxable_value || 0), Number(it.total || 0));
+        if (cand > maxRate) maxRate = cand;
+      }
+      r.max_item_rate = maxRate || Number(r.grand_total || 0);
+    }
   });
   return rows;
 }
@@ -187,8 +212,10 @@ const {
 const {
   parsePaginationParams,
   buildPaginationMeta,
-  normalizeSearchQuery
+  normalizeSearchQuery,
+  buildSafeIlikePattern
 } = require("../shared/pagination");
+const { toSafeInt, toSafeDateStr } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 
@@ -401,63 +428,64 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const salesToSync = [];
 
       if (Array.isArray(updates) && updates.length > 0) {
-        for (const u of updates) {
-          if (u.id) {
-            const incAmt = parseFloat(u.incentive_amount || 0);
-            const updatedRows = await sql`
-              UPDATE sales 
-              SET lead_incentive_amount = ${incAmt},
-                  incentive_released = true,
-                  incentive_release_date = NOW(),
-                  incentive_released_by = ${user.id}
-              WHERE id = ${parseInt(u.id)}
-              RETURNING id, company_id, lead_generated_by, challan_number, lead_incentive_amount
-            `;
-            if (updatedRows.length > 0) {
-              salesToSync.push(updatedRows[0]);
-            }
-          }
+        const validUpd = updates.filter(u => u && toSafeInt(u.id));
+        if (validUpd.length > 0) {
+          const uIds = validUpd.map(u => toSafeInt(u.id));
+          const uAmts = validUpd.map(u => parseFloat(u.incentive_amount || 0));
+          const updatedRows = await sql`
+            UPDATE sales AS s SET
+              lead_incentive_amount = v.amt,
+              incentive_released = true,
+              incentive_release_date = NOW(),
+              incentive_released_by = ${user.id}
+            FROM unnest(${uIds}::int[], ${uAmts}::numeric[]) AS v(id, amt)
+            WHERE s.id = v.id
+            RETURNING s.id, s.company_id, s.lead_generated_by, s.challan_number, s.lead_incentive_amount
+          `;
+          salesToSync.push(...updatedRows);
         }
       } else if (Array.isArray(sale_ids) && sale_ids.length > 0) {
-        for (const sId of sale_ids) {
+        const sIds = sale_ids.map(x => toSafeInt(x)).filter(Boolean);
+        if (sIds.length > 0) {
           const updatedRows = await sql`
-            UPDATE sales 
+            UPDATE sales
             SET incentive_released = true,
                 incentive_release_date = NOW(),
                 incentive_released_by = ${user.id}
-            WHERE id = ${parseInt(sId)}
+            WHERE id = ANY(${sIds})
             RETURNING id, company_id, lead_generated_by, challan_number, lead_incentive_amount
           `;
-          if (updatedRows.length > 0) {
-            salesToSync.push(updatedRows[0]);
-          }
+          salesToSync.push(...updatedRows);
         }
       }
 
-      // Upsert expense record for each released sale
-      for (const s of salesToSync) {
-        const sId = s.id;
-        const incAmt = parseFloat(s.lead_incentive_amount || 0);
-        const compId = s.company_id || 1;
-        const leadGen = lead_name || s.lead_generated_by || "Lead Generator";
-        const dcNum = s.challan_number || sId;
-        const expReceiptNum = 'EXP-INC-' + sId;
+      if (salesToSync.length > 0) {
+        const rcpts = salesToSync.map(s => 'EXP-INC-' + s.id);
+        const existingExps = await sql`SELECT id, receipt_number FROM expenses WHERE receipt_number = ANY(${rcpts})`;
+        const expByRcpt = new Map(existingExps.map(e => [e.receipt_number, e.id]));
 
-        const existingExp = await sql`SELECT id FROM expenses WHERE receipt_number = ${expReceiptNum}`;
+        const expOps = salesToSync.map(s => {
+          const sId = s.id;
+          const incAmt = parseFloat(s.lead_incentive_amount || 0);
+          const compId = s.company_id || 1;
+          const leadGen = lead_name || s.lead_generated_by || "Lead Generator";
+          const dcNum = s.challan_number || sId;
+          const expReceiptNum = 'EXP-INC-' + sId;
+          const existingId = expByRcpt.get(expReceiptNum);
 
-        if (incAmt > 0) {
-          if (existingExp.length > 0) {
-            await sql`
-              UPDATE expenses
-              SET amount = ${incAmt},
-                  dealer_receiver = ${leadGen},
-                  company_id = ${compId},
-                  expense_date = NOW(),
-                  description = ${'Lead Sales Incentive Release for ' + leadGen + ' (DC/Inv #' + dcNum + ')'}
-              WHERE id = ${existingExp[0].id}
-            `;
-          } else {
-            await sql`
+          if (incAmt > 0) {
+            if (existingId) {
+              return sql`
+                UPDATE expenses
+                SET amount = ${incAmt},
+                    dealer_receiver = ${leadGen},
+                    company_id = ${compId},
+                    expense_date = NOW(),
+                    description = ${'Lead Sales Incentive Release for ' + leadGen + ' (DC/Inv #' + dcNum + ')'}
+                WHERE id = ${existingId}
+              `;
+            }
+            return sql`
               INSERT INTO expenses (
                 company_id, expense_date, category, dealer_receiver, amount, payment_mode,
                 description, receipt_number, approval_status, created_by
@@ -468,11 +496,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
               )
             `;
           }
-        } else {
-          if (existingExp.length > 0) {
-            await sql`DELETE FROM expenses WHERE id = ${existingExp[0].id}`;
-          }
-        }
+          return existingId ? sql`DELETE FROM expenses WHERE id = ${existingId}` : Promise.resolve();
+        });
+        await Promise.all(expOps);
       }
 
       // Bulk sync any unsynced released incentives into expenses table
@@ -610,46 +636,10 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
     // ═══════════════ SALES LIST ═══════════════
     else if (action === "list") {
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
-      const cId = isAll ? null : parseInt(compQuery, 10);
+      const searchPat = buildSafeIlikePattern(req);
+      const cId = isAll ? null : toSafeInt(compQuery);
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM sales s
-          LEFT JOIN customers cust ON s.customer_id = cust.id
-          LEFT JOIN companies c ON s.company_id = c.id
-          WHERE (${isAll} OR s.company_id = ${cId})
-            AND (
-              ${searchPat === null}
-              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
-              OR s.id::text ILIKE ${searchPat}
-              OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
-              OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
-              OR COALESCE(s.village, '') ILIKE ${searchPat}
-              OR COALESCE(s.mandal, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
-              OR EXISTS (
-                SELECT 1 FROM sale_items si
-                LEFT JOIN products p ON si.product_id = p.id
-                WHERE si.sale_id = s.id AND (
-                  COALESCE(p.sku, '') ILIKE ${searchPat}
-                  OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
-                  OR COALESCE(p.name, '') ILIKE ${searchPat}
-                  OR COALESCE(si.description, '') ILIKE ${searchPat}
-                  OR COALESCE(p.brand, '') ILIKE ${searchPat}
-                  OR COALESCE(p.model, '') ILIKE ${searchPat}
-                  OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
-                )
-              )
-            )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const rows = await sql`
+      const rowsPromise = sql`
         SELECT s.*, cust.name as customer_name_ref, COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
                c.name as company_name,
@@ -657,21 +647,10 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                c.address as company_address, c.city as company_city, c.state as company_state,
                c.pincode as company_pincode, c.state_code as company_state_code,
                c.phone as company_phone, c.email as company_email, c.website as company_website,
-               c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
-               COALESCE(ret.return_count, 0)::int as return_count,
-               COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
-               COALESCE(item_stat.max_rate, 0)::numeric as max_item_rate
+               c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch
         FROM sales s
         LEFT JOIN customers cust ON s.customer_id = cust.id
         LEFT JOIN companies c ON s.company_id = c.id
-        LEFT JOIN (
-          SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-          FROM sales_returns GROUP BY sale_id
-        ) ret ON ret.sale_id = s.id
-        LEFT JOIN (
-          SELECT sale_id, MAX(rate) as max_rate
-          FROM sale_items GROUP BY sale_id
-        ) item_stat ON item_stat.sale_id = s.id
         WHERE (${isAll} OR s.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -699,6 +678,43 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         ORDER BY s.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+
+      const [cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM sales s
+              LEFT JOIN customers cust ON s.customer_id = cust.id
+              LEFT JOIN companies c ON s.company_id = c.id
+              WHERE (${isAll} OR s.company_id = ${cId})
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+                  OR s.id::text ILIKE ${searchPat}
+                  OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+                  OR COALESCE(s.village, '') ILIKE ${searchPat}
+                  OR COALESCE(s.mandal, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                  OR EXISTS (
+                    SELECT 1 FROM sale_items si
+                    LEFT JOIN products p ON si.product_id = p.id
+                    WHERE si.sale_id = s.id AND (
+                      COALESCE(p.sku, '') ILIKE ${searchPat}
+                      OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                      OR COALESCE(p.name, '') ILIKE ${searchPat}
+                      OR COALESCE(si.description, '') ILIKE ${searchPat}
+                      OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                      OR COALESCE(p.model, '') ILIKE ${searchPat}
+                      OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                    )
+                  )
+                )
+            `
+          : Promise.resolve(null),
+        rowsPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
 
       await attachSaleItemsSummary(sql, rows, 'id');
 
@@ -1322,42 +1338,76 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         });
       }
 
-      // Save items and deduct stock
-      for (const item of items) {
-        const lineTotal = parseFloat(item.taxable_value !== undefined ? item.taxable_value : (parseFloat(item.rate) * parseInt(item.quantity)));
-        const gstRate = parseFloat(item.gst_rate || 18);
-        const lineTax = parseFloat(item.gst_amount !== undefined ? item.gst_amount : ((lineTotal * gstRate) / 100));
-        const itemTotal = parseFloat(item.total !== undefined ? item.total : (lineTotal + lineTax));
-        const validProdId = (item.product_id && !isNaN(parseInt(item.product_id))) ? parseInt(item.product_id) : null;
+      // Batch insert sale_items & deduct inventory stock atomically in parallel instead of per-item loops
+      if (Array.isArray(items) && items.length > 0) {
+        const sSaleIds = [], sProdIds = [], sDescs = [], sHsns = [], sQtys = [], sRates = [], sDiscounts = [], sTaxables = [];
+        const sGstRates = [], sCgsts = [], sSgsts = [], sIgsts = [], sTotals = [], sSerials = [], sPriceModes = [];
+        const sDcRates = [], sDcTaxables = [], sDcTotals = [];
+        const stockDeductByProd = new Map();
 
-        const itemDesc = (!validProdId && item.model)
-          ? `${item.name || item.description || 'Item'} / ${item.model}`
-          : (item.description || item.name || null);
+        for (const item of items) {
+          const qty = parseInt(item.quantity, 10) || 1;
+          const rate = parseFloat(item.rate || 0);
+          const lineTotal = parseFloat(item.taxable_value !== undefined ? item.taxable_value : (rate * qty));
+          const gstRate = parseFloat(item.gst_rate || 18);
+          const lineTax = parseFloat(item.gst_amount !== undefined ? item.gst_amount : ((lineTotal * gstRate) / 100));
+          const itemTotal = parseFloat(item.total !== undefined ? item.total : (lineTotal + lineTax));
+          const validProdId = toSafeInt(item.product_id);
+          const itemDesc = (!validProdId && item.model)
+            ? `${item.name || item.description || 'Item'} / ${item.model}`
+            : (item.description || item.name || null);
 
-        await sql`
-          INSERT INTO sale_items (
-            sale_id, product_id, description, hsn_code, quantity, rate, discount, taxable_value,
-            gst_rate, cgst, sgst, igst, total, serial_number, price_mode,
-            dc_rate, dc_taxable_value, dc_total
-          ) VALUES (
-            ${newSale[0].id}, ${validProdId}, ${itemDesc},
-            ${item.hsn_code || item.hsn_sac || null}, ${parseInt(item.quantity)}, ${parseFloat(item.rate)},
-            ${parseFloat(item.discount !== undefined ? item.discount : (item.discount_percent || 0))},
-            ${lineTotal}, ${gstRate}, ${isInterstate ? 0 : lineTax / 2}, ${isInterstate ? 0 : lineTax / 2}, ${isInterstate ? lineTax : 0}, ${itemTotal},
-            ${item.serial_number || null}, ${item.price_mode || 'selling_price'},
-            ${parseFloat(item.dc_rate || item.rate)}, ${parseFloat(item.dc_taxable_value || lineTotal)}, ${parseFloat(item.dc_total || itemTotal)}
-          )
-        `;
+          sSaleIds.push(newSale[0].id);
+          sProdIds.push(validProdId || null);
+          sDescs.push(itemDesc);
+          sHsns.push(item.hsn_code || item.hsn_sac || null);
+          sQtys.push(qty);
+          sRates.push(rate);
+          sDiscounts.push(parseFloat(item.discount !== undefined ? item.discount : (item.discount_percent || 0)));
+          sTaxables.push(lineTotal);
+          sGstRates.push(gstRate);
+          sCgsts.push(isInterstate ? 0 : lineTax / 2);
+          sSgsts.push(isInterstate ? 0 : lineTax / 2);
+          sIgsts.push(isInterstate ? lineTax : 0);
+          sTotals.push(itemTotal);
+          sSerials.push(item.serial_number || null);
+          sPriceModes.push(item.price_mode || 'selling_price');
+          sDcRates.push(parseFloat(item.dc_rate || rate));
+          sDcTaxables.push(parseFloat(item.dc_taxable_value || lineTotal));
+          sDcTotals.push(parseFloat(item.dc_total || itemTotal));
 
-        // Deduct inventory stock only if item has a valid product_id with atomic concurrency lock
-        if (validProdId) {
-          const qtyDeduct = parseInt(item.quantity) || 0;
-          await sql`
-            UPDATE products 
-            SET current_stock = GREATEST(0, current_stock - ${qtyDeduct})
-            WHERE id = ${validProdId} AND current_stock >= ${qtyDeduct}
-          `;
+          if (validProdId && qty > 0) {
+            stockDeductByProd.set(validProdId, (stockDeductByProd.get(validProdId) || 0) + qty);
+          }
         }
+
+        const dedProdIds = Array.from(stockDeductByProd.keys());
+        const dedQtys = dedProdIds.map(pid => stockDeductByProd.get(pid));
+
+        await Promise.all([
+          sql`
+            INSERT INTO sale_items (
+              sale_id, product_id, description, hsn_code, quantity, rate, discount, taxable_value,
+              gst_rate, cgst, sgst, igst, total, serial_number, price_mode,
+              dc_rate, dc_taxable_value, dc_total
+            )
+            SELECT * FROM unnest(
+              ${sSaleIds}::int[], ${sProdIds}::int[], ${sDescs}::text[], ${sHsns}::text[],
+              ${sQtys}::int[], ${sRates}::numeric[], ${sDiscounts}::numeric[], ${sTaxables}::numeric[],
+              ${sGstRates}::numeric[], ${sCgsts}::numeric[], ${sSgsts}::numeric[], ${sIgsts}::numeric[], ${sTotals}::numeric[],
+              ${sSerials}::text[], ${sPriceModes}::text[],
+              ${sDcRates}::numeric[], ${sDcTaxables}::numeric[], ${sDcTotals}::numeric[]
+            )
+          `,
+          dedProdIds.length > 0
+            ? sql`
+                UPDATE products AS p SET
+                  current_stock = GREATEST(0, p.current_stock - v.qty)
+                FROM unnest(${dedProdIds}::int[], ${dedQtys}::int[]) AS v(id, qty)
+                WHERE p.id = v.id AND p.current_stock >= v.qty
+              `
+            : Promise.resolve()
+        ]);
       }
 
       // Fetch complete sale details with company and customer metadata for instant accurate printing
@@ -1847,76 +1897,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
     else if (action === "pending-dcs") {
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
-      const skuQ = String(req.query.sku_q || '').trim();
-      const skuPat = skuQ ? `%${skuQ}%` : null;
-      const fromDate = String(req.query.from_date || '').trim() || null;
-      const toDate = String(req.query.to_date || '').trim() || null;
+      const searchPat = buildSafeIlikePattern(req);
+      const skuPat = buildSafeIlikePattern(String(req.query.sku_q || '').trim());
+      const fromDate = toSafeDateStr(req.query.from_date);
+      const toDate = toSafeDateStr(req.query.to_date);
       const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
-      const cId = isAll ? null : parseInt(compQuery, 10);
+      const cId = isAll ? null : toSafeInt(compQuery);
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM sales s
-          LEFT JOIN customers cust ON s.customer_id = cust.id
-          LEFT JOIN companies c ON s.company_id = c.id
-          WHERE (${isAll} OR s.company_id = ${cId})
-            AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-            AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.id NOT IN (SELECT sale_id FROM invoices WHERE sale_id IS NOT NULL))
-            AND (${fromDate === null} OR COALESCE(s.sale_date, s.created_at)::date >= ${fromDate}::date)
-            AND (${toDate === null} OR COALESCE(s.sale_date, s.created_at)::date <= ${toDate}::date)
-            AND (
-              ${deliveryStatus === 'all'}
-              OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
-              OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
-            )
-            AND (
-              ${skuPat === null}
-              OR EXISTS (
-                SELECT 1 FROM sale_items si
-                LEFT JOIN products p ON si.product_id = p.id
-                WHERE si.sale_id = s.id AND (
-                  COALESCE(p.sku, '') ILIKE ${skuPat}
-                  OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
-                  OR COALESCE(p.name, '') ILIKE ${skuPat}
-                  OR COALESCE(si.description, '') ILIKE ${skuPat}
-                  OR COALESCE(p.brand, '') ILIKE ${skuPat}
-                  OR COALESCE(p.model, '') ILIKE ${skuPat}
-                  OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
-                )
-              )
-            )
-            AND (
-              ${searchPat === null}
-              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
-              OR s.id::text ILIKE ${searchPat}
-              OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
-              OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
-              OR COALESCE(s.supply_type, '') ILIKE ${searchPat}
-              OR EXISTS (
-                SELECT 1 FROM sale_items si
-                LEFT JOIN products p ON si.product_id = p.id
-                WHERE si.sale_id = s.id AND (
-                  COALESCE(p.sku, '') ILIKE ${searchPat}
-                  OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
-                  OR COALESCE(p.name, '') ILIKE ${searchPat}
-                  OR COALESCE(si.description, '') ILIKE ${searchPat}
-                  OR COALESCE(p.brand, '') ILIKE ${searchPat}
-                  OR COALESCE(p.model, '') ILIKE ${searchPat}
-                  OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
-                )
-              )
-            )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const pendingRows = await sql`
+      const pendingRowsPromise = sql`
         SELECT s.*,
-               COALESCE((SELECT SUM(amount) FROM sale_payments WHERE sale_id = s.id), s.paid_amount, 0) as paid_amount,
                COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                s.cell_phone, c.name as company_name
         FROM sales s
@@ -1924,7 +1913,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         LEFT JOIN companies c ON s.company_id = c.id
         WHERE (${isAll} OR s.company_id = ${cId})
           AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
-          AND (s.invoice_number IS NULL OR s.invoice_number = '' OR s.id NOT IN (SELECT sale_id FROM invoices WHERE sale_id IS NOT NULL))
+          AND (s.invoice_number IS NULL OR s.invoice_number = '' OR NOT EXISTS (SELECT 1 FROM invoices i WHERE i.sale_id = s.id))
           AND (${fromDate === null} OR COALESCE(s.sale_date, s.created_at)::date >= ${fromDate}::date)
           AND (${toDate === null} OR COALESCE(s.sale_date, s.created_at)::date <= ${toDate}::date)
           AND (
@@ -1973,7 +1962,81 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         ORDER BY s.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
-      await attachSaleItemsSummary(sql, pendingRows, 'id');
+
+      const [cntRows, pendingRows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM sales s
+              LEFT JOIN customers cust ON s.customer_id = cust.id
+              LEFT JOIN companies c ON s.company_id = c.id
+              WHERE (${isAll} OR s.company_id = ${cId})
+                AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
+                AND (s.invoice_number IS NULL OR s.invoice_number = '' OR NOT EXISTS (SELECT 1 FROM invoices i WHERE i.sale_id = s.id))
+                AND (${fromDate === null} OR COALESCE(s.sale_date, s.created_at)::date >= ${fromDate}::date)
+                AND (${toDate === null} OR COALESCE(s.sale_date, s.created_at)::date <= ${toDate}::date)
+                AND (
+                  ${deliveryStatus === 'all'}
+                  OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+                  OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+                )
+                AND (
+                  ${skuPat === null}
+                  OR EXISTS (
+                    SELECT 1 FROM sale_items si
+                    LEFT JOIN products p ON si.product_id = p.id
+                    WHERE si.sale_id = s.id AND (
+                      COALESCE(p.sku, '') ILIKE ${skuPat}
+                      OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+                      OR COALESCE(p.name, '') ILIKE ${skuPat}
+                      OR COALESCE(si.description, '') ILIKE ${skuPat}
+                      OR COALESCE(p.brand, '') ILIKE ${skuPat}
+                      OR COALESCE(p.model, '') ILIKE ${skuPat}
+                      OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+                    )
+                  )
+                )
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+                  OR s.id::text ILIKE ${searchPat}
+                  OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                  OR COALESCE(s.supply_type, '') ILIKE ${searchPat}
+                  OR EXISTS (
+                    SELECT 1 FROM sale_items si
+                    LEFT JOIN products p ON si.product_id = p.id
+                    WHERE si.sale_id = s.id AND (
+                      COALESCE(p.sku, '') ILIKE ${searchPat}
+                      OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                      OR COALESCE(p.name, '') ILIKE ${searchPat}
+                      OR COALESCE(si.description, '') ILIKE ${searchPat}
+                      OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                      OR COALESCE(p.model, '') ILIKE ${searchPat}
+                      OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                    )
+                  )
+                )
+            `
+          : Promise.resolve(null),
+        pendingRowsPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
+
+      // Batch-fetch payment sums + item summaries in parallel ONLY for the returned page slice
+      const pendingSaleIds = pendingRows.map(r => parseInt(r.id, 10)).filter(n => !isNaN(n) && n > 0);
+      const [paySums] = await Promise.all([
+        pendingSaleIds.length > 0
+          ? sql`SELECT sale_id, SUM(amount)::numeric as paid_sum FROM sale_payments WHERE sale_id = ANY(${pendingSaleIds}) GROUP BY sale_id`.catch(() => [])
+          : Promise.resolve([]),
+        attachSaleItemsSummary(sql, pendingRows, 'id')
+      ]);
+      const payMap = new Map((paySums || []).map(p => [parseInt(p.sale_id, 10), p.paid_sum]));
+      pendingRows.forEach(r => {
+        if (payMap.has(r.id)) r.paid_amount = payMap.get(r.id);
+        else r.paid_amount = r.paid_amount ?? 0;
+      });
       return res.status(200).json({
         success: true,
         sales: pendingRows,
@@ -2405,80 +2468,17 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
       try {
         const pg = parsePaginationParams(req, 10);
-        const searchQ = normalizeSearchQuery(req);
-        const searchPat = searchQ ? `%${searchQ}%` : null;
-        const skuQ = String(req.query.sku_q || '').trim();
-        const skuPat = skuQ ? `%${skuQ}%` : null;
-        const fromDate = String(req.query.from_date || '').trim() || null;
-        const toDate = String(req.query.to_date || '').trim() || null;
+        const searchPat = buildSafeIlikePattern(req);
+        const skuPat = buildSafeIlikePattern(String(req.query.sku_q || '').trim());
+        const fromDate = toSafeDateStr(req.query.from_date);
+        const toDate = toSafeDateStr(req.query.to_date);
         const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
-        const cId = isAll ? null : parseInt(compQuery, 10);
+        const cId = isAll ? null : toSafeInt(compQuery);
 
         let totalCount = 0;
         let summaryData = null;
 
-        if (pg.isPaged) {
-          const cntRows = await sql`
-            SELECT COUNT(*)::int as total,
-                   COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')::int as delivered_count
-            FROM invoices i
-            LEFT JOIN sales s ON i.sale_id = s.id
-            LEFT JOIN customers cust ON i.customer_id = cust.id
-            LEFT JOIN companies c ON i.company_id = c.id
-            WHERE (${isAll} OR i.company_id = ${cId})
-              AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
-              AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
-              AND (
-                ${deliveryStatus === 'all'}
-                OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
-                OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
-              )
-              AND (
-                ${skuPat === null}
-                OR EXISTS (
-                  SELECT 1 FROM sale_items si
-                  LEFT JOIN products p ON si.product_id = p.id
-                  WHERE si.sale_id = i.sale_id AND (
-                    COALESCE(p.sku, '') ILIKE ${skuPat}
-                    OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
-                    OR COALESCE(p.name, '') ILIKE ${skuPat}
-                    OR COALESCE(si.description, '') ILIKE ${skuPat}
-                    OR COALESCE(p.brand, '') ILIKE ${skuPat}
-                    OR COALESCE(p.model, '') ILIKE ${skuPat}
-                    OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
-                  )
-                )
-              )
-              AND (
-                ${searchPat === null}
-                OR COALESCE(i.invoice_number, '') ILIKE ${searchPat}
-                OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
-                OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
-                OR COALESCE(c.name, '') ILIKE ${searchPat}
-                OR EXISTS (
-                  SELECT 1 FROM sale_items si
-                  LEFT JOIN products p ON si.product_id = p.id
-                  WHERE si.sale_id = i.sale_id AND (
-                    COALESCE(p.sku, '') ILIKE ${searchPat}
-                    OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
-                    OR COALESCE(p.name, '') ILIKE ${searchPat}
-                    OR COALESCE(si.description, '') ILIKE ${searchPat}
-                    OR COALESCE(p.brand, '') ILIKE ${searchPat}
-                    OR COALESCE(p.model, '') ILIKE ${searchPat}
-                    OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
-                  )
-                )
-              )
-          `;
-          totalCount = cntRows[0]?.total || 0;
-          summaryData = {
-            invoice_count: totalCount,
-            delivered_count: cntRows[0]?.delivered_count || 0,
-            pending_delivery_count: Math.max(0, totalCount - (cntRows[0]?.delivered_count || 0))
-          };
-        }
-
-        const rows = await sql`
+        const rowsPromise = sql`
           SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
                  COALESCE(i.party_type, s.party_type, 'customer') as party_type,
                  COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
@@ -2486,22 +2486,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                  COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                  COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                  COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                 c.name as company_name,
-                 COALESCE(ret.return_count, 0)::int as return_count,
-                 COALESCE(ret.total_refunded, 0)::numeric as total_refunded,
-                 COALESCE(item_stat.max_rate, s.grand_total, i.grand_total, 0)::numeric as max_item_rate
+                 c.name as company_name
           FROM invoices i
           LEFT JOIN sales s ON i.sale_id = s.id
           LEFT JOIN customers cust ON i.customer_id = cust.id
           LEFT JOIN companies c ON i.company_id = c.id
-          LEFT JOIN (
-            SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-            FROM sales_returns GROUP BY sale_id
-          ) ret ON ret.sale_id = i.sale_id
-          LEFT JOIN (
-            SELECT sale_id, MAX(GREATEST(COALESCE(rate, 0), COALESCE(taxable_value, 0), COALESCE(total, 0))) as max_rate
-            FROM sale_items GROUP BY sale_id
-          ) item_stat ON (item_stat.sale_id = i.sale_id OR item_stat.sale_id = s.id)
           WHERE (${isAll} OR i.company_id = ${cId})
             AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
             AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
@@ -2549,6 +2538,73 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           ORDER BY i.created_at DESC
           LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
         `;
+
+        const [cntRows, rows] = await Promise.all([
+          pg.isPaged
+            ? sql`
+                SELECT COUNT(*)::int as total,
+                       COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')::int as delivered_count
+                FROM invoices i
+                LEFT JOIN sales s ON i.sale_id = s.id
+                LEFT JOIN customers cust ON i.customer_id = cust.id
+                LEFT JOIN companies c ON i.company_id = c.id
+                WHERE (${isAll} OR i.company_id = ${cId})
+                  AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
+                  AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
+                  AND (
+                    ${deliveryStatus === 'all'}
+                    OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
+                    OR (${deliveryStatus === 'pending'} AND (NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NULL OR LOWER(TRIM(s.challan_number)) = 'null'))
+                  )
+                  AND (
+                    ${skuPat === null}
+                    OR EXISTS (
+                      SELECT 1 FROM sale_items si
+                      LEFT JOIN products p ON si.product_id = p.id
+                      WHERE si.sale_id = i.sale_id AND (
+                        COALESCE(p.sku, '') ILIKE ${skuPat}
+                        OR ('SKU-' || si.product_id::text) ILIKE ${skuPat}
+                        OR COALESCE(p.name, '') ILIKE ${skuPat}
+                        OR COALESCE(si.description, '') ILIKE ${skuPat}
+                        OR COALESCE(p.brand, '') ILIKE ${skuPat}
+                        OR COALESCE(p.model, '') ILIKE ${skuPat}
+                        OR COALESCE(si.serial_number, '') ILIKE ${skuPat}
+                      )
+                    )
+                  )
+                  AND (
+                    ${searchPat === null}
+                    OR COALESCE(i.invoice_number, '') ILIKE ${searchPat}
+                    OR COALESCE(s.customer_name, cust.name, '') ILIKE ${searchPat}
+                    OR COALESCE(s.cell_phone, cust.phone, '') ILIKE ${searchPat}
+                    OR COALESCE(c.name, '') ILIKE ${searchPat}
+                    OR EXISTS (
+                      SELECT 1 FROM sale_items si
+                      LEFT JOIN products p ON si.product_id = p.id
+                      WHERE si.sale_id = i.sale_id AND (
+                        COALESCE(p.sku, '') ILIKE ${searchPat}
+                        OR ('SKU-' || si.product_id::text) ILIKE ${searchPat}
+                        OR COALESCE(p.name, '') ILIKE ${searchPat}
+                        OR COALESCE(si.description, '') ILIKE ${searchPat}
+                        OR COALESCE(p.brand, '') ILIKE ${searchPat}
+                        OR COALESCE(p.model, '') ILIKE ${searchPat}
+                        OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+                      )
+                    )
+                  )
+              `
+            : Promise.resolve(null),
+          rowsPromise
+        ]);
+
+        if (cntRows) {
+          totalCount = cntRows[0]?.total || 0;
+          summaryData = {
+            invoice_count: totalCount,
+            delivered_count: cntRows[0]?.delivered_count || 0,
+            pending_delivery_count: Math.max(0, totalCount - (cntRows[0]?.delivered_count || 0))
+          };
+        }
         await attachSaleItemsSummary(sql, rows, 'sale_id');
         return res.status(200).json({
           success: true,
@@ -2564,12 +2620,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
     // ═══════════════ BUYER / SKU FILTER SUMMARY ═══════════════
     else if (action === "buyer-summary") {
-      const skuQ = String(req.query.sku_q || '').trim();
-      const skuPat = skuQ ? `%${skuQ}%` : null;
-      const fromDate = String(req.query.from_date || '').trim() || null;
-      const toDate = String(req.query.to_date || '').trim() || null;
+      const skuPat = buildSafeIlikePattern(String(req.query.sku_q || '').trim());
+      const fromDate = toSafeDateStr(req.query.from_date);
+      const toDate = toSafeDateStr(req.query.to_date);
       const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
-      const cId = isAll ? null : parseInt(compQuery, 10);
+      const cId = isAll ? null : toSafeInt(compQuery);
 
       const matched = await sql`
         SELECT s.id as sale_id, i.id as invoice_id, i.invoice_number, s.challan_number,
@@ -3024,50 +3079,19 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       }
 
       const pg = parsePaginationParams(req, 10);
-      const searchQ = normalizeSearchQuery(req);
-      const searchPat = searchQ ? `%${searchQ}%` : null;
-      const cId = isAll ? null : parseInt(compQuery, 10);
+      const searchPat = buildSafeIlikePattern(req);
+      const cId = isAll ? null : toSafeInt(compQuery);
 
-      let totalCount = 0;
-      if (pg.isPaged) {
-        const cntRows = await sql`
-          SELECT COUNT(*)::int as total
-          FROM sale_payments sp
-          LEFT JOIN sales s ON sp.sale_id = s.id
-          LEFT JOIN invoices inv ON inv.sale_id = s.id
-          LEFT JOIN companies c ON sp.company_id = c.id
-          WHERE (${isAll} OR sp.company_id = ${cId})
-            AND (
-              ${searchPat === null}
-              OR COALESCE(sp.receipt_number, 'RCP-' || LPAD(sp.id::text, 3, '0')) ILIKE ${searchPat}
-              OR COALESCE(inv.invoice_number, '') ILIKE ${searchPat}
-              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
-              OR COALESCE(s.customer_name, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
-              OR COALESCE(sp.payment_mode, '') ILIKE ${searchPat}
-              OR COALESCE(sp.notes, '') ILIKE ${searchPat}
-              OR COALESCE(sp.transaction_ref, '') ILIKE ${searchPat}
-            )
-        `;
-        totalCount = cntRows[0]?.total || 0;
-      }
-
-      const rows = await sql`
+      const rowsPromise = sql`
         SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
                s.terms_conditions,
-               c.name as company_name, u.username as cashier_name, inv.invoice_number,
-               COALESCE(ret.return_count, 0)::int as return_count,
-               COALESCE(ret.total_refunded, 0)::numeric as total_refunded
+               c.name as company_name, u.username as cashier_name, inv.invoice_number
         FROM sale_payments sp
         LEFT JOIN sales s ON sp.sale_id = s.id
         LEFT JOIN invoices inv ON inv.sale_id = s.id
         LEFT JOIN companies c ON sp.company_id = c.id
         LEFT JOIN users u ON sp.cashier_id = u.id
-        LEFT JOIN (
-          SELECT sale_id, COUNT(id) as return_count, SUM(refund_amount) as total_refunded
-          FROM sales_returns GROUP BY sale_id
-        ) ret ON ret.sale_id = sp.sale_id
         WHERE (${isAll} OR sp.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -3083,6 +3107,47 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         ORDER BY sp.payment_date DESC, sp.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+
+      const [cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM sale_payments sp
+              LEFT JOIN sales s ON sp.sale_id = s.id
+              LEFT JOIN invoices inv ON inv.sale_id = s.id
+              LEFT JOIN companies c ON sp.company_id = c.id
+              WHERE (${isAll} OR sp.company_id = ${cId})
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(sp.receipt_number, 'RCP-' || LPAD(sp.id::text, 3, '0')) ILIKE ${searchPat}
+                  OR COALESCE(inv.invoice_number, '') ILIKE ${searchPat}
+                  OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+                  OR COALESCE(s.customer_name, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                  OR COALESCE(sp.payment_mode, '') ILIKE ${searchPat}
+                  OR COALESCE(sp.notes, '') ILIKE ${searchPat}
+                  OR COALESCE(sp.transaction_ref, '') ILIKE ${searchPat}
+                )
+            `
+          : Promise.resolve(null),
+        rowsPromise
+      ]);
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
+
+      const rcptSaleIds = [...new Set(rows.map(r => parseInt(r.sale_id, 10)).filter(n => !isNaN(n) && n > 0))];
+      const retMap = new Map();
+      if (rcptSaleIds.length > 0) {
+        const retRows = await sql`
+          SELECT sale_id, COUNT(id)::int as return_count, COALESCE(SUM(refund_amount), 0)::numeric as total_refunded
+          FROM sales_returns WHERE sale_id = ANY(${rcptSaleIds}) GROUP BY sale_id
+        `.catch(() => []);
+        retRows.forEach(rr => retMap.set(parseInt(rr.sale_id, 10), rr));
+      }
+      rows.forEach(r => {
+        const ret = retMap.get(r.sale_id);
+        r.return_count = ret?.return_count || 0;
+        r.total_refunded = ret?.total_refunded || 0;
+      });
       return res.status(200).json({
         success: true,
         receipts: rows,

@@ -458,9 +458,8 @@ async function loadEmployeesSubTab() {
           });
         }
       });
-    } else {
-      empTableLoader.reload(1);
     }
+    return await empTableLoader.reload(1);
   }
 
   function openEditEmpModal(empObj) {
@@ -947,9 +946,8 @@ async function loadCustomersSubTab() {
           });
         }
       });
-    } else {
-      custTableLoader.reload(1);
     }
+    return await custTableLoader.reload(1);
   }
 
   function renderCustomersTable() {
@@ -1201,9 +1199,8 @@ async function loadFinancersSubTab() {
         </tr>
       `
       });
-    } else {
-      financerTableLoader.reload(1);
     }
+    return await financerTableLoader.reload(1);
   }
 
   on("addFinancerMainBtn", "click", () => {
@@ -1741,9 +1738,8 @@ async function loaddealersSubTab() {
           attachDealerRowEvents();
         }
       });
-    } else {
-      dealerTableLoader.reload(1);
     }
+    return await dealerTableLoader.reload(1);
   }
 
   on("dealerSearchInp", "input", () => {
@@ -2185,9 +2181,8 @@ async function loadAttendanceSubTab() {
           `;
         }
       });
-    } else {
-      attSummaryLoader.reload(1);
     }
+    return await attSummaryLoader.reload(1);
   }
 
   async function fetchAtt() {
@@ -2392,9 +2387,8 @@ async function loadAttendanceSubTab() {
           });
         }
       });
-    } else {
-      attTableLoader.reload(1);
     }
+    return await attTableLoader.reload(1);
   }
 
   on("attDateSelect", "change", fetchAtt);
@@ -2855,9 +2849,8 @@ async function loadLeaveSubTab(isGenApplyLeave = false) {
           });
         }
       });
-    } else {
-      leaveTableLoader.reload(1);
     }
+    return await leaveTableLoader.reload(1);
   }
 
   // Modals & Events
@@ -3775,9 +3768,8 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
           });
         }
       });
-    } else {
-      payrollTableLoader.reload(1);
     }
+    return await payrollTableLoader.reload(1);
   }
 
   let currentViewingRec = null;
@@ -4843,9 +4835,8 @@ async function loadAdvancesSubTab() {
           attachRowListeners(allAdvances);
         }
       });
-    } else {
-      advTableLoader.reload(1);
     }
+    return await advTableLoader.reload(1);
   }
 
   function attachRowListeners(advancesList) {
@@ -5403,9 +5394,8 @@ async function loadIncentivesSubTab() {
           });
         }
       });
-    } else {
-      incTableLoader.reload(1);
     }
+    return await incTableLoader.reload(1);
   }
 
   on("incMonthFilter", "change", fetchIncentivesSummary);
@@ -5791,9 +5781,8 @@ async function loadHRReportsSubTab() {
         },
         renderRow: (item) => currentHrRowRenderer(item)
       });
-    } else {
-      hrReportLoader.reload(1);
     }
+    return await hrReportLoader.reload(1);
   }
 
   // Render KPIs and Table Headers based on active pill

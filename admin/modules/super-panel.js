@@ -869,9 +869,8 @@ async function loadCompaniesSubTab() {
           });
         }
       });
-    } else {
-      companiesTableLoader.reload(1);
     }
+    return await companiesTableLoader.reload(1);
   }
 
   on("addCompanyBtn", "click", () => {
@@ -1760,9 +1759,8 @@ async function loadUsersSubTab() {
           });
         }
       });
-    } else {
-      usersTableLoader.reload(1);
     }
+    return await usersTableLoader.reload(1);
   }
 
   if (canManage) {
@@ -3303,9 +3301,8 @@ async function renderWorkManagementUI(container) {
           });
         }
       });
-    } else {
-      workStatusLoader.reload(1);
     }
+    return await workStatusLoader.reload(1);
   }
 
   on("refreshWorkBtn", "click", async (e) => {
@@ -3504,9 +3501,8 @@ async function renderWorkScheduleUI(container) {
           });
         }
       });
-    } else {
-      tasksTableLoader.reload(1);
     }
+    return await tasksTableLoader.reload(1);
   }
 
   async function populateEmployeeSelect(targetCompanyId) {

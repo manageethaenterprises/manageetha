@@ -321,9 +321,8 @@ window.renderTodayTasksModule = async function (tabKey, container) {
           });
         }
       });
-    } else {
-      myTasksLoader.reload(1);
     }
+    return await myTasksLoader.reload(1);
   }
 
   on("refreshMyTasksBtn", "click", () => {

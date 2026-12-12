@@ -700,6 +700,9 @@ window.createServerPagedTable = function(config = {}) {
       return resolved;
     } catch (err) {
       if (err && err.name === "AbortError") return null;
+      if (typeof config.onError === "function" && gen === state.generation) {
+        try { config.onError(err); } catch (_) {}
+      }
       if (tbodyEl && gen === state.generation) {
         tbodyEl.innerHTML = `<tr><td colspan="100" style="text-align:center;padding:20px;color:var(--danger);">Error loading data: ${esc(err?.message || 'Network error')}</td></tr>`;
       }
@@ -1484,7 +1487,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261212_v4";
+const ERP_MODULE_VERSION = "20261212_v5";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

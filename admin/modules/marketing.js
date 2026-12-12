@@ -529,9 +529,8 @@ async function loadEmailTemplatesSubTab() {
           });
         }
       });
-    } else {
-      tplTableLoader.reload(1);
     }
+    return await tplTableLoader.reload(1);
   }
 
   fetchTemplates();
@@ -889,9 +888,8 @@ async function loadSMTPSettingsSubTab() {
           });
         }
       });
-    } else {
-      smtpTableLoader.reload(1);
     }
+    return await smtpTableLoader.reload(1);
   }
 
   fetchSmtpProfiles();
@@ -1305,9 +1303,8 @@ async function loadSentEmailLogsSubTab() {
           </tr>
         `
       });
-    } else {
-      emailLogsLoader.reload(1);
     }
+    return await emailLogsLoader.reload(1);
   }
 
   fetchLogs();
@@ -1395,9 +1392,8 @@ async function loadSMSSubTab() {
           </tr>
         `
       });
-    } else {
-      smsLogsLoader.reload(1);
     }
+    return await smsLogsLoader.reload(1);
   }
 
   on("smsSendForm", "submit", async (e) => {

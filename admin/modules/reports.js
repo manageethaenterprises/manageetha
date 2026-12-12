@@ -379,11 +379,14 @@ async function loadGSTReportSubTab() {
               }
             };
           });
+        },
+        onError: (err) => {
+          const cards = document.getElementById("auditorSummaryCards");
+          if (cards) cards.innerHTML = `<div class="report-kpi-card" style="grid-column:1/-1;border-left:4px solid var(--danger);color:var(--danger);font-size:13px;padding:16px;">Failed to load totals: ${esc(err?.message || "Network error")}</div>`;
         }
       });
-    } else {
-      auditorLoader.reload(1);
     }
+    return await auditorLoader.reload(1);
   }
 
   function renderSummaryCards(t) {
@@ -1108,11 +1111,14 @@ async function loadSalesReportSubTab() {
               ${formatCurrency(s.grand_total || 0)}
             </td>
           </tr>
-        `
+        `,
+        onError: (err) => {
+          const el = document.getElementById("salesKpiCards");
+          if (el) el.innerHTML = `<div class="report-kpi-card" style="grid-column:1/-1;border-left:4px solid var(--danger);color:var(--danger);font-size:13px;padding:16px;">Failed to load analytics: ${esc(err?.message || "Network error")}</div>`;
+        }
       });
-    } else {
-      salesAnalyticsLoader.reload(1);
     }
+    return await salesAnalyticsLoader.reload(1);
   }
 
   function renderKPIs(k) {

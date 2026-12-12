@@ -2047,10 +2047,18 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       let totalCount = 0;
       let summary = null;
       const rowsPromise = sql`
+        WITH rate_summary AS (
+          SELECT LOWER(TRIM(code)) as code_key,
+                 COUNT(*)::int as code_rate_count,
+                 string_agg((gst_rate::text || '%'), ', ' ORDER BY gst_rate ASC) as supported_rates
+          FROM hsn_codes
+          GROUP BY LOWER(TRIM(code))
+        )
         SELECT h.*,
-               COUNT(*) OVER (PARTITION BY LOWER(TRIM(h.code)))::int as code_rate_count,
-               string_agg((h.gst_rate::text || '%'), ', ' ORDER BY h.gst_rate ASC) OVER (PARTITION BY LOWER(TRIM(h.code))) as supported_rates
+               COALESCE(rs.code_rate_count, 1)::int as code_rate_count,
+               COALESCE(rs.supported_rates, h.gst_rate::text || '%') as supported_rates
         FROM hsn_codes h
+        LEFT JOIN rate_summary rs ON LOWER(TRIM(h.code)) = rs.code_key
         WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
           AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
         ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC

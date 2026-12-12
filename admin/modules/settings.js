@@ -1113,9 +1113,8 @@ async function fetchAdminUsers() {
         });
       }
     });
-  } else {
-    setUsersLoader.reload(1);
   }
+  return await setUsersLoader.reload(1);
 }
 
 function renderAdminUsersTable() {

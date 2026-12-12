@@ -346,9 +346,8 @@ async function loadJobsSubTab(activeTabKey = "svc_get_details") {
           });
         }
       });
-    } else {
-      jobsTableLoader.reload(1);
     }
+    return await jobsTableLoader.reload(1);
   }
 
   fetchJobs();
@@ -529,9 +528,8 @@ async function loadPaymentsSubTab() {
           });
         }
       });
-    } else {
-      paymentsJobsLoader.reload(1);
     }
+    return await paymentsJobsLoader.reload(1);
   }
 
   fetchPaymentsJobs();
@@ -795,9 +793,8 @@ async function loadServiceReceiptsSubTab() {
           });
         }
       });
-    } else {
-      receiptsLoader.reload(1);
     }
+    return await receiptsLoader.reload(1);
   }
 
   fetchReceipts();
@@ -1763,9 +1760,8 @@ async function loadMechanicsSubTab() {
           });
         }
       });
-    } else {
-      mechLoader.reload(1);
     }
+    return await mechLoader.reload(1);
   }
 
   on("addMechBtn", "click", () => {

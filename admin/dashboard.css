@@ -29,6 +29,7 @@
   --warning: #f59e0b;
   --warning-bg: #fffbeb;
   --error: #ef4444;
+  --danger: #ef4444;
   --error-bg: #fef2f2;
   --info: #06b6d4;
   --info-bg: #ecfeff;
@@ -3228,6 +3229,255 @@ html, body {
   font-size: 9.5px;
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+/* ═══════════════ EXECUTIVE DASHBOARD GRAPHS ═══════════════ */
+.erp-charts-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 18px;
+  margin-top: 4px;
+  margin-bottom: 24px;
+}
+
+@media (max-width: 1120px) {
+  .erp-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.erp-chart-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.erp-chart-card:hover {
+  border-color: var(--border-dark);
+  box-shadow: var(--shadow-md);
+}
+
+.erp-chart-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.erp-chart-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text1);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.erp-chart-sub {
+  font-size: 12px;
+  color: var(--text3);
+  margin-top: 2px;
+}
+
+.erp-chart-tabs {
+  display: inline-flex;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.erp-chart-tab {
+  border: none;
+  background: transparent;
+  color: var(--text3);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  font-family: inherit;
+}
+
+.erp-chart-tab:hover {
+  color: var(--text1);
+}
+
+.erp-chart-tab.active {
+  background: var(--primary);
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(79, 70, 229, 0.28);
+}
+
+.erp-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--text2);
+  font-weight: 500;
+}
+
+.erp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.erp-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.erp-chart-viewport {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 245px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.erp-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.erp-chart-tooltip {
+  position: absolute;
+  z-index: 25;
+  pointer-events: none;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.36);
+  min-width: 190px;
+  max-width: 245px;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.erp-chart-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.erp-chart-tooltip-title {
+  font-weight: 700;
+  font-size: 12px;
+  color: #ffffff;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.erp-chart-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0;
+}
+
+.erp-donut-wrap {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.erp-donut-legend {
+  flex: 1;
+  min-width: 175px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.erp-donut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.erp-donut-row:hover,
+.erp-donut-row.is-active {
+  background: var(--bg-primary);
+  border-color: var(--border);
+}
+
+.erp-comp-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.erp-comp-row {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+.erp-comp-track {
+  width: 100%;
+  height: 7px;
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.erp-comp-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.erp-chart-empty {
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--text3);
+  font-size: 12.5px;
+  background: var(--bg-primary);
 }
 
 /* ═══════════════ GLOBAL PRINT STYLES ═══════════════ */

@@ -1484,7 +1484,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261212_v3";
+const ERP_MODULE_VERSION = "20261212_v4";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -2670,6 +2670,430 @@ window.formatPartyOrdersOptionSuffix = function (totalOrders) {
   if (cnt > 0) return ` [🛒 ${cnt} ${unit}]`;
   return ` [0 Orders]`;
 };
+
+// ═══════════════ REUSABLE INTERACTIVE SVG CHARTS ═══════════════
+window.ErpCharts = (function () {
+  function safeEsc(v) {
+    if (typeof esc === "function") return esc(v);
+    return String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+  }
+
+  function formatCompactINR(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return "₹0";
+    const sign = n < 0 ? "-" : "";
+    const abs = Math.abs(n);
+    if (abs >= 1e7) return `${sign}₹${(abs / 1e7).toFixed(abs >= 1e8 ? 1 : 2)}Cr`;
+    if (abs >= 1e5) return `${sign}₹${(abs / 1e5).toFixed(abs >= 1e6 ? 1 : 2)}L`;
+    if (abs >= 1e3) return `${sign}₹${(abs / 1e3).toFixed(abs >= 1e4 ? 0 : 1)}K`;
+    return `${sign}₹${Math.round(abs).toLocaleString("en-IN")}`;
+  }
+
+  function formatFullINR(val) {
+    if (typeof formatCurrency === "function") return formatCurrency(val || 0);
+    const n = Number(val || 0);
+    return `${n < 0 ? "-" : ""}₹${Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function formatBucketLabel(bucket, granularity) {
+    const s = String(bucket || "");
+    if (granularity === "day" && /^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const m = parseInt(s.slice(5, 7), 10) - 1;
+      const d = parseInt(s.slice(8, 10), 10);
+      return `${d} ${MONTH_NAMES[m] || ""}`;
+    }
+    if (/^\d{4}-\d{2}$/.test(s)) {
+      const m = parseInt(s.slice(5, 7), 10) - 1;
+      return `${MONTH_NAMES[m] || s.slice(5)} '${s.slice(2, 4)}`;
+    }
+    return s;
+  }
+
+  function fillTimeBuckets(series, granularity) {
+    if (!Array.isArray(series) || series.length === 0) return [];
+    if (series.length === 1) return series.slice();
+
+    const byKey = new Map(series.map(d => [String(d.bucket), d]));
+    const first = String(series[0].bucket);
+    const last = String(series[series.length - 1].bucket);
+    const emptyRow = (b) => ({ bucket: b, sales: 0, services: 0, returns: 0, expenses: 0, salaries: 0, purchases: 0, inflow: 0, outflow: 0, net: 0 });
+
+    if (granularity === "day" && /^\d{4}-\d{2}-\d{2}$/.test(first) && /^\d{4}-\d{2}-\d{2}$/.test(last)) {
+      const start = new Date(`${first}T00:00:00Z`);
+      const end = new Date(`${last}T00:00:00Z`);
+      const days = Math.round((end - start) / 86400000);
+      if (days > 0 && days <= 45) {
+        const out = [];
+        for (let i = 0; i <= days; i++) {
+          const cur = new Date(start.getTime() + i * 86400000);
+          const key = cur.toISOString().slice(0, 10);
+          out.push(byKey.get(key) || emptyRow(key));
+        }
+        return out;
+      }
+      return series.slice();
+    }
+
+    if (/^\d{4}-\d{2}$/.test(first) && /^\d{4}-\d{2}$/.test(last)) {
+      const fy = parseInt(first.slice(0, 4), 10), fm = parseInt(first.slice(5, 7), 10) - 1;
+      const ly = parseInt(last.slice(0, 4), 10), lm = parseInt(last.slice(5, 7), 10) - 1;
+      const months = (ly - fy) * 12 + (lm - fm);
+      if (months > 0 && months <= 24) {
+        const out = [];
+        for (let i = 0; i <= months; i++) {
+          const tot = fy * 12 + fm + i;
+          const y = Math.floor(tot / 12);
+          const m = (tot % 12) + 1;
+          const key = `${y}-${String(m).padStart(2, "0")}`;
+          out.push(byKey.get(key) || emptyRow(key));
+        }
+        return out;
+      }
+    }
+    return series.slice(-24);
+  }
+
+  function niceMax(rawMax) {
+    const val = Math.max(100, Number(rawMax || 0));
+    const pow = Math.pow(10, Math.floor(Math.log10(val)));
+    const norm = val / pow;
+    const step = norm <= 1.2 ? 1.2 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+    return step * pow;
+  }
+
+  function renderCashflowTrendChart(hostEl, rawSeries, opts = {}) {
+    if (!hostEl) return;
+    const granularity = opts.granularity === "day" ? "day" : "month";
+    const mode = opts.mode === "line" ? "line" : "bar";
+    const data = fillTimeBuckets(rawSeries, granularity);
+
+    if (data.length === 0) {
+      hostEl.innerHTML = `<div class="erp-chart-empty">📊 No sales, service, purchase, salary, or expense entries recorded for this date filter.<br><span style="font-size:11.5px;color:var(--text4);">Try switching to <strong>This Month</strong> or <strong>All Time</strong> to explore trends.</span></div>`;
+      return;
+    }
+
+    const W = 720, H = 255;
+    const padL = 74, padR = 20, padT = 18, padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const maxSeriesVal = data.reduce((mx, d) => Math.max(mx, Math.abs(Number(d.inflow || 0)), Math.abs(Number(d.outflow || 0))), 0);
+    const yMax = niceMax(maxSeriesVal);
+    const gridSteps = 4;
+
+    const gridSvg = [];
+    for (let i = 0; i <= gridSteps; i++) {
+      const ratio = i / gridSteps;
+      const y = (padT + plotH - ratio * plotH).toFixed(1);
+      const tickVal = yMax * ratio;
+      gridSvg.push(
+        `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-width="1" stroke-dasharray="${i === 0 ? "none" : "4 4"}"/>`,
+        `<text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="10.5" font-weight="600" fill="var(--text3)">${safeEsc(formatCompactINR(tickVal))}</text>`
+      );
+    }
+
+    const n = data.length;
+    const stepX = plotW / n;
+    const xLabelStep = n > 8 ? Math.ceil(n / 8) : 1;
+    const uid = `erpTrend${Math.random().toString(36).slice(2, 8)}`;
+
+    const pts = data.map((d, idx) => {
+      const cx = padL + stepX * (idx + 0.5);
+      const inflowVal = Math.max(0, Number(d.inflow || 0));
+      const outflowVal = Math.max(0, Number(d.outflow || 0));
+      const yIn = padT + plotH - (inflowVal / yMax) * plotH;
+      const yOut = padT + plotH - (outflowVal / yMax) * plotH;
+      return { d, idx, cx, inflowVal, outflowVal, yIn, yOut };
+    });
+
+    let visualSvg = "";
+    if (mode === "bar") {
+      const barW = Math.max(5, Math.min(22, stepX * 0.34));
+      const gap = Math.max(2, Math.min(6, stepX * 0.08));
+      visualSvg = pts.map(p => {
+        const hIn = Math.max(p.inflowVal > 0 ? 3 : 0, padT + plotH - p.yIn);
+        const hOut = Math.max(p.outflowVal > 0 ? 3 : 0, padT + plotH - p.yOut);
+        const xIn = p.cx - barW - gap / 2;
+        const xOut = p.cx + gap / 2;
+        return `
+          <rect class="erp-hover-band" data-idx="${p.idx}" x="${(padL + stepX * p.idx).toFixed(1)}" y="${padT}" width="${stepX.toFixed(1)}" height="${plotH}" fill="var(--primary)" opacity="0" rx="6"/>
+          <rect x="${xIn.toFixed(1)}" y="${(padT + plotH - hIn).toFixed(1)}" width="${barW.toFixed(1)}" height="${hIn.toFixed(1)}" rx="4" fill="url(#${uid}InGrad)"/>
+          <rect x="${xOut.toFixed(1)}" y="${(padT + plotH - hOut).toFixed(1)}" width="${barW.toFixed(1)}" height="${hOut.toFixed(1)}" rx="4" fill="url(#${uid}OutGrad)"/>
+        `;
+      }).join("");
+    } else {
+      const pathIn = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.cx.toFixed(1)},${p.yIn.toFixed(1)}`).join(" ");
+      const pathOut = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.cx.toFixed(1)},${p.yOut.toFixed(1)}`).join(" ");
+      const baseY = (padT + plotH).toFixed(1);
+      const areaIn = `${pathIn} L${pts[pts.length - 1].cx.toFixed(1)},${baseY} L${pts[0].cx.toFixed(1)},${baseY} Z`;
+      const areaOut = `${pathOut} L${pts[pts.length - 1].cx.toFixed(1)},${baseY} L${pts[0].cx.toFixed(1)},${baseY} Z`;
+      visualSvg = `
+        <path d="${areaIn}" fill="url(#${uid}InArea)"/>
+        <path d="${areaOut}" fill="url(#${uid}OutArea)"/>
+        <path d="${pathOut}" fill="none" stroke="#f43f5e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="${pathIn}" fill="none" stroke="#10b981" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"/>
+        ${pts.map(p => `
+          <line class="erp-hover-guide" data-idx="${p.idx}" x1="${p.cx.toFixed(1)}" y1="${padT}" x2="${p.cx.toFixed(1)}" y2="${baseY}" stroke="var(--primary)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0"/>
+          <circle class="erp-dot-out" data-idx="${p.idx}" cx="${p.cx.toFixed(1)}" cy="${p.yOut.toFixed(1)}" r="${n > 20 ? 3 : 4.2}" fill="#f43f5e" stroke="var(--bg-secondary)" stroke-width="1.8"/>
+          <circle class="erp-dot-in" data-idx="${p.idx}" cx="${p.cx.toFixed(1)}" cy="${p.yIn.toFixed(1)}" r="${n > 20 ? 3.2 : 4.5}" fill="#10b981" stroke="var(--bg-secondary)" stroke-width="1.8"/>
+        `).join("")}
+      `;
+    }
+
+    const xLabelsSvg = pts.map(p => {
+      if (p.idx % xLabelStep !== 0 && p.idx !== n - 1) return "";
+      const lbl = formatBucketLabel(p.d.bucket, granularity);
+      return `<text x="${p.cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text3)">${safeEsc(lbl)}</text>`;
+    }).join("");
+
+    const hitRectsSvg = pts.map(p =>
+      `<rect class="erp-chart-hit" data-idx="${p.idx}" x="${(padL + stepX * p.idx).toFixed(1)}" y="${padT}" width="${stepX.toFixed(1)}" height="${plotH + 10}" fill="transparent" style="cursor:crosshair;"/>`
+    ).join("");
+
+    hostEl.innerHTML = `
+      <svg class="erp-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Cashflow and Revenue Trend Graph">
+        <defs>
+          <linearGradient id="${uid}InGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#10b981" stop-opacity="0.96"/>
+            <stop offset="100%" stop-color="#059669" stop-opacity="0.72"/>
+          </linearGradient>
+          <linearGradient id="${uid}OutGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#fb7185" stop-opacity="0.95"/>
+            <stop offset="100%" stop-color="#e11d48" stop-opacity="0.72"/>
+          </linearGradient>
+          <linearGradient id="${uid}InArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#10b981" stop-opacity="0.24"/>
+            <stop offset="100%" stop-color="#10b981" stop-opacity="0.01"/>
+          </linearGradient>
+          <linearGradient id="${uid}OutArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.18"/>
+            <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.01"/>
+          </linearGradient>
+        </defs>
+        ${gridSvg.join("")}
+        ${visualSvg}
+        ${xLabelsSvg}
+        ${hitRectsSvg}
+      </svg>
+      <div class="erp-chart-tooltip"></div>
+    `;
+
+    const tip = hostEl.querySelector(".erp-chart-tooltip");
+    const hideTip = () => {
+      if (tip) tip.classList.remove("visible");
+      hostEl.querySelectorAll(".erp-hover-band,.erp-hover-guide").forEach(el => el.setAttribute("opacity", "0"));
+    };
+
+    hostEl.querySelectorAll(".erp-chart-hit").forEach(hit => {
+      const showIdx = (e) => {
+        const idx = parseInt(hit.dataset.idx, 10);
+        const item = pts[idx];
+        if (!item || !tip) return;
+        const d = item.d;
+        hostEl.querySelectorAll(".erp-hover-band").forEach(el => el.setAttribute("opacity", el.dataset.idx === String(idx) ? "0.07" : "0"));
+        hostEl.querySelectorAll(".erp-hover-guide").forEach(el => el.setAttribute("opacity", el.dataset.idx === String(idx) ? "0.7" : "0"));
+
+        const netVal = Number(d.net || 0);
+        const netCol = netVal >= 0 ? "#34d399" : "#fb7185";
+        tip.innerHTML = `
+          <div class="erp-chart-tooltip-title">
+            <span>${safeEsc(formatBucketLabel(d.bucket, granularity))}</span>
+            <span style="color:${netCol};font-weight:800;">${netVal >= 0 ? "+" : ""}${safeEsc(formatCompactINR(netVal))}</span>
+          </div>
+          <div class="erp-chart-tooltip-row"><span style="color:#6ee7b7;">● Sales</span><strong>${safeEsc(formatFullINR(d.sales))}</strong></div>
+          ${d.services > 0 ? `<div class="erp-chart-tooltip-row"><span style="color:#93c5fd;">● Services</span><strong>${safeEsc(formatFullINR(d.services))}</strong></div>` : ""}
+          ${d.returns > 0 ? `<div class="erp-chart-tooltip-row"><span style="color:#fda4af;">● Returns</span><strong>-${safeEsc(formatFullINR(d.returns))}</strong></div>` : ""}
+          <div class="erp-chart-tooltip-row"><span style="color:#fbbf24;">● Purchases</span><strong>${safeEsc(formatFullINR(d.purchases))}</strong></div>
+          <div class="erp-chart-tooltip-row"><span style="color:#fca5a5;">● Expenses</span><strong>${safeEsc(formatFullINR(d.expenses))}</strong></div>
+          ${d.salaries > 0 ? `<div class="erp-chart-tooltip-row"><span style="color:#c4b5fd;">● Salaries</span><strong>${safeEsc(formatFullINR(d.salaries))}</strong></div>` : ""}
+          <div class="erp-chart-tooltip-row" style="border-top:1px solid rgba(148,163,184,0.22);margin-top:5px;padding-top:5px;">
+            <span style="color:#cbd5e1;">Net Result</span>
+            <strong style="color:${netCol};">${safeEsc(formatFullINR(netVal))}</strong>
+          </div>
+        `;
+        tip.classList.add("visible");
+
+        const hostRect = hostEl.getBoundingClientRect();
+        const pctX = (item.cx / W);
+        const leftPx = pctX > 0.62
+          ? Math.max(8, pctX * hostRect.width - 210)
+          : Math.min(Math.max(8, hostRect.width - 210), pctX * hostRect.width + 14);
+        const relY = e && typeof e.clientY === "number" && hostRect.height > 0
+          ? Math.max(6, Math.min(hostRect.height - 140, e.clientY - hostRect.top - 30))
+          : 12;
+        tip.style.left = `${leftPx}px`;
+        tip.style.top = `${relY}px`;
+      };
+      hit.addEventListener("mouseenter", showIdx);
+      hit.addEventListener("mousemove", showIdx);
+      hit.addEventListener("touchstart", showIdx, { passive: true });
+    });
+
+    const svgEl = hostEl.querySelector("svg");
+    if (svgEl) svgEl.addEventListener("mouseleave", hideTip);
+  }
+
+  function renderMixDonutChart(hostEl, segments, opts = {}) {
+    if (!hostEl) return;
+    const valid = (segments || []).filter(s => Number(s.value || 0) > 0);
+    const totalSum = valid.reduce((sum, s) => sum + Number(s.value || 0), 0);
+
+    if (totalSum <= 0) {
+      hostEl.innerHTML = `<div class="erp-chart-empty">🍩 No financial volume recorded for this filter.</div>`;
+      return;
+    }
+
+    const r = 64, cx = 88, cy = 88;
+    const circ = 2 * Math.PI * r;
+    let offsetAcc = 0;
+
+    // Give tiny non-zero slices at least 2.5% visual arc so all categories remain visible & hoverable while keeping percentages accurate
+    const weights = valid.map(s => Number(s.value) / totalSum);
+    const visualFracs = weights.map(w => Math.max(w, 0.025));
+    const visualSum = visualFracs.reduce((a, b) => a + b, 0);
+
+    const arcs = valid.map((seg, i) => {
+      const segLen = (visualFracs[i] / visualSum) * circ;
+      const gap = valid.length > 1 ? Math.min(3.5, segLen * 0.18) : 0;
+      const dash = Math.max(1.5, segLen - gap);
+      const rot = -90 + (offsetAcc / circ) * 360;
+      offsetAcc += segLen;
+      const realPct = ((Number(seg.value) / totalSum) * 100).toFixed(1);
+      return { ...seg, dash, rot, realPct };
+    });
+
+    const centerLabel = opts.centerLabel || "Total Turnover";
+    const centerVal = opts.centerValue || formatCompactINR(totalSum);
+    const centerColor = opts.centerColor || "var(--text1)";
+
+    hostEl.innerHTML = `
+      <div class="erp-donut-wrap">
+        <div style="position:relative;width:176px;height:176px;flex-shrink:0;">
+          <svg viewBox="0 0 176 176" width="176" height="176" role="img" aria-label="Cashflow Mix Donut Chart">
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bg-primary)" stroke-width="24"/>
+            ${arcs.map((a, idx) => `
+              <circle class="erp-donut-slice" data-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}"
+                fill="none" stroke="${safeEsc(a.color)}" stroke-width="22"
+                stroke-dasharray="${a.dash.toFixed(2)} ${circ.toFixed(2)}"
+                transform="rotate(${a.rot.toFixed(2)} ${cx} ${cy})"
+                style="cursor:pointer;transition:stroke-width 0.16s ease, opacity 0.16s ease;"/>
+            `).join("")}
+          </svg>
+          <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;padding:18px;text-align:center;">
+            <div id="erpDonutCtrLbl" style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;color:var(--text3);line-height:1.2;">${safeEsc(centerLabel)}</div>
+            <div id="erpDonutCtrVal" style="font-size:16px;font-weight:800;font-family:'Outfit',sans-serif;color:${centerColor};margin-top:2px;">${safeEsc(centerVal)}</div>
+            <div id="erpDonutCtrSub" style="font-size:10px;color:var(--text3);margin-top:1px;">${safeEsc(opts.centerSub || "")}</div>
+          </div>
+        </div>
+        <div class="erp-donut-legend">
+          ${arcs.map((a, idx) => `
+            <div class="erp-donut-row" data-idx="${idx}">
+              <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                <span class="erp-legend-dot" style="background:${safeEsc(a.color)};"></span>
+                <span style="font-size:12px;font-weight:600;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${safeEsc(a.label)}</span>
+              </div>
+              <div style="text-align:right;white-space:nowrap;">
+                <span style="font-size:12px;font-weight:700;color:var(--text1);">${safeEsc(formatCompactINR(a.value))}</span>
+                <span style="font-size:10.5px;color:var(--text3);margin-left:3px;">(${a.realPct}%)</span>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+
+    const ctrLbl = hostEl.querySelector("#erpDonutCtrLbl");
+    const ctrVal = hostEl.querySelector("#erpDonutCtrVal");
+    const ctrSub = hostEl.querySelector("#erpDonutCtrSub");
+
+    const focusSlice = (idx) => {
+      const a = arcs[idx];
+      hostEl.querySelectorAll(".erp-donut-slice").forEach((el, i) => {
+        el.setAttribute("stroke-width", i === idx ? "26" : "22");
+        el.style.opacity = idx >= 0 && i !== idx ? "0.45" : "1";
+      });
+      hostEl.querySelectorAll(".erp-donut-row").forEach((el, i) => {
+        el.classList.toggle("is-active", i === idx);
+      });
+      if (a && ctrLbl && ctrVal && ctrSub) {
+        ctrLbl.textContent = a.label;
+        ctrVal.textContent = formatCompactINR(a.value);
+        ctrVal.style.color = a.color;
+        ctrSub.textContent = `${a.realPct}% of volume`;
+      } else if (ctrLbl && ctrVal && ctrSub) {
+        ctrLbl.textContent = centerLabel;
+        ctrVal.textContent = centerVal;
+        ctrVal.style.color = centerColor;
+        ctrSub.textContent = opts.centerSub || "";
+      }
+    };
+
+    hostEl.querySelectorAll(".erp-donut-slice, .erp-donut-row").forEach(el => {
+      const idx = parseInt(el.dataset.idx, 10);
+      el.addEventListener("mouseenter", () => focusSlice(idx));
+      el.addEventListener("mouseleave", () => focusSlice(-1));
+      el.addEventListener("click", () => focusSlice(idx));
+    });
+  }
+
+  function renderCompanyComparisonChart(hostEl, companies) {
+    if (!hostEl) return;
+    const rows = Array.isArray(companies) ? companies : [];
+    if (rows.length === 0) {
+      hostEl.innerHTML = `<div class="erp-chart-empty">🏢 No company breakdown data found.</div>`;
+      return;
+    }
+
+    const enriched = rows.map(c => {
+      const sales = Number(c.sales || 0);
+      const services = Number(c.services || 0);
+      const returns = Number(c.returns || 0);
+      const expenses = Number(c.expenses || 0);
+      const inflow = Math.max(0, sales - returns + services);
+      const net = inflow - expenses;
+      return { name: c.name || "Branch", city: c.city || "", inflow, expenses, net, sales, services };
+    }).sort((a, b) => Math.max(b.inflow, b.expenses) - Math.max(a.inflow, a.expenses));
+
+    const maxScale = Math.max(1, ...enriched.map(r => Math.max(r.inflow, r.expenses)));
+
+    hostEl.innerHTML = `
+      <div class="erp-comp-bars">
+        ${enriched.map(r => {
+          const inPct = r.inflow > 0 ? Math.max(3, (r.inflow / maxScale) * 100) : 0;
+          const expPct = r.expenses > 0 ? Math.max(3, (r.expenses / maxScale) * 100) : 0;
+          const netColor = r.net >= 0 ? "var(--success)" : "var(--error)";
+          return `
+            <div class="erp-comp-row" title="${safeEsc(`${r.name}: Inflow ${formatFullINR(r.inflow)} | Expenses ${formatFullINR(r.expenses)} | Net ${formatFullINR(r.net)}`)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="font-size:12.5px;font-weight:700;color:var(--text1);">${safeEsc(r.name)}</div>
+                <span style="font-size:11.5px;font-weight:700;color:${netColor};">Net ${r.net >= 0 ? "+" : ""}${safeEsc(formatCompactINR(r.net))}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+                <span style="font-size:10.5px;color:var(--text3);width:54px;">Revenue</span>
+                <div class="erp-comp-track" style="flex:1;margin:0;"><div class="erp-comp-fill" style="width:${inPct.toFixed(1)}%;background:linear-gradient(90deg,#10b981,#34d399);"></div></div>
+                <span style="font-size:11px;font-weight:700;color:var(--text2);width:68px;text-align:right;">${safeEsc(formatCompactINR(r.inflow))}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
+                <span style="font-size:10.5px;color:var(--text3);width:54px;">Expenses</span>
+                <div class="erp-comp-track" style="flex:1;margin:0;"><div class="erp-comp-fill" style="width:${expPct.toFixed(1)}%;background:linear-gradient(90deg,#f59e0b,#f43f5e);"></div></div>
+                <span style="font-size:11px;font-weight:700;color:var(--text2);width:68px;text-align:right;">${safeEsc(formatCompactINR(r.expenses))}</span>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  return {
+    formatCompactINR,
+    formatBucketLabel,
+    renderCashflowTrendChart,
+    renderMixDonutChart,
+    renderCompanyComparisonChart
+  };
+})();
 
 initDashboard();
 

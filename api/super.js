@@ -123,6 +123,12 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const cId = companyId !== 'all' ? toSafeInt(companyId) : null;
       const filterCompany = Boolean(cId);
 
+      const startMs = Date.parse(`${startDate}T00:00:00Z`);
+      const endMs = Date.parse(`${endDate}T00:00:00Z`);
+      const spanDays = (!isNaN(startMs) && !isNaN(endMs)) ? Math.max(0, Math.round((endMs - startMs) / 86400000)) : 365;
+      const granularity = spanDays <= 62 ? 'day' : 'month';
+      const bucketFmt = granularity === 'day' ? 'YYYY-MM-DD' : 'YYYY-MM';
+
       let companyIds = [];
       if (filterCompany) {
         companyIds = [cId];
@@ -132,7 +138,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         } catch (e) {}
       }
 
-      // Run all KPI & company-breakdown aggregations concurrently instead of 8 serial round-trips
+      // Run all KPI, company-breakdown, and chart time-series aggregations concurrently
       const [
         salesQuery,
         returnsQuery,
@@ -141,7 +147,9 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         salaryQuery,
         purchaseQuery,
         capitalQuery,
-        companyBreakdown
+        companyBreakdown,
+        coreSeriesRows,
+        extraSeriesRows
       ] = await Promise.all([
         filterCompany
           ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
@@ -222,7 +230,65 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
               ) srv ON c.id = srv.company_id
               WHERE c.id = ANY(${companyIds})
               ORDER BY c.name
-            `
+            `,
+        (sql`
+          SELECT bucket,
+                 SUM(sales)::numeric(15,2) as sales,
+                 SUM(services)::numeric(15,2) as services,
+                 SUM(expenses)::numeric(15,2) as expenses,
+                 SUM(purchases)::numeric(15,2) as purchases
+          FROM (
+            SELECT TO_CHAR(sale_date::date, ${bucketFmt}) as bucket, SUM(grand_total) as sales, 0::numeric as services, 0::numeric as expenses, 0::numeric as purchases
+            FROM sales
+            WHERE sale_date IS NOT NULL AND sale_date BETWEEN ${startDate} AND ${endDate}
+              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
+            GROUP BY 1
+            UNION ALL
+            SELECT TO_CHAR(created_at::date, ${bucketFmt}) as bucket, 0::numeric, SUM(grand_total), 0::numeric, 0::numeric
+            FROM service_jobs
+            WHERE created_at IS NOT NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}
+              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
+            GROUP BY 1
+            UNION ALL
+            SELECT TO_CHAR(expense_date::date, ${bucketFmt}) as bucket, 0::numeric, 0::numeric, SUM(amount), 0::numeric
+            FROM expenses
+            WHERE expense_date IS NOT NULL AND expense_date BETWEEN ${startDate} AND ${endDate}
+              AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
+              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
+            GROUP BY 1
+            UNION ALL
+            SELECT TO_CHAR(purchase_date::date, ${bucketFmt}) as bucket, 0::numeric, 0::numeric, 0::numeric, SUM(grand_total)
+            FROM purchases
+            WHERE purchase_date IS NOT NULL AND purchase_date BETWEEN ${startDate} AND ${endDate}
+              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
+            GROUP BY 1
+          ) core_streams
+          WHERE bucket IS NOT NULL
+          GROUP BY bucket
+          ORDER BY bucket ASC
+        `).catch(() => []),
+        (sql`
+          SELECT bucket,
+                 SUM(returns)::numeric(15,2) as returns,
+                 SUM(salaries)::numeric(15,2) as salaries
+          FROM (
+            SELECT TO_CHAR(COALESCE(return_date::date, created_at::date), ${bucketFmt}) as bucket, SUM(refund_amount) as returns, 0::numeric as salaries
+            FROM sales_returns
+            WHERE (return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))
+              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
+            GROUP BY 1
+            UNION ALL
+            SELECT TO_CHAR(COALESCE(payment_date::date, created_at::date), ${bucketFmt}) as bucket, 0::numeric, SUM(net_salary)
+            FROM payroll
+            WHERE payment_status = 'paid'
+              AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))
+              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
+            GROUP BY 1
+          ) extra_streams
+          WHERE bucket IS NOT NULL
+          GROUP BY bucket
+          ORDER BY bucket ASC
+        `).catch(() => [])
       ]);
 
       const totalSalesGross = parseFloat(salesQuery[0].total_sales || 0);
@@ -231,6 +297,43 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const totalRevenue = netSales + parseFloat(serviceQuery[0].total_service || 0);
       const totalOutflow = parseFloat(expenseQuery[0].total_expenses || 0) + parseFloat(salaryQuery[0].total_salaries || 0) + parseFloat(purchaseQuery[0].total_purchases || 0);
       const netProfit = totalRevenue - totalOutflow;
+
+      // Merge core & optional trend buckets chronologically
+      const seriesMap = new Map();
+      const upsertBucket = (b) => {
+        if (!b) return null;
+        if (!seriesMap.has(b)) {
+          seriesMap.set(b, { bucket: b, sales: 0, services: 0, returns: 0, expenses: 0, salaries: 0, purchases: 0 });
+        }
+        return seriesMap.get(b);
+      };
+      (Array.isArray(coreSeriesRows) ? coreSeriesRows : []).forEach(r => {
+        const entry = upsertBucket(r.bucket);
+        if (!entry) return;
+        entry.sales += parseFloat(r.sales || 0);
+        entry.services += parseFloat(r.services || 0);
+        entry.expenses += parseFloat(r.expenses || 0);
+        entry.purchases += parseFloat(r.purchases || 0);
+      });
+      (Array.isArray(extraSeriesRows) ? extraSeriesRows : []).forEach(r => {
+        const entry = upsertBucket(r.bucket);
+        if (!entry) return;
+        entry.returns += parseFloat(r.returns || 0);
+        entry.salaries += parseFloat(r.salaries || 0);
+      });
+
+      const chartSeries = Array.from(seriesMap.values())
+        .sort((a, b) => a.bucket.localeCompare(b.bucket))
+        .map(item => {
+          const inflow = (item.sales - item.returns) + item.services;
+          const outflow = item.expenses + item.salaries + item.purchases;
+          return {
+            ...item,
+            inflow,
+            outflow,
+            net: inflow - outflow
+          };
+        });
 
       return res.status(200).json({
         success: true,
@@ -252,6 +355,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           current_capital: parseFloat(capitalQuery[0].current_capital || 0),
         },
         company_breakdown: companyBreakdown,
+        chart_series: chartSeries,
+        chart_meta: { granularity, start_date: startDate, end_date: endDate }
       });
     }
 

@@ -108,6 +108,48 @@ async function renderSuperDashboard(container) {
         </div>
       </div>
 
+      <!-- ANALYTICS GRAPHS BELOW METRIC CARDS -->
+      <div class="erp-charts-grid" id="dashChartsSection">
+        <div class="erp-chart-card" id="dashTrendChartCard">
+          <div class="erp-chart-header">
+            <div>
+              <div class="erp-chart-title">
+                <span>📈 Revenue &amp; Cashflow Trend</span>
+                <span class="badge badge-info" id="dashTrendGranularityBadge" style="font-size:10.5px;">Loading...</span>
+              </div>
+              <div class="erp-chart-sub" id="dashTrendSub">Gross inflow vs operational &amp; purchase outflow over time</div>
+            </div>
+            <div class="erp-chart-tabs" role="tablist" aria-label="Trend Chart Mode">
+              <button type="button" class="erp-chart-tab active" data-trend-mode="bar">📊 Bars</button>
+              <button type="button" class="erp-chart-tab" data-trend-mode="line">📈 Line</button>
+            </div>
+          </div>
+          <div class="erp-chart-legend">
+            <span class="erp-legend-item"><span class="erp-legend-dot" style="background:#10b981;"></span>Inflow (Sales + Services − Returns)</span>
+            <span class="erp-legend-item"><span class="erp-legend-dot" style="background:#f43f5e;"></span>Outflow (Purchases + Expenses + Salaries)</span>
+          </div>
+          <div class="erp-chart-viewport" id="dashTrendChartWrap">
+            <div class="skeleton-line medium" style="height:190px;width:100%;border-radius:10px;"></div>
+          </div>
+        </div>
+
+        <div class="erp-chart-card" id="dashMixChartCard">
+          <div class="erp-chart-header">
+            <div>
+              <div class="erp-chart-title">🧭 Financial Mix &amp; Branch Share</div>
+              <div class="erp-chart-sub" id="dashMixSub">Inflow, purchases &amp; expense distribution</div>
+            </div>
+            <div class="erp-chart-tabs" role="tablist" aria-label="Distribution View">
+              <button type="button" class="erp-chart-tab active" data-mix-mode="mix">🍩 Mix</button>
+              <button type="button" class="erp-chart-tab" data-mix-mode="company">🏢 Branches</button>
+            </div>
+          </div>
+          <div class="erp-chart-viewport" id="dashMixChartWrap">
+            <div class="skeleton-line medium" style="height:190px;width:100%;border-radius:10px;"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- BREAKDOWN BY COMPANY (IF ALL SELECTED) -->
       <div id="companyBreakdownSec" style="margin-top:28px;">
         <h3 style="font-size:15px;font-weight:600;color:var(--text1);margin-bottom:12px;">🏢 Performance Breakdown by Company</h3>
@@ -150,6 +192,84 @@ async function renderSuperDashboard(container) {
     </div>
   `;
 
+  let dashTrendMode = "bar";
+  let dashMixMode = "mix";
+  let lastDashData = null;
+
+  function renderDashboardCharts() {
+    if (!lastDashData || !window.ErpCharts) return;
+    const stats = lastDashData.stats || {};
+    const series = Array.isArray(lastDashData.chart_series) ? lastDashData.chart_series : [];
+    const meta = lastDashData.chart_meta || {};
+    const gran = meta.granularity === "day" ? "day" : "month";
+
+    const granBadge = document.getElementById("dashTrendGranularityBadge");
+    if (granBadge) {
+      granBadge.textContent = gran === "day"
+        ? `Daily (${series.length || 0} active days)`
+        : `Monthly (${series.length || 0} active months)`;
+    }
+
+    const trendSub = document.getElementById("dashTrendSub");
+    if (trendSub) {
+      const purch = Number(stats.total_purchases || 0);
+      const rev = Number(stats.total_revenue || 0);
+      const net = Number(stats.net_profit || 0);
+      const marginTxt = rev > 0 ? `${((net / rev) * 100).toFixed(1)}% net margin` : "No revenue";
+      trendSub.innerHTML = `Purchases: <strong>${esc(window.ErpCharts.formatCompactINR(purch))}</strong> &bull; Expenses: <strong>${esc(window.ErpCharts.formatCompactINR(stats.total_expenses || 0))}</strong> &bull; <span style="color:${net >= 0 ? 'var(--success)' : 'var(--error)'};font-weight:700;">${esc(marginTxt)}</span>`;
+    }
+
+    const trendWrap = document.getElementById("dashTrendChartWrap");
+    if (trendWrap) {
+      window.ErpCharts.renderCashflowTrendChart(trendWrap, series, {
+        granularity: gran,
+        mode: dashTrendMode
+      });
+    }
+
+    const mixWrap = document.getElementById("dashMixChartWrap");
+    const mixSub = document.getElementById("dashMixSub");
+    if (mixWrap) {
+      if (dashMixMode === "company") {
+        if (mixSub) mixSub.textContent = "Branch revenue vs operational expenses & contribution";
+        window.ErpCharts.renderCompanyComparisonChart(mixWrap, lastDashData.company_breakdown || []);
+      } else {
+        if (mixSub) mixSub.textContent = "Sales, services, purchases, salaries & expense breakdown";
+        const segments = [
+          { label: "Sales", value: Number(stats.total_sales || 0), color: "#10b981" },
+          { label: "Purchases", value: Number(stats.total_purchases || 0), color: "#f59e0b" },
+          { label: "Expenses", value: Number(stats.total_expenses || 0), color: "#f43f5e" },
+          { label: "Salaries", value: Number(stats.total_salaries || 0), color: "#8b5cf6" },
+          { label: "Services", value: Number(stats.total_service || 0), color: "#3b82f6" },
+          { label: "Returns", value: Number(stats.total_returns || 0), color: "#ec4899" }
+        ];
+        const netVal = Number(stats.net_profit || 0);
+        window.ErpCharts.renderMixDonutChart(mixWrap, segments, {
+          centerLabel: netVal >= 0 ? "Net Profit" : "Net Loss",
+          centerValue: window.ErpCharts.formatCompactINR(netVal),
+          centerColor: netVal >= 0 ? "var(--success)" : "var(--error)",
+          centerSub: `Rev ${window.ErpCharts.formatCompactINR(stats.total_revenue || 0)}`
+        });
+      }
+    }
+  }
+
+  container.querySelectorAll("[data-trend-mode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      dashTrendMode = btn.dataset.trendMode === "line" ? "line" : "bar";
+      container.querySelectorAll("[data-trend-mode]").forEach(b => b.classList.toggle("active", b === btn));
+      renderDashboardCharts();
+    });
+  });
+
+  container.querySelectorAll("[data-mix-mode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      dashMixMode = btn.dataset.mixMode === "company" ? "company" : "mix";
+      container.querySelectorAll("[data-mix-mode]").forEach(b => b.classList.toggle("active", b === btn));
+      renderDashboardCharts();
+    });
+  });
+
   async function loadStats() {
     const sDate = document.getElementById("dashStart").value;
     const eDate = document.getElementById("dashEnd").value;
@@ -161,10 +281,15 @@ async function renderSuperDashboard(container) {
       const data = await res.json();
 
       if (!data.success) {
+        const tw = document.getElementById("dashTrendChartWrap");
+        const mw = document.getElementById("dashMixChartWrap");
+        if (tw) tw.innerHTML = `<div class="erp-chart-empty">Unable to load trend chart.</div>`;
+        if (mw) mw.innerHTML = `<div class="erp-chart-empty">Unable to load breakdown chart.</div>`;
         showToast(data.error || "Failed to load dashboard stats", "error");
         return;
       }
 
+      lastDashData = data;
       const s = data.stats;
       document.getElementById("dashStatsGrid").innerHTML = `
         <div class="stat-card green">
@@ -232,6 +357,8 @@ async function renderSuperDashboard(container) {
         </div>
       `;
 
+      renderDashboardCharts();
+
       // Company breakdown table
       const tbody = document.getElementById("companyBreakdownBody");
       if (!tbody) return;
@@ -258,6 +385,10 @@ async function renderSuperDashboard(container) {
       }
 
     } catch (err) {
+      const tw = document.getElementById("dashTrendChartWrap");
+      const mw = document.getElementById("dashMixChartWrap");
+      if (tw) tw.innerHTML = `<div class="erp-chart-empty">Unable to load trend chart.</div>`;
+      if (mw) mw.innerHTML = `<div class="erp-chart-empty">Unable to load breakdown chart.</div>`;
       showToast("Error loading stats: " + err.message, "error");
     }
   }

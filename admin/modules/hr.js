@@ -4902,6 +4902,9 @@ async function loadAdvancesSubTab() {
                 </td>
               </tr>
             `).join("");
+            if (window.applySuperadminTableAuditColumn) {
+              window.applySuperadminTableAuditColumn(tbodyRec, data.receipts);
+            }
 
             tbodyRec.querySelectorAll(".print-receipt-item-btn").forEach(pBtn => {
               pBtn.addEventListener("click", () => {
@@ -4919,6 +4922,9 @@ async function loadAdvancesSubTab() {
 
           } else {
             tbodyRec.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--text3);">No receipts recorded yet.</td></tr>`;
+            if (window.applySuperadminTableAuditColumn) {
+              window.applySuperadminTableAuditColumn(tbodyRec, [], { skipRows: true });
+            }
           }
         } catch (err) {
           tbodyRec.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:16px;color:var(--danger);">Failed to load receipts: ${esc(err.message)}</td></tr>`;

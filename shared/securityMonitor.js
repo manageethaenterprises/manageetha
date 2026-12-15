@@ -1,7 +1,13 @@
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
-const { getSQL, requestMetricsStorage } = require("./db");
+const { getSQL, getBaseSQL, requestMetricsStorage } = require("./db");
 const { validateAndSanitizeRequest } = require("./sqlSafety");
+const {
+  formatActorDisplayName,
+  isMutatingAuditRequest,
+  buildSanitizedRequestSummary,
+  flushRequestAuditLog
+} = require("./auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 const ALLOWED_SECURITY_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
@@ -570,7 +576,33 @@ function measurePayloadBytes(payload) {
 function withRequestMonitor(serviceName, handler) {
   return function monitoredHandler(req, res) {
     const startMs = Date.now();
-    const store = { queryCount: 0, dbMs: 0 };
+    const actionInit = String(req?.query?.action || req?.body?.action || "").trim().slice(0, 75);
+    const initUser = parseBearerPayload(req);
+    const shouldAudit =
+      hasLiveDbEnv() &&
+      process.env.DISABLE_AUDIT_AUTO_STAMP !== "1" &&
+      isMutatingAuditRequest(req, serviceName, actionInit);
+
+    const store = {
+      queryCount: 0,
+      dbMs: 0,
+      audit: shouldAudit
+        ? {
+            shouldAudit: true,
+            actorId: initUser?.id ? parseInt(initUser.id, 10) || null : null,
+            actorUsername: initUser?.username ? String(initUser.username).slice(0, 110) : null,
+            actorName: initUser ? formatActorDisplayName(initUser) : "system",
+            companyId: parseInt(req?.body?.company_id || req?.query?.company_id || initUser?.company_id || 0, 10) || null,
+            action: actionInit,
+            method: String(req?.method || "POST").toUpperCase().slice(0, 12),
+            endpoint: getEndpointPath(req, serviceName),
+            module: serviceName,
+            ip: getClientIp(req),
+            payloadSummary: buildSanitizedRequestSummary(req),
+            mutations: []
+          }
+        : null
+    };
 
     const runWithStore = (requestMetricsStorage && typeof requestMetricsStorage.run === "function")
       ? (fn) => requestMetricsStorage.run(store, fn)
@@ -586,7 +618,17 @@ function withRequestMonitor(serviceName, handler) {
         flushed = true;
         try {
           if (!req || req.method === "OPTIONS") return;
-          if (!hasLiveDbEnv() || process.env.DISABLE_REQUEST_METRICS === "1") return;
+          if (!hasLiveDbEnv()) return;
+
+          const baseSql = getBaseSQL();
+          const auditFlushPromise = (store.audit && store.audit.shouldAudit && store.audit.mutations.length > 0 && trackedStatus < 400)
+            ? flushRequestAuditLog(baseSql, store, trackedStatus)
+            : Promise.resolve();
+
+          if (process.env.DISABLE_REQUEST_METRICS === "1") {
+            pendingMetricPromise = auditFlushPromise.catch(() => {});
+            return;
+          }
           const actionVal = String(req.query?.action || req.body?.action || "").trim().slice(0, 75);
           if (actionVal === "heartbeat") return;
 
@@ -594,12 +636,12 @@ function withRequestMonitor(serviceName, handler) {
           const dbMs = Math.max(0, store.dbMs || 0);
           const queryCount = store.queryCount || 0;
           const ip = getClientIp(req);
-          const user = parseBearerPayload(req);
+          const user = initUser || parseBearerPayload(req);
           const endpoint = getEndpointPath(req, serviceName);
           const method = String(req.method || "GET").slice(0, 12);
 
           const sql = getSQL();
-          pendingMetricPromise = Promise.resolve(ensureSecurityMonitorSchema(sql))
+          const metricPromise = Promise.resolve(ensureSecurityMonitorSchema(sql))
             .then(() => sql`
               INSERT INTO server_request_metrics (
                 endpoint, action, method, status_code, duration_ms, db_ms,
@@ -619,6 +661,8 @@ function withRequestMonitor(serviceName, handler) {
               }
             })
             .catch(() => {});
+
+          pendingMetricPromise = Promise.all([metricPromise, auditFlushPromise]).catch(() => {});
         } catch (_) {}
       };
 

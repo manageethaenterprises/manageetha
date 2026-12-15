@@ -2,6 +2,7 @@ const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 const { ensureSecurityMonitorSchema, withRequestMonitor } = require("../shared/securityMonitor");
+const { AUDITED_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema } = require("../shared/auditTrail");
 
 module.exports = withRequestMonitor("setup", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
@@ -1508,18 +1509,23 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
         id SERIAL PRIMARY KEY,
         company_id INT,
         user_id INT,
+        username VARCHAR(120),
+        user_full_name VARCHAR(150),
         timestamp TIMESTAMP DEFAULT NOW(),
-        action VARCHAR(50) NOT NULL,
-        module VARCHAR(50),
-        entity VARCHAR(50),
+        action VARCHAR(80) NOT NULL,
+        module VARCHAR(60),
+        entity VARCHAR(60),
         record_id INT,
+        record_ids_json TEXT,
         old_value_json TEXT,
         new_value_json TEXT,
         reason TEXT,
-        ip_address VARCHAR(50),
+        ip_address VARCHAR(60),
         created_at TIMESTAMP DEFAULT NOW()
       )
     `;
+    await ensureAuditLogsSchema(sql);
+    await ensureAuditColumnsForTables(sql, 'setup_all_tables', Array.from(AUDITED_TABLES));
 
     await sql`
       CREATE TABLE IF NOT EXISTS daily_store_reports (

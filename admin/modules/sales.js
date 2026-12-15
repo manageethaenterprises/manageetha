@@ -1899,6 +1899,7 @@ async function openEditDcModal(saleId, onSuccess) {
       <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);padding:10px 14px;border-radius:8px;margin-bottom:16px;font-size:12px;color:var(--text1);line-height:1.5;">
         ⚠️ <strong>Superadmin Privileges:</strong> You can edit Delivery Challan numbers, dispatch dates, customer information, machinery serial / chassis numbers, vehicle details, and valuation.
       </div>
+      ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(s, "Delivery Challan Audit") : ''}
 
       <form id="editDcForm">
         <!-- Section 1: DC Number & Date -->
@@ -5339,6 +5340,7 @@ async function openRecordPaymentModal(saleId, refreshCallback) {
             </div>
           </div>
         </div>
+        ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(sale, "Sale / Payment Audit") : ''}
 
         <!-- OVERALL / SETTLEMENT DISCOUNT (Matches POS Billing UI) -->
         <div style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:16px;">

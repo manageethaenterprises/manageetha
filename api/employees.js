@@ -15,6 +15,7 @@ const { toSafeInt } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const { withRequestMonitor } = require("../shared/securityMonitor");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -61,7 +62,10 @@ async function ensureDealersColumns(sql) {
         ADD COLUMN IF NOT EXISTS opening_balance_notes TEXT,
         ADD COLUMN IF NOT EXISTS opening_balance_doc TEXT,
         ADD COLUMN IF NOT EXISTS share_across_branches BOOLEAN DEFAULT true,
-        ADD COLUMN IF NOT EXISTS source_parent_dealer_id INT
+        ADD COLUMN IF NOT EXISTS source_parent_dealer_id INT,
+        ADD COLUMN IF NOT EXISTS modified_by INT,
+        ADD COLUMN IF NOT EXISTS modified_by_name VARCHAR(150),
+        ADD COLUMN IF NOT EXISTS modified_at TIMESTAMP DEFAULT NOW()
     `;
     dealersColsEnsured = true;
   } catch (e) {
@@ -77,7 +81,10 @@ async function ensureCustomersColumns(sql) {
     await sql`
       ALTER TABLE customers
         ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'inquired',
-        ADD COLUMN IF NOT EXISTS sales_terms VARCHAR(255)
+        ADD COLUMN IF NOT EXISTS sales_terms VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS modified_by INT,
+        ADD COLUMN IF NOT EXISTS modified_by_name VARCHAR(150),
+        ADD COLUMN IF NOT EXISTS modified_at TIMESTAMP DEFAULT NOW()
     `;
     customersColsEnsured = true;
   } catch (e) {}
@@ -171,6 +178,9 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
     const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
     const compQuery = isSuper ? (req.query.company_id || req.body?.company_id || "all") : (user.company_id || 1);
     const isAll = isSuper && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
+    if (action !== "dealers-list" && action !== "customers-list") {
+      await ensureAuditColumnsForTables(sql, "employees_other", ["employees", "financers"]);
+    }
 
     // ═══════════════ EMPLOYEES ═══════════════
     if (action === "list") {
@@ -440,7 +450,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
             await sql`DELETE FROM users WHERE id = ANY(${uids})`;
           } catch (uErr) {
             console.error("Error deleting linked user account during employee delete:", uErr);
-            await sql`UPDATE users SET employee_id = NULL, is_active = false WHERE id = ANY(${uids})`;
+            await sql`UPDATE users SET employee_id = NULL, is_active = false WHERE id = ANY(${uids}) RETURNING id`;
           }
         }
       }
@@ -507,6 +517,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
             phone = COALESCE(${emp.phone || null}, phone),
             email = COALESCE(${emp.email || null}, email)
           WHERE id = ${userId}
+          RETURNING id
         `;
       } else {
         const newUser = await sql`
@@ -518,7 +529,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
           RETURNING id
         `;
         userId = newUser[0].id;
-        await sql`UPDATE employees SET user_id = ${userId} WHERE id = ${emp.id}`;
+        await sql`UPDATE employees SET user_id = ${userId} WHERE id = ${emp.id} RETURNING id`;
       }
 
       return res.status(200).json({
@@ -562,7 +573,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         return res.status(403).json({ error: "Superadmin user accounts cannot be disabled." });
       }
 
-      await sql`UPDATE users SET is_active = false WHERE id = ${emp.linked_user_id}`;
+      await sql`UPDATE users SET is_active = false WHERE id = ${emp.linked_user_id} RETURNING id`;
 
       return res.status(200).json({
         success: true,
@@ -603,6 +614,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
                v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
                v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
                v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
+               v.modified_by, v.modified_by_name, COALESCE(v.modified_at, v.created_at) as modified_at,
                (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
                c.name as company_name, c.parent_company_id as company_parent_id,
                COALESCE(v.share_across_branches, true) as share_across_branches
@@ -762,7 +774,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
           ${opening_balance ? parseFloat(opening_balance) : 0}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${dealerDocCheck.value},
           ${isShared}, ${srcParentDealerId}
         )
-        RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at
+        RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at, modified_by, modified_by_name, modified_at
       `;
 
       return res.status(200).json({ success: true, dealer: newVen[0], message: "dealer created successfully" });
@@ -836,7 +848,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
           opening_balance_doc = CASE WHEN ${nextDealerDoc !== undefined} THEN ${nextDealerDoc ?? null} ELSE opening_balance_doc END,
           share_across_branches = CASE WHEN ${hasShareFlag} THEN ${isShared} ELSE COALESCE(share_across_branches, true) END
         WHERE id = ${vId} AND (company_id = ANY(${familyCompIds}) OR company_id IS NULL OR ${isSuperAdmin})
-        RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at
+        RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at, modified_by, modified_by_name, modified_at
       `;
 
       return res.status(200).json({ success: true, dealer: updated[0], message: "dealer updated successfully" });

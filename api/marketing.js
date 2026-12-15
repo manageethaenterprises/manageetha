@@ -3,6 +3,9 @@ const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = req
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 const { withRequestMonitor } = require("../shared/securityMonitor");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+
+let marketingBootSchemaDone = false;
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -78,20 +81,23 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
   const sql = getSQL();
 
-  // Ensure email_templates table exists
-  try {
-    await sql`
-      CREATE TABLE IF NOT EXISTS email_templates (
-        id SERIAL PRIMARY KEY,
-        company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-        template_name VARCHAR(255) NOT NULL,
-        subject VARCHAR(255) NOT NULL,
-        body_html TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT NOW(),
-        updated_at TIMESTAMP DEFAULT NOW()
-      )
-    `;
-  } catch (e) {}
+  if (!marketingBootSchemaDone) {
+    try {
+      await sql`
+        CREATE TABLE IF NOT EXISTS email_templates (
+          id SERIAL PRIMARY KEY,
+          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+          template_name VARCHAR(255) NOT NULL,
+          subject VARCHAR(255) NOT NULL,
+          body_html TEXT NOT NULL,
+          created_at TIMESTAMP DEFAULT NOW(),
+          updated_at TIMESTAMP DEFAULT NOW()
+        )
+      `;
+    } catch (e) {}
+    await ensureAuditColumnsForTables(sql, "marketing", MODULE_AUDIT_TABLES.marketing);
+    marketingBootSchemaDone = true;
+  }
 
   const action = req.query.action || req.body?.action || "sms-logs";
 
@@ -464,6 +470,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
               ${personalizedSubject}, ${personalizedHtml},
               ${emailStatus}, ${errorMsg || null}
             )
+            RETURNING id
           `;
         } catch (lErr) {}
       }
@@ -523,6 +530,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
             await sql`
               INSERT INTO email_templates (company_id, template_name, subject, body_html)
               VALUES (${cIdSeed}, ${dt.name}, ${dt.subject}, ${dt.body})
+              RETURNING id
             `;
           } catch (e) {}
         }

@@ -582,6 +582,7 @@ async function openPartsCartModal(jobId, onSuccess) {
           </div>
           <button class="btn btn-sm btn-outline closeCartModal">&times;</button>
         </div>
+        ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(j, "Service Job Audit") : ''}
 
         <!-- RECONCILIATION SUMMARY BANNER -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:10px;margin-bottom:16px;">

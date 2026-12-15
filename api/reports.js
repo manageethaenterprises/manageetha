@@ -3,9 +3,6 @@ const { getCompanyFamilyInfo } = require("../shared/companyFamily");
 const { parsePaginationParams, normalizeSearchQuery, applyPagedSliceFallback } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { ensureAuditColumnsForTables, MODULE_AUDIT_TABLES } = require("../shared/auditTrail");
-
-let reportsBootSchemaDone = false;
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -30,24 +27,14 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
   if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
 
   const sql = getSQL();
-  if (!reportsBootSchemaDone) {
+  try {
+    await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
+  } catch (e) {
     try {
-      await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
-      await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
-    } catch (e) {
-      try {
-        await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
-      } catch (_) {}
-    }
-    await ensureAuditColumnsForTables(sql, "reports", [
-      ...MODULE_AUDIT_TABLES.sales,
-      ...MODULE_AUDIT_TABLES.services,
-      ...MODULE_AUDIT_TABLES.accountant,
-      ...MODULE_AUDIT_TABLES.payroll,
-      ...MODULE_AUDIT_TABLES.inventory
-    ]);
-    reportsBootSchemaDone = true;
+      await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
+      await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
+    } catch (_) {}
   }
   const action = req.query.action || req.body?.action || "auditor-transactions";
 
@@ -93,9 +80,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(s.payment_mode, ''), 'Cash') as payment_mode,
                      COALESCE(NULLIF(s.payment_status, ''), 'completed') as payment_status,
                      'Sales Supply' as category_label,
-                     COALESCE(s.supply_type, 'Taxable Goods Supply') as description,
-                     s.modified_by, s.modified_by_name,
-                     COALESCE(s.modified_at, s.created_at) as modified_at
+                     COALESCE(s.supply_type, 'Taxable Goods Supply') as description
               FROM sales s
               LEFT JOIN invoices inv ON inv.sale_id = s.id
               LEFT JOIN companies c ON s.company_id = c.id
@@ -126,9 +111,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(s.payment_mode, ''), 'Cash') as payment_mode,
                      COALESCE(NULLIF(s.payment_status, ''), 'completed') as payment_status,
                      'Sales Supply' as category_label,
-                     COALESCE(s.supply_type, 'Taxable Goods Supply') as description,
-                     s.modified_by, s.modified_by_name,
-                     COALESCE(s.modified_at, s.created_at) as modified_at
+                     COALESCE(s.supply_type, 'Taxable Goods Supply') as description
               FROM sales s
               LEFT JOIN invoices inv ON inv.sale_id = s.id
               LEFT JOIN companies c ON s.company_id = c.id
@@ -171,9 +154,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(sj.payment_status, ''), 'completed') as payment_mode,
                      COALESCE(NULLIF(sj.status, ''), 'closed') as payment_status,
                      'Service Revenue' as category_label,
-                     COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description,
-                     sj.modified_by, sj.modified_by_name,
-                     COALESCE(sj.modified_at, sj.created_at) as modified_at
+                     COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description
               FROM service_jobs sj
               LEFT JOIN companies c ON sj.company_id = c.id
               LEFT JOIN customers cust ON sj.customer_id = cust.id
@@ -202,9 +183,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(sj.payment_status, ''), 'completed') as payment_mode,
                      COALESCE(NULLIF(sj.status, ''), 'closed') as payment_status,
                      'Service Revenue' as category_label,
-                     COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description,
-                     sj.modified_by, sj.modified_by_name,
-                     COALESCE(sj.modified_at, sj.created_at) as modified_at
+                     COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description
               FROM service_jobs sj
               LEFT JOIN companies c ON sj.company_id = c.id
               LEFT JOIN customers cust ON sj.customer_id = cust.id
@@ -244,9 +223,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(e.payment_mode, ''), 'Cash') as payment_mode,
                      COALESCE(NULLIF(e.approval_status, ''), 'approved') as payment_status,
                      COALESCE(NULLIF(e.category, ''), 'Office Expense') as category_label,
-                     COALESCE(NULLIF(e.description, ''), e.category) as description,
-                     e.modified_by, e.modified_by_name,
-                     COALESCE(e.modified_at, e.created_at) as modified_at
+                     COALESCE(NULLIF(e.description, ''), e.category) as description
               FROM expenses e
               LEFT JOIN companies c ON e.company_id = c.id
               WHERE e.expense_date::date BETWEEN ${startDate}::date AND ${endDate}::date
@@ -275,9 +252,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(e.payment_mode, ''), 'Cash') as payment_mode,
                      COALESCE(NULLIF(e.approval_status, ''), 'approved') as payment_status,
                      COALESCE(NULLIF(e.category, ''), 'Office Expense') as category_label,
-                     COALESCE(NULLIF(e.description, ''), e.category) as description,
-                     e.modified_by, e.modified_by_name,
-                     COALESCE(e.modified_at, e.created_at) as modified_at
+                     COALESCE(NULLIF(e.description, ''), e.category) as description
               FROM expenses e
               LEFT JOIN companies c ON e.company_id = c.id
               WHERE e.company_id = ${targetCompId} 
@@ -319,9 +294,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(p.payment_mode, ''), 'Bank Transfer') as payment_mode,
                      COALESCE(NULLIF(p.payment_status, ''), 'paid') as payment_status,
                      'Employee Payroll' as category_label,
-                     'Salary Payout for ' || p.month_year || ' (' || COALESCE(emp.employee_code, 'EMP') || ')' as description,
-                     p.modified_by, p.modified_by_name,
-                     COALESCE(p.modified_at, p.updated_at, p.created_at) as modified_at
+                     'Salary Payout for ' || p.month_year || ' (' || COALESCE(emp.employee_code, 'EMP') || ')' as description
               FROM payroll p
               LEFT JOIN companies c ON p.company_id = c.id
               LEFT JOIN employees emp ON p.employee_id = emp.id
@@ -350,9 +323,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(p.payment_mode, ''), 'Bank Transfer') as payment_mode,
                      COALESCE(NULLIF(p.payment_status, ''), 'paid') as payment_status,
                      'Employee Payroll' as category_label,
-                     'Salary Payout for ' || p.month_year || ' (' || COALESCE(emp.employee_code, 'EMP') || ')' as description,
-                     p.modified_by, p.modified_by_name,
-                     COALESCE(p.modified_at, p.updated_at, p.created_at) as modified_at
+                     'Salary Payout for ' || p.month_year || ' (' || COALESCE(emp.employee_code, 'EMP') || ')' as description
               FROM payroll p
               LEFT JOIN companies c ON p.company_id = c.id
               LEFT JOIN employees emp ON p.employee_id = emp.id
@@ -383,9 +354,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(ea.payment_mode, ''), 'Cash') as payment_mode,
                      COALESCE(NULLIF(ea.repayment_status, ''), 'active') as payment_status,
                      'Salary Advance' as category_label,
-                     'Employee Salary Advance Payout' as description,
-                     ea.modified_by, ea.modified_by_name,
-                     COALESCE(ea.modified_at, ea.created_at) as modified_at
+                     'Employee Salary Advance Payout' as description
               FROM employee_advances ea
               LEFT JOIN companies c ON ea.company_id = c.id
               LEFT JOIN employees emp ON ea.employee_id = emp.id
@@ -411,9 +380,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(ea.payment_mode, ''), 'Cash') as payment_mode,
                      COALESCE(NULLIF(ea.repayment_status, ''), 'active') as payment_status,
                      'Salary Advance' as category_label,
-                     'Employee Salary Advance Payout' as description,
-                     ea.modified_by, ea.modified_by_name,
-                     COALESCE(ea.modified_at, ea.created_at) as modified_at
+                     'Employee Salary Advance Payout' as description
               FROM employee_advances ea
               LEFT JOIN companies c ON ea.company_id = c.id
               LEFT JOIN employees emp ON ea.employee_id = emp.id
@@ -453,9 +420,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      'Credit/Bank' as payment_mode,
                      COALESCE(NULLIF(pur.payment_status, ''), 'completed') as payment_status,
                      'Supplier Stock Purchase' as category_label,
-                     'Inward Inventory / Stock Receipt' as description,
-                     pur.modified_by, pur.modified_by_name,
-                     COALESCE(pur.modified_at, pur.created_at) as modified_at
+                     'Inward Inventory / Stock Receipt' as description
               FROM purchases pur
               LEFT JOIN companies c ON pur.company_id = c.id
               LEFT JOIN suppliers sup ON pur.supplier_id = sup.id
@@ -485,9 +450,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      'Credit/Bank' as payment_mode,
                      COALESCE(NULLIF(pur.payment_status, ''), 'completed') as payment_status,
                      'Supplier Stock Purchase' as category_label,
-                     'Inward Inventory / Stock Receipt' as description,
-                     pur.modified_by, pur.modified_by_name,
-                     COALESCE(pur.modified_at, pur.created_at) as modified_at
+                     'Inward Inventory / Stock Receipt' as description
               FROM purchases pur
               LEFT JOIN companies c ON pur.company_id = c.id
               LEFT JOIN suppliers sup ON pur.supplier_id = sup.id
@@ -621,9 +584,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  s.denominations as sale_denominations,
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
-                 u.username as cashier_name,
-                 sp.modified_by, COALESCE(sp.modified_by_name, u.username) as modified_by_name,
-                 COALESCE(sp.modified_at, sp.created_at) as modified_at
+                 u.username as cashier_name
           FROM sale_payments sp
           LEFT JOIN sales s ON sp.sale_id = s.id
           LEFT JOIN invoices inv ON inv.sale_id = s.id
@@ -650,9 +611,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  s.denominations as sale_denominations,
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
-                 u.username as cashier_name,
-                 sp.modified_by, COALESCE(sp.modified_by_name, u.username) as modified_by_name,
-                 COALESCE(sp.modified_at, sp.created_at) as modified_at
+                 u.username as cashier_name
           FROM sale_payments sp
           LEFT JOIN sales s ON sp.sale_id = s.id
           LEFT JOIN invoices inv ON inv.sale_id = s.id
@@ -684,9 +643,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  s.denominations as sale_denominations,
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
-                 u.username as cashier_name,
-                 s.modified_by, COALESCE(s.modified_by_name, u.username) as modified_by_name,
-                 COALESCE(s.modified_at, s.created_at) as modified_at
+                 u.username as cashier_name
           FROM sales s
           LEFT JOIN invoices inv ON inv.sale_id = s.id
           LEFT JOIN companies c ON s.company_id = c.id
@@ -712,9 +669,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  s.denominations as sale_denominations,
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
-                 u.username as cashier_name,
-                 s.modified_by, COALESCE(s.modified_by_name, u.username) as modified_by_name,
-                 COALESCE(s.modified_at, s.created_at) as modified_at
+                 u.username as cashier_name
           FROM sales s
           LEFT JOIN invoices inv ON inv.sale_id = s.id
           LEFT JOIN companies c ON s.company_id = c.id

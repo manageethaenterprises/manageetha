@@ -12,7 +12,6 @@ const {
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let capitalColEnsured = false;
@@ -46,7 +45,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
   try {
     const compQuery = req.query.company_id || user.company_id;
     const isAll = !compQuery || compQuery === "all" || isNaN(parseInt(compQuery));
-    await ensureAuditColumnsForTables(sql, "accountant", MODULE_AUDIT_TABLES.accountant);
 
     // ═══════════════ CAPITAL MANAGEMENT ═══════════════
     if (action === "capital-get") {
@@ -66,8 +64,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const rows = await sql`
         SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
                ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
-               ce.modified_by, COALESCE(ce.modified_by_name, u.username) as modified_by_name,
-               COALESCE(ce.modified_at, ce.created_at) as modified_at,
                (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
                c.name as company_name, u.username as changed_by_user
         FROM capital_entries ce
@@ -206,8 +202,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
                e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
                e.bank_account, e.bank_account_id, e.description, e.approval_status,
                e.approved_by, e.receipt_number, e.created_by, e.created_at,
-               e.modified_by, COALESCE(e.modified_by_name, u.username) as modified_by_name,
-               COALESCE(e.modified_at, e.created_at) as modified_at,
                (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
                COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
                c.name as company_name, u.username as created_by_user
@@ -242,7 +236,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         try {
           await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS invoice_date DATE;`;
           await sql`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS gstin VARCHAR(50);`;
-          expensesBootEnsured = true;
         } catch (colErr) {}
       }
       const {
@@ -556,8 +549,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const statements = await sql`
         SELECT s.id, s.bank_account_id, s.company_id, s.statement_period_from, s.statement_period_to,
                s.file_name, s.notes, s.uploaded_by, s.uploaded_at,
-               s.modified_by, COALESCE(s.modified_by_name, u.username, 'User') as modified_by_name,
-               COALESCE(s.modified_at, s.uploaded_at) as modified_at,
                (s.file_url IS NOT NULL AND octet_length(s.file_url) > 10) as has_file,
                COALESCE(u.username, 'User') as uploaded_by_name
         FROM bank_statements s
@@ -1256,8 +1247,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
                al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
                al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
-               al.modified_by, COALESCE(al.modified_by_name, u.username) as modified_by_name,
-               COALESCE(al.modified_at, al.updated_at, al.created_at) as modified_at,
                (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
                c.name as company_name, u.username as created_by_user
         FROM assets_liabilities al

@@ -218,9 +218,6 @@ const {
 const { toSafeInt, toSafeDateStr } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
-
-let salesBootSchemaDone = false;
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -245,19 +242,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
   if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
 
   const sql = getSQL();
-  if (!salesBootSchemaDone) {
+  try {
+    await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(50);`;
+    await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
+  } catch (e) {
     try {
-      await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(50);`;
-      await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
-      await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;
-    } catch (e) {
-      try {
-        await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
-      } catch (_) {}
-    }
-    await ensureAuditColumnsForTables(sql, "sales", MODULE_AUDIT_TABLES.sales);
-    salesBootSchemaDone = true;
+      await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
+      await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS denominations TEXT DEFAULT '{}';`;
+    } catch (_) {}
   }
 
   const action = req.query.action || req.body?.action || "list";
@@ -327,7 +320,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const { sale_id, lead_incentive_amount } = req.body;
       if (!sale_id) return res.status(400).json({ error: "Sale ID required" });
       await sql`
-        UPDATE sales SET lead_incentive_amount = ${parseFloat(lead_incentive_amount || 0)} WHERE id = ${parseInt(sale_id)} RETURNING id
+        UPDATE sales SET lead_incentive_amount = ${parseFloat(lead_incentive_amount || 0)} WHERE id = ${parseInt(sale_id)}
       `;
       return res.status(200).json({ success: true, message: "Lead generator incentive updated successfully!" });
     }
@@ -362,9 +355,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           COUNT(s.id)::int as total_sales_count,
           COALESCE(SUM(s.lead_incentive_amount), 0)::numeric as total_incentive_amount,
           COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
-          COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount,
-          MAX(COALESCE(s.modified_at, s.created_at)) as modified_at,
-          (ARRAY_AGG(s.modified_by_name ORDER BY COALESCE(s.modified_at, s.created_at) DESC NULLS LAST))[1] as modified_by_name
+          COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount
         FROM sales s
         LEFT JOIN companies comp ON s.company_id = comp.id
         WHERE s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
@@ -1274,7 +1265,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
             discount_type = ${req.body.discount_type || 'flat'},
             discount_value = ${parseFloat(req.body.discount_value || 0)}
           WHERE id = ${newSale[0].id}
-          RETURNING id
         `;
       } catch (_) {}
 
@@ -1747,7 +1737,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
             sgst = ${updatedSgst},
             igst = ${updatedIgst}
           WHERE id = ${sale.id}
-          RETURNING id
         `;
 
         // Update invoices table if invoice was already raised
@@ -1764,7 +1753,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
               sgst_total = ${updatedSgst},
               igst_total = ${updatedIgst}
             WHERE sale_id = ${sale.id}
-            RETURNING id
           `;
         } catch (invErr) {
           console.warn("Could not update invoice totals on settlement discount:", invErr.message);
@@ -2267,7 +2255,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           ${parseFloat(sale.discount_amount || 0)}, ${sale.discount_type || 'flat'}, ${parseFloat(sale.discount_value || 0)},
           ${resolvedSeriesKey}, ${effPartyType}, ${effBillingType}, ${isManualNum}
         )
-        RETURNING id
       `;
 
       // Update sales table with invoice_number and invoice_date (and party/supply type & optional terms if updated)
@@ -2280,7 +2267,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           supply_type = ${effBillingType},
           terms_conditions = COALESCE(${overrideTermsNew}, terms_conditions)
         WHERE id = ${sale.id}
-        RETURNING id
       `;
 
       // Fetch updated sale details and items for printing
@@ -2383,7 +2369,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           transporter_name = COALESCE(${transporter_name || null}, transporter_name),
           transporter_vehicle_no = COALESCE(${transporter_vehicle_no || null}, transporter_vehicle_no)
         WHERE id = ${sale.id}
-        RETURNING id
       `;
 
       // Update item serial / chassis numbers in sale_items if provided
@@ -2501,9 +2486,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                  COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                  COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                  COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                 COALESCE(i.modified_by, s.modified_by) as modified_by,
-                 COALESCE(i.modified_by_name, s.modified_by_name) as modified_by_name,
-                 GREATEST(COALESCE(i.modified_at, i.created_at), COALESCE(s.modified_at, s.created_at)) as modified_at,
                  c.name as company_name
           FROM invoices i
           LEFT JOIN sales s ON i.sale_id = s.id
@@ -2842,7 +2824,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           tax_total = COALESCE(${tax_total !== undefined && !isNaN(parseFloat(tax_total)) ? parseFloat(tax_total) : null}, tax_total),
           grand_total = COALESCE(${grand_total !== undefined && !isNaN(parseFloat(grand_total)) ? parseFloat(grand_total) : null}, grand_total)
         WHERE id = ${invId}
-        RETURNING id
       `;
 
       // Update linked sales table if present
@@ -2865,7 +2846,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
             tax_amount = COALESCE(${taxNum}, tax_amount),
             grand_total = COALESCE(${grandNum}, grand_total)
           WHERE id = ${saleId}
-          RETURNING id
         `;
 
         // If grand_total changed, adjust pending balance
@@ -2885,7 +2865,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                 pending_amount = ${newPending},
                 payment_status = ${newStatus}
               WHERE id = ${saleId}
-              RETURNING id
             `;
           } catch (_) {}
         }
@@ -2982,7 +2961,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           supply_type = COALESCE(${supply_type !== undefined ? String(supply_type).trim() : null}, supply_type),
           dc_grand_total = COALESCE(${dc_grand_total !== undefined && !isNaN(parseFloat(dc_grand_total)) ? parseFloat(dc_grand_total) : null}, dc_grand_total)
         WHERE id = ${targetSaleId}
-        RETURNING id
       `;
 
       // Update delivery_challans table if record exists
@@ -3108,8 +3086,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
                s.terms_conditions,
-               COALESCE(sp.modified_by_name, u.username) as modified_by_name,
-               COALESCE(sp.modified_at, sp.created_at) as modified_at,
                c.name as company_name, u.username as cashier_name, inv.invoice_number
         FROM sale_payments sp
         LEFT JOIN sales s ON sp.sale_id = s.id
@@ -3214,7 +3190,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
               pending_amount = ${newPending},
               payment_status = ${newStatus}
             WHERE id = ${saleId}
-            RETURNING id
           `;
         }
       }
@@ -3263,9 +3238,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const rows = await sql`
         SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
                COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
-               COALESCE(s.modified_by, si.modified_by) as modified_by,
-               COALESCE(s.modified_by_name, si.modified_by_name) as modified_by_name,
-               COALESCE(s.modified_at, si.modified_at, s.created_at) as modified_at,
                COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
                CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
                sr.return_number, sr.return_date

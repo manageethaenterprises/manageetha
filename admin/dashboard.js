@@ -459,233 +459,6 @@ window.attachTableSorting = function(tableOrSelector, onSort) {
   });
 };
 
-window.isCurrentUserSuperadmin = function() {
-  try {
-    const u = (typeof currentUser !== "undefined" && currentUser) ? currentUser : window.currentUser;
-    const role = String(u?.role || (typeof localStorage !== "undefined" ? localStorage.getItem("role") : "") || "").toLowerCase().trim();
-    const uname = String(u?.username || (typeof localStorage !== "undefined" ? localStorage.getItem("username") : "") || "").toLowerCase().trim();
-    return role === "superadmin" || role === "super_admin" || uname === "superadmin";
-  } catch (_) {
-    return false;
-  }
-};
-
-window.formatIstAuditDateTime = function(val) {
-  if (!val) return "—";
-  try {
-    const d = new Date(val);
-    if (isNaN(d.getTime())) return String(val).slice(0, 22);
-    return d.toLocaleString("en-IN", {
-      timeZone: "Asia/Kolkata",
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: true
-    });
-  } catch (_) {
-    return String(val).slice(0, 22);
-  }
-};
-
-window.formatSuperadminAuditCellHtml = function(row) {
-  if (!row || typeof row !== "object") {
-    return `<div class="sa-audit-cell"><span class="sa-audit-date">—</span></div>`;
-  }
-  const actorRaw =
-    row.modified_by_name ||
-    row.updated_by_name ||
-    row.created_by_name ||
-    row.created_by_user ||
-    row.changed_by_user ||
-    row.uploaded_by_name ||
-    row.assigned_by_name ||
-    row.validated_by_name ||
-    row.sent_by_name ||
-    row.user_name ||
-    row.cashier_name ||
-    (row.modified_by ? `User #${row.modified_by}` : (row.created_by ? `User #${row.created_by}` : ""));
-  const dtRaw = row.modified_at || row.updated_at || row.uploaded_at || row.created_at || row.timestamp || "";
-  if (!actorRaw && !dtRaw) {
-    return `<div class="sa-audit-cell"><span class="sa-audit-date">—</span></div>`;
-  }
-  const actorText = actorRaw ? String(actorRaw).trim() : "System";
-  const dtText = dtRaw ? window.formatIstAuditDateTime(dtRaw) : "—";
-  return `
-    <div class="sa-audit-cell">
-      <span class="sa-audit-actor" title="${esc(actorText)}">${esc(actorText)}</span>
-      <span class="sa-audit-date" title="Modified Date (IST)">${esc(dtText)}</span>
-    </div>
-  `;
-};
-
-window.renderSuperadminAuditStrip = function(row, label = "Audit Record") {
-  if (!window.isCurrentUserSuperadmin() || !row) return "";
-  const actor =
-    row.modified_by_name ||
-    row.updated_by_name ||
-    row.created_by_name ||
-    row.created_by_user ||
-    row.cashier_name ||
-    (row.modified_by ? `User #${row.modified_by}` : (row.created_by ? `User #${row.created_by}` : "System"));
-  const dt = window.formatIstAuditDateTime(row.modified_at || row.updated_at || row.created_at);
-  return `
-    <div class="sa-audit-strip">
-      <span>🛡️ <strong>${esc(label)}:</strong> Modified by <strong>${esc(actor)}</strong></span>
-      <span>🕒 Modified Date: <strong>${esc(dt)}</strong></span>
-    </div>
-  `;
-};
-
-const SA_AUDIT_SKIP_TBODY_IDS = new Set([
-  "secLogsTableBody",
-  "secBlockedTableBody",
-  "srvEpTableBody",
-  "srvReqTableBody",
-  "srvDbTablesBody",
-  "srvTopIpsBody",
-  "saAuditLogsTableBody",
-  "cartTableBody",
-  "mpItemsTableBody",
-  "pSuppliersTableBody",
-  "invPreviewTbody",
-  "bcProductTableBody",
-  "processModalEmpList",
-  "reconcileTableBody"
-]);
-
-window.applySuperadminTableAuditColumn = function(targetTableOrTbody, rows, options = {}) {
-  try {
-    if (!window.isCurrentUserSuperadmin() || typeof document === "undefined") return;
-    const el = typeof targetTableOrTbody === "string"
-      ? (document.getElementById(targetTableOrTbody) || document.querySelector(targetTableOrTbody))
-      : targetTableOrTbody;
-    if (!el || typeof el.closest !== "function") return;
-
-    const table = el.tagName === "TABLE" ? el : el.closest("table");
-    if (!table || table.dataset?.skipSaAudit === "1") return;
-
-    const tbody = el.tagName === "TBODY" ? el : table.querySelector("tbody");
-    if (!tbody || (tbody.id && SA_AUDIT_SKIP_TBODY_IDS.has(tbody.id))) return;
-
-    const thead = table.querySelector("thead");
-    if (thead && !thead.querySelector("th.sa-audit-col")) {
-      const hdrRows = Array.from(thead.children).filter(r => r.tagName === "TR");
-      if (hdrRows.length > 0) {
-        const lastHdrRow = hdrRows[hdrRows.length - 1];
-        let targetHdrRow = lastHdrRow;
-        let insertBeforeTh = null;
-        let rowSpanVal = 1;
-
-        if (hdrRows.length > 1) {
-          const topHdrRow = hdrRows[0];
-          const topLastTh = topHdrRow.lastElementChild;
-          if (topLastTh && topLastTh.rowSpan > 1 && /^(actions?|act\.?)$/i.test((topLastTh.textContent || "").replace(/[^\w\s]/g, "").trim())) {
-            targetHdrRow = topHdrRow;
-            insertBeforeTh = topLastTh;
-            rowSpanVal = hdrRows.length;
-          } else {
-            if (topLastTh) topLastTh.colSpan = (topLastTh.colSpan || 1) + 1;
-            const subLast = lastHdrRow.lastElementChild;
-            if (subLast && /^(actions?|act\.?)$/i.test((subLast.textContent || "").replace(/[^\w\s]/g, "").trim())) {
-              insertBeforeTh = subLast;
-            }
-          }
-        } else {
-          const lastTh = lastHdrRow.lastElementChild;
-          if (lastTh && /^(actions?|act\.?)$/i.test((lastTh.textContent || "").replace(/[^\w\s]/g, "").trim())) {
-            insertBeforeTh = lastTh;
-          }
-        }
-
-        const beforeAction = Boolean(insertBeforeTh) && !options.appendAtEnd;
-        table.dataset.saAuditBeforeAction = beforeAction ? "1" : "0";
-
-        const colgroup = table.querySelector("colgroup");
-        if (colgroup && !colgroup.querySelector("col.sa-audit-col-spec")) {
-          const colEl = document.createElement("col");
-          colEl.className = "sa-audit-col-spec";
-          colEl.style.width = "155px";
-          if (beforeAction && colgroup.lastElementChild) {
-            colgroup.insertBefore(colEl, colgroup.lastElementChild);
-          } else {
-            colgroup.appendChild(colEl);
-          }
-        }
-
-        const th = document.createElement("th");
-        th.className = "sa-audit-col" + (options.noPrint ? " no-print" : "");
-        th.textContent = "Modified By / Date";
-        if (rowSpanVal > 1) th.rowSpan = rowSpanVal;
-        if (beforeAction && insertBeforeTh) {
-          targetHdrRow.insertBefore(th, insertBeforeTh);
-        } else {
-          targetHdrRow.appendChild(th);
-        }
-      }
-    }
-
-    let totalCols = 0;
-    if (thead) {
-      const topRow = Array.from(thead.children).find(r => r.tagName === "TR");
-      if (topRow) {
-        totalCols = Array.from(topRow.children).reduce((s, c) => s + (c.colSpan || 1), 0);
-      }
-    }
-
-    const tfoot = table.querySelector("tfoot");
-    if (tfoot && !tfoot.dataset.saAuditTfoot) {
-      tfoot.dataset.saAuditTfoot = "1";
-      Array.from(tfoot.children).filter(r => r.tagName === "TR").forEach(tr => {
-        const lastTd = tr.lastElementChild;
-        if (lastTd && lastTd.colSpan > 1) {
-          lastTd.colSpan += 1;
-        } else {
-          const spacer = document.createElement("td");
-          spacer.className = "sa-audit-col" + (options.noPrint ? " no-print" : "");
-          if (table.dataset.saAuditBeforeAction === "1" && tr.lastElementChild) {
-            tr.insertBefore(spacer, tr.lastElementChild);
-          } else {
-            tr.appendChild(spacer);
-          }
-        }
-      });
-    }
-
-    const beforeAction = table.dataset.saAuditBeforeAction === "1";
-    const itemsList = Array.isArray(rows) ? rows : [];
-    const trList = Array.from(tbody.children).filter(r => r.tagName === "TR");
-    let itemIdx = 0;
-
-    trList.forEach(tr => {
-      const children = Array.from(tr.children);
-      const isColspanRow = children.length === 1 && (children[0].colSpan || 1) >= 2;
-      const isSubRow = tr.classList.contains("bill-accordion-row") || tr.dataset.subrow === "1" || isColspanRow;
-
-      if (isSubRow) {
-        if (children.length === 1 && children[0].colSpan > 1 && children[0].colSpan < 100 && totalCols > children[0].colSpan) {
-          children[0].colSpan = totalCols;
-        }
-        return;
-      }
-
-      if (options.skipRows) return;
-      const rowData = itemsList[itemIdx++] || null;
-      if (children.some(td => td.classList.contains("sa-audit-col"))) return;
-
-      const td = document.createElement("td");
-      td.className = "sa-audit-col" + (options.noPrint ? " no-print" : "");
-      td.innerHTML = window.formatSuperadminAuditCellHtml(rowData);
-      if (beforeAction && tr.lastElementChild) {
-        tr.insertBefore(td, tr.lastElementChild);
-      } else {
-        tr.appendChild(td);
-      }
-    });
-  } catch (_) {}
-};
-
 window.renderPaginatedTable = function(optionsOrData, argRenderRow, argPageSize, argTbody, argPagContainer, argInfoContainer, argCurrentPage) {
   let opts = {};
   if (Array.isArray(optionsOrData)) {
@@ -731,9 +504,6 @@ window.renderPaginatedTable = function(optionsOrData, argRenderRow, argPageSize,
 
   if (totalItems === 0) {
     tbodyEl.innerHTML = `<tr><td colspan="100" style="text-align:center;padding:20px;color:var(--text3);">No records found.</td></tr>`;
-    if (typeof window.applySuperadminTableAuditColumn === "function") {
-      window.applySuperadminTableAuditColumn(tbodyEl, [], { skipRows: true });
-    }
     const pagEl = typeof paginationContainer === "string" ? document.getElementById(paginationContainer) || document.querySelector(paginationContainer) : paginationContainer;
     if (pagEl) pagEl.innerHTML = "";
     const infoEl = typeof infoContainer === "string" ? document.getElementById(infoContainer) || document.querySelector(infoContainer) : infoContainer;
@@ -742,9 +512,6 @@ window.renderPaginatedTable = function(optionsOrData, argRenderRow, argPageSize,
   }
 
   tbodyEl.innerHTML = pageItems.map((item, i) => renderRow(item, startIdx + i)).join("");
-  if (typeof window.applySuperadminTableAuditColumn === "function") {
-    window.applySuperadminTableAuditColumn(tbodyEl, pageItems);
-  }
 
   const infoEl = typeof infoContainer === "string" ? document.getElementById(infoContainer) || document.querySelector(infoContainer) : infoContainer;
   if (infoEl) {
@@ -875,9 +642,6 @@ window.createServerPagedTable = function(config = {}) {
     if (total === 0 || items.length === 0) {
       const emptyMarkup = typeof config.emptyHtml === "function" ? config.emptyHtml(meta) : config.emptyHtml;
       tbodyEl.innerHTML = emptyMarkup || `<tr><td colspan="100" style="text-align:center;padding:24px;color:var(--text3);">No records found.</td></tr>`;
-      if (typeof window.applySuperadminTableAuditColumn === "function") {
-        window.applySuperadminTableAuditColumn(tbodyEl, [], { skipRows: true });
-      }
       if (pagEl) pagEl.innerHTML = "";
       if (infoEl) infoEl.innerHTML = `<span style="font-size:12px;color:var(--text3);font-weight:500;">Showing 0 entries</span>`;
       if (typeof config.onRender === "function") config.onRender([], safePage, meta);
@@ -888,9 +652,6 @@ window.createServerPagedTable = function(config = {}) {
     const endIdx = Math.min(total, startIdx + items.length);
 
     tbodyEl.innerHTML = items.map((item, i) => config.renderRow(item, startIdx + i, meta)).join("");
-    if (typeof window.applySuperadminTableAuditColumn === "function") {
-      window.applySuperadminTableAuditColumn(tbodyEl, items, config.auditOptions || {});
-    }
 
     if (infoEl) {
       infoEl.innerHTML = `<span style="font-size:12px;color:var(--text3);font-weight:500;">Showing <strong>${startIdx + 1}</strong> to <strong>${endIdx}</strong> of <strong>${total}</strong> entries</span>`;
@@ -1728,7 +1489,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261215_v7";
+const ERP_MODULE_VERSION = "20261212_v6";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

@@ -1,7 +1,6 @@
 const { getSQL } = require("./db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
 const { getInspenoxGmailConfig } = require("./securityMonitor");
-const { ensureAuditColumnsForTables } = require("./auditTrail");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
@@ -43,7 +42,6 @@ async function ensureSettingsTables(sql) {
     `;
     await sql`ALTER TABLE password_reset_otps ADD COLUMN IF NOT EXISTS attempts INT DEFAULT 0;`;
     await sql`CREATE INDEX IF NOT EXISTS idx_reset_otps_user ON password_reset_otps(user_id, otp_code, is_used);`;
-    await ensureAuditColumnsForTables(sql, "settings_users", ["users", "employees"]);
   } catch (_) {}
 }
 
@@ -183,7 +181,6 @@ async function handleSettings(req, res) {
       const rows = await sql`
         SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
                u.employee_id, u.is_active, u.created_at, u.last_login_at,
-               u.modified_by, u.modified_by_name, COALESCE(u.modified_at, u.created_at) as modified_at,
                c.name as company_name, c.gstin as company_gstin, c.logo_data as company_logo
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
@@ -257,7 +254,6 @@ async function handleSettings(req, res) {
               email = COALESCE(${cleanEmail}, email),
               phone = COALESCE(${cleanPhone}, phone)
             WHERE id = ${user.employee_id}
-            RETURNING id
           `;
         } catch (_) {}
       }
@@ -382,7 +378,7 @@ async function handleSettings(req, res) {
 
       // Hash password and update user
       const hash = await bcrypt.hash(new_password, 10);
-      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${user.id} RETURNING id`;
+      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${user.id}`;
 
       // Mark OTP as used
       await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
@@ -437,7 +433,6 @@ async function handleSettings(req, res) {
       const rows = await sql`
         SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
                u.employee_id, u.is_active, u.created_at, u.last_login_at,
-               u.modified_by, u.modified_by_name, COALESCE(u.modified_at, u.created_at) as modified_at,
                c.name as company_name, c.gstin as company_gstin
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
@@ -536,7 +531,7 @@ async function handleSettings(req, res) {
       }
 
       const hash = await bcrypt.hash(new_password, 10);
-      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${targetId} RETURNING id`;
+      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${targetId}`;
 
       return res.status(200).json({
         success: true,

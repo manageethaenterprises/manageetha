@@ -8,7 +8,6 @@ const {
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -149,7 +148,6 @@ async function ensurePayrollSchema(sql) {
     await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS outstanding NUMERIC(15,2) DEFAULT 0;`;
     await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS repayment_status VARCHAR(20) DEFAULT 'active';`;
     await sql`ALTER TABLE employee_advances ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(50);`;
-    await ensureAuditColumnsForTables(sql, "payroll", MODULE_AUDIT_TABLES.payroll);
     payrollSchemaEnsured = true;
   } catch (e) {
     console.warn("Payroll table migration warning:", e.message);
@@ -235,10 +233,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             COALESCE(p.absent_days, 0) as absent_days,
             COALESCE(p.leave_days, 0) as leave_days,
             COALESCE(p.paid_leave_days, 0) as paid_leave_days,
-            COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days,
-            COALESCE(p.modified_by, e.modified_by) as modified_by,
-            COALESCE(p.modified_by_name, e.modified_by_name) as modified_by_name,
-            COALESCE(p.modified_at, p.updated_at, e.modified_at, e.created_at) as modified_at
+            COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days
           FROM employees e
           LEFT JOIN payroll p ON (p.employee_id = e.id AND (p.month = ${month} OR p.month_year = ${month}))
           LEFT JOIN (
@@ -314,10 +309,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             COALESCE(p.absent_days, 0) as absent_days,
             COALESCE(p.leave_days, 0) as leave_days,
             COALESCE(p.paid_leave_days, 0) as paid_leave_days,
-            COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days,
-            COALESCE(p.modified_by, e.modified_by) as modified_by,
-            COALESCE(p.modified_by_name, e.modified_by_name) as modified_by_name,
-            COALESCE(p.modified_at, p.updated_at, e.modified_at, e.created_at) as modified_at
+            COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days
           FROM employees e
           LEFT JOIN payroll p ON (p.employee_id = e.id AND (p.month = ${month} OR p.month_year = ${month}))
           LEFT JOIN (
@@ -888,7 +880,6 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
                   repayment_status = ${nextStatus},
                   updated_at = NOW()
                 WHERE id = ${adv.id}
-                RETURNING id
               `;
               const rNum = 'DED-' + (targetMonth || 'ADJ') + '-' + Math.floor(1000 + Math.random() * 9000);
               try {
@@ -918,7 +909,6 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           await sql`
             UPDATE employees SET basic_salary = ${basic}, updated_at = NOW()
             WHERE id = ${empIdVal}
-            RETURNING id
           `;
         } catch (eErr) {
           console.warn("Update employee basic_salary warning:", eErr.message);
@@ -949,7 +939,6 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           payment_mode = ${payment_mode || 'bank_transfer'},
           transaction_ref = ${transaction_ref || null}
         WHERE id = ANY(${payroll_ids})
-        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: `${payroll_ids.length} salaries marked as Paid` });
@@ -1149,7 +1138,6 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       await sql`
         UPDATE employee_advances SET repayment_status = 'cancelled', updated_at = NOW()
         WHERE id = ${parseInt(advance_id)}
-        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: "Advance status marked as Cancelled" });

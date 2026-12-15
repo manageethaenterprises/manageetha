@@ -154,11 +154,7 @@ module.exports = withRequestMonitor("auth", async function handler(req, res) {
 
       // Update last login
       await ensureUsersLogoutCol(sql);
-      await sql`
-        UPDATE users
-        SET last_login_at = NOW(), last_logout_at = NULL
-        WHERE id = ${user.id}
-      `;
+      await sql`UPDATE users SET last_login_at = NOW(), last_logout_at = NULL WHERE id = ${user.id}`;
 
 function getISTDate(d = new Date()) {
   return d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -198,20 +194,11 @@ function getISTTime(d = new Date()) {
             status = "late";
           }
 
-          const loginActorName = user.full_name && user.full_name.toLowerCase() !== String(user.username || "").toLowerCase()
-            ? `${user.full_name} (${user.username})`.slice(0, 145)
-            : (user.full_name || user.username || "system");
           await sql`
-            INSERT INTO attendance (company_id, employee_id, date, login_time, status, marked_by, modified_by, modified_by_name, modified_at)
-            VALUES (${user.company_id}, ${user.employee_id}, ${today}, ${loginTime}, ${status}, ${user.id}, ${user.id}, ${loginActorName}, NOW())
+            INSERT INTO attendance (company_id, employee_id, date, login_time, status, marked_by)
+            VALUES (${user.company_id}, ${user.employee_id}, ${today}, ${loginTime}, ${status}, ${user.id})
             ON CONFLICT (company_id, employee_id, date) DO NOTHING
-          `.catch(async () => {
-            await sql`
-              INSERT INTO attendance (company_id, employee_id, date, login_time, status, marked_by)
-              VALUES (${user.company_id}, ${user.employee_id}, ${today}, ${loginTime}, ${status}, ${user.id})
-              ON CONFLICT (company_id, employee_id, date) DO NOTHING
-            `;
-          });
+          `;
         }
       }
 
@@ -219,7 +206,6 @@ function getISTTime(d = new Date()) {
       const tokenPayload = {
         id: user.id,
         username: user.username,
-        full_name: user.full_name || user.username,
         role: user.role,
         company_id: user.company_id,
         employee_id: user.employee_id,

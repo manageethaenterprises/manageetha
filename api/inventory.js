@@ -16,7 +16,6 @@ const {
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -1367,7 +1366,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
             WHERE s.company_id IS NULL AND pr.supplier_id = s.id AND pr.company_id IS NOT NULL
           `.catch(() => {})
         ]);
-        await ensureAuditColumnsForTables(sql, "inventory", MODULE_AUDIT_TABLES.inventory);
 
         inventoryBootSchemaDone = true;
       } catch (e) { }
@@ -1409,7 +1407,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
                s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
                s.created_at, s.source_parent_supplier_id,
-               s.modified_by, s.modified_by_name, COALESCE(s.modified_at, s.created_at) as modified_at,
                (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
                c.name as company_name,
                c.parent_company_id as company_parent_id,
@@ -1559,7 +1556,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           ${safeNum(opening_balance)}, ${opening_balance_type || 'payable'}, ${opening_balance_date || null}, ${opening_balance_notes ? opening_balance_notes.trim() : null}, ${supDocCheck.value},
           ${isShared}, ${inhouseFlag}, ${srcParentSupId}
         )
-        RETURNING id, company_id, supplier_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, designation, phone, email, supply_state, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, is_inhouse, source_parent_supplier_id, is_active, created_at, modified_by, modified_by_name, modified_at
+        RETURNING id, company_id, supplier_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, designation, phone, email, supply_state, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, is_inhouse, source_parent_supplier_id, is_active, created_at
       `;
       return res.status(200).json({ success: true, supplier: newSup[0], message: "Supplier registered successfully!" });
     }
@@ -1623,7 +1620,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
             share_across_branches = CASE WHEN ${hasShareFlag} THEN ${isShared} ELSE COALESCE(share_across_branches, true) END,
             is_inhouse = CASE WHEN ${hasInhouseFlag} THEN ${inhouseFlag} ELSE COALESCE(is_inhouse, false) END
         WHERE id = ${supId}
-        RETURNING id, company_id, supplier_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, designation, phone, email, supply_state, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, is_inhouse, source_parent_supplier_id, is_active, created_at, modified_by, modified_by_name, modified_at
+        RETURNING id, company_id, supplier_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, designation, phone, email, supply_state, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, is_inhouse, source_parent_supplier_id, is_active, created_at
       `;
       return res.status(200).json({ success: true, supplier: updated[0], message: "Supplier updated successfully!" });
     }
@@ -1689,7 +1686,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         SELECT el.id, el.company_id, el.entity_type, el.entity_id, el.post_date, el.document_no,
                el.entry_type, el.narration, el.debit, el.credit, el.payment_mode, el.bank_name,
                el.reference_id, el.created_by, el.created_at,
-               el.modified_by, el.modified_by_name, COALESCE(el.modified_at, el.created_at) as modified_at,
                (el.attachments_json IS NOT NULL AND octet_length(el.attachments_json) > 10) as has_attachments,
                u.username as created_by_name
         FROM entity_ledger el
@@ -1710,9 +1706,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         bank_name: e.bank_name || '',
         has_attachments: Boolean(e.has_attachments),
         is_manual: true,
-        modified_by: e.modified_by || e.created_by || null,
-        modified_by_name: e.modified_by_name || e.created_by_name || null,
-        modified_at: e.modified_at || e.created_at,
         created_at: e.created_at
       }))];
 
@@ -1723,8 +1716,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         if (entityType === "supplier") {
           try {
             const purRows = await sql`
-              SELECT p.id, p.purchase_date, p.purchase_invoice_no, p.bill_number, p.grand_total, p.total_amount, p.created_at,
-                     p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at
+              SELECT p.id, p.purchase_date, p.purchase_invoice_no, p.bill_number, p.grand_total, p.total_amount, p.created_at
               FROM purchases p
               WHERE p.supplier_id = ${entityId}
               ORDER BY p.purchase_date ASC, p.id ASC
@@ -1743,9 +1735,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                 payment_mode: '',
                 bank_name: '',
                 is_manual: false,
-                modified_by: p.modified_by || null,
-                modified_by_name: p.modified_by_name || null,
-                modified_at: p.modified_at || p.created_at,
                 created_at: p.created_at
               });
             }
@@ -1753,8 +1742,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
           try {
             const expRows = await sql`
-              SELECT e.id, e.expense_date, e.receipt_number, e.amount, e.payment_mode, e.notes, e.created_at,
-                     e.modified_by, e.modified_by_name, COALESCE(e.modified_at, e.created_at) as modified_at
+              SELECT e.id, e.expense_date, e.receipt_number, e.amount, e.payment_mode, e.notes, e.created_at
               FROM expenses e
               WHERE (
                 LOWER(TRIM(COALESCE(e.dealer_receiver, ''))) = LOWER(TRIM(${entity.legal_name}))
@@ -1778,9 +1766,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                 payment_mode: e.payment_mode || 'Bank Transfer',
                 bank_name: '',
                 is_manual: false,
-                modified_by: e.modified_by || null,
-                modified_by_name: e.modified_by_name || null,
-                modified_at: e.modified_at || e.created_at,
                 created_at: e.created_at
               });
             }
@@ -1788,8 +1773,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         } else if (entityType === "dealer") {
           try {
             const saleRows = await sql`
-              SELECT s.id, s.invoice_date, s.sale_date, s.invoice_number, s.challan_number, s.grand_total, s.total_amount, s.paid_amount, s.payment_mode, s.created_at,
-                     s.modified_by, s.modified_by_name, COALESCE(s.modified_at, s.created_at) as modified_at
+              SELECT s.id, s.invoice_date, s.sale_date, s.invoice_number, s.challan_number, s.grand_total, s.total_amount, s.paid_amount, s.payment_mode, s.created_at
               FROM sales s
               WHERE s.dealer_id = ${entityId}
                  OR LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(${entity.legal_name}))
@@ -1811,9 +1795,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                 payment_mode: '',
                 bank_name: '',
                 is_manual: false,
-                modified_by: s.modified_by || null,
-                modified_by_name: s.modified_by_name || null,
-                modified_at: s.modified_at || s.created_at,
                 created_at: s.created_at
               });
               if (parseFloat(s.paid_amount || 0) > 0) {
@@ -1828,9 +1809,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                   payment_mode: s.payment_mode || 'Bank',
                   bank_name: '',
                   is_manual: false,
-                  modified_by: s.modified_by || null,
-                  modified_by_name: s.modified_by_name || null,
-                  modified_at: s.modified_at || s.created_at,
                   created_at: s.created_at
                 });
               }
@@ -2043,7 +2021,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
             opening_balance_date = ${opDate},
             account_code = COALESCE(${accCode}, account_code)
           WHERE id = ${eId}
-          RETURNING id
         `;
       } else {
         await sql`
@@ -2053,7 +2030,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
             opening_balance_date = ${opDate},
             account_code = COALESCE(${accCode}, account_code)
           WHERE id = ${eId}
-          RETURNING id
         `;
       }
 
@@ -2693,8 +2669,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
       const rows = await sql`
         SELECT p.id, p.company_id, p.sku, p.name, p.brand, p.model, p.serial_no, p.hsn_sac,
-               p.current_stock, p.selling_rate, p.mrp, p.created_at, p.modified_by, p.modified_by_name,
-               COALESCE(p.modified_at, p.created_at) as modified_at, c.name AS company_name
+               p.current_stock, p.selling_rate, p.mrp, p.created_at, c.name AS company_name
         FROM products p
         LEFT JOIN companies c ON p.company_id = c.id
         WHERE p.is_active = false
@@ -3085,8 +3060,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
                t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
                t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
-               t.status, t.created_at, t.modified_by, t.modified_by_name,
-               COALESCE(t.modified_at, t.created_at) as modified_at,
+               t.status, t.created_at,
                t.transfer_number as transfer_code,
                t.vehicle_details as vehicle_no,
                t.driver_info as driver_name,
@@ -4314,7 +4288,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-               p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
                (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                v.legal_name as supplier_name,
                v.trade_name as supplier_trade_name,
@@ -4528,7 +4501,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-               p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
                (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
         FROM purchases p
@@ -4621,7 +4593,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           pending_amount = ${newPending},
           payment_status = ${newStatus}
         WHERE id = ${purId}
-        RETURNING id
       `;
 
       let vName = "Supplier Payment";
@@ -4640,7 +4611,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           ${payAmt}, ${payment_mode || 'bank'}, ${notes || `Payment towards Purchase Bill #${p.purchase_invoice_no || 'N/A'}`},
           ${'PAY-PUR-' + purId}, 'approved', ${user.id}
         )
-        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: `Payment of ₹${payAmt.toFixed(2)} recorded successfully!` });
@@ -4660,7 +4630,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           interest_frequency = ${freq},
           due_date = ${due_date || null}
         WHERE id = ${purId}
-        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: "Interest parameters updated successfully!" });
@@ -4676,7 +4645,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                  p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                  p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                  p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
                  (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
                  c.name as company_name
@@ -4693,7 +4661,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                  p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                  p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                  p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
                  (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
                  c.name as company_name
@@ -4742,7 +4709,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           ${payAmt}, ${payment_mode || 'bank'}, ${notes || `dealer Dues Payment for Bill #${pur.purchase_invoice_no || purId}`},
           ${'EXP-VD-PAY-' + purId}, 'approved', ${user.id}
         )
-        RETURNING id
       `;
 
       return res.status(200).json({ success: true, purchase: updated[0], message: `Payment of ₹${payAmt} recorded successfully!` });
@@ -4783,7 +4749,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const items = await sql`SELECT product_id, quantity FROM purchase_items WHERE purchase_id = ${recId}`;
       for (const item of items) {
         if (item.product_id && item.quantity) {
-          await sql`UPDATE products SET current_stock = GREATEST(0, current_stock - ${item.quantity}) WHERE id = ${item.product_id} RETURNING id`;
+          await sql`UPDATE products SET current_stock = GREATEST(0, current_stock - ${item.quantity}) WHERE id = ${item.product_id}`;
         }
       }
 
@@ -5032,7 +4998,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
               invoice_date = ${purchase_date ? new Date(purchase_date) : null},
               description = ${`Purchase Entry - Bill #${bill_no || 'N/A'}`}
             WHERE id = ${expExists[0].id}
-            RETURNING id
           `;
         } else {
           await sql`
@@ -5044,7 +5009,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
               ${paidAmt}, 'bank', ${`Purchase Entry - Bill #${bill_no || 'N/A'}`},
               ${expReceiptNum}, 'approved', ${user.id}
             )
-            RETURNING id
           `;
         }
       }
@@ -5293,7 +5257,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                  p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                  p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                  p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
                  (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name, c.name as company_name, u.username as created_by_name,
                  (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = p.id)::int as items_count

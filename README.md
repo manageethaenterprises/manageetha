@@ -1,517 +1,359 @@
-# 🏢 Business ERP — Enterprise Commercial & Dealership Management System
+# 🏢 Business ERP — Multi-Tenant Enterprise Management Platform
 
-> **All-in-One Cloud ERP for Commercial Machinery Dealerships, Retail & Wholesale, Workshops, Multi-Branch Inventory, and GST Accounting.**  
-> Engineered with the speed and modern simplicity of **Vyapar**, backed by the rigorous financial accuracy, ledgers, and audit trail of **Tally Prime**.
-
----
-
-## 📌 Executive Architecture & Scope
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│  PLATFORM CONTROL (Internal Onboarding & Multi-Tenant Organization Hosting)   │
-│  * Note: Superadmin access is strictly reserved for the system owner         │
-│    to onboard legal company entities, assign branch databases, and manage    │
-│    platform infrastructure. Not part of daily branch store operations.       │
-└──────────────────────────────────────┬───────────────────────────────────────┘
-                                       │
-                      ┌────────────────┴────────────────┐
-                      ▼                                 ▼
-         ┌─────────────────────────┐       ┌─────────────────────────┐
-         │ Geetha Enterprises      │       │ Manaswini Enterprises   │
-         │ Branch / Store Entity   │       │ Branch / Store Entity   │
-         └────────────┬────────────┘       └────────────┬────────────┘
-                      │                                 │
-     ═════════════════╪═════════════════════════════════╪═════════════════
-                      ▼ DAILY STORE OPERATIONS HIERARCHY ▼
-                      │
-     ┌────────────────┴────────────────────────────────────────────────┐
-     │ 👑 STORE ADMIN / GENERAL MANAGER (Branch Command & Operations)  │
-     └────────────────┬────────────────────────────────────────────────┘
-                      │
-         ┌────────────┼────────────┬────────────┬────────────┐
-         ▼            ▼            ▼            ▼            ▼
-    ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐
-    │💰 ACCOUNT│ │🛒 SALES  │ │📦 INVEN- │ │🔧 WORK-  │ │👥 HR &   │
-    │   ANT    │ │ & CASHIER│ │   TORY   │ │   SHOP   │ │ PAYROLL  │
-    └──────────┘ └──────────┘ └──────────┘ └──────────┘ └──────────┘
-```
-
-This Business ERP is an end-to-end cloud business management platform designed specifically for commercial machinery dealerships (tractors, power weeders, harvesters, brush cutters, sprayers), vehicle showrooms, spare parts distributors, and authorized equipment service centers.
+> **End-to-End Cloud ERP for Commercial Machinery Dealerships, Multi-Branch Retail/Wholesale, Workshops, Inventory, HR/Payroll, and GST Accounting.**  
+> Engineered for **Manaswini Enterprises & Geetha Enterprises** (`manageetha.in`), combining fast counter POS workflows with full multi-branch GST compliance, sequential ledger auditability, zero-build web deployment on Vercel, and Serverless PostgreSQL (Neon).
 
 ---
 
-## ⚖️ How Business ERP Compares to Vyapar & Tally Prime
+## 📑 Table of Contents
 
-| Feature / Capability | **Tally Prime** | **Vyapar** | **This Business ERP** |
-| :--- | :---: | :---: | :---: |
-| **Deployment Model** | Local Windows desktop install | Local / Hybrid Cloud app | **100% Zero-Install Cloud Web App (Any Device / Mobile / Tablet)** |
-| **Multi-Branch Live Sync** | Requires Tally.NET / Static IP | Cloud sync add-on | **Real-Time Live Sync Across Branches & Outlets** |
-| **Machine Chassis / Serial No. Tracking** | Complex Godown configuration | Basic text notes | **Native Chassis & Serial No. Tracking on DC & Invoices** |
-| **Dual Delivery Challan (DC) Workflow** | Manual Voucher type | Basic delivery note | **Dual-Copy Print (Original + Customer) with Inspection & Scheme Data** |
-| **Settlement Discounts (Flat ₹ & %)** | Manual Ledger adjustment | Simple discount | **Interactive Settlement Box with Instant Post-Discount GST Recalculation** |
-| **Cash Notes Denomination Counter** | Not available natively | Not available | **Built-in Currency Note Calculator (2000, 500, 200, 100, 50, 20, 10)** |
-| **Workshop Job Cards & Service Receipts** | Requires third-party TDL | Not supported | **Dedicated Service Module (Free Warranty Coupons, Spares, Labor Charges)** |
-| **Department Subsidy Schemes** | Custom ledger workarounds | Not supported | **Government Agriculture Scheme Application & Subsidy Grand Total Override** |
-| **HR, Attendance & Automated Payroll** | Separate Tally Payroll module | Not supported | **Integrated Attendance, Leave Quotas, Advance Deductions & Payslips** |
-| **Cashier / Mechanic Daily Tasks** | Not supported | Not supported | **Role-Specific Daily Task Checklists & Operational Guardrails** |
-| **Minimum Selling Price Protection** | Custom script needed | Not available | **Automatic Purchase Cost Floor Alert to Protect Profit Margins** |
-
----
-
-## 👥 Role-Based Scope of Work & Responsibilities
-
-The ERP enforces strict role-based access control (RBAC). Below is the comprehensive scope of responsibilities for every role from **Store Admin** down through all operational departments:
-
-```
-                                  ┌─────────────────────────────┐
-                                  │   STORE ADMIN / PROPRIETOR  │
-                                  └──────────────┬──────────────┘
-                                                 │
-            ┌────────────────────┬───────────────┴───────────────┬────────────────────┐
-            │                    │                               │                    │
-            ▼                    ▼                               ▼                    ▼
-   ┌──────────────────┐ ┌──────────────────┐           ┌──────────────────┐ ┌──────────────────┐
-   │    ACCOUNTANT    │ │ SALES & CASHIER  │           │INVENTORY MANAGER │ │ SERVICE MANAGER  │
-   │  Ledgers & Audit │ │ Billing & Invoices│          │ Stocks & Spares  │ │ Workshop & Claims│
-   └──────────────────┘ └──────────────────┘           └──────────────────┘ └──────────────────┘
-            │                                                                         │
-            ▼                                                                         ▼
-   ┌──────────────────┐                                                        ┌──────────────────┐
-   │   HR & PAYROLL   │                                                        │ WORKSHOP STAFF   │
-   │Staff & Incentives│                                                        │Mechanics & Techs │
-   └──────────────────┘                                                        └──────────────────┘
-```
+1. [High-Level System Architecture](#-high-level-system-architecture)
+2. [Technology Stack](#-technology-stack)
+3. [Repository & Directory Structure](#-repository--directory-structure)
+4. [Core Architectural Patterns](#-core-architectural-patterns)
+   - [Multi-Tenant Company Family & Branch Isolation](#1-multi-tenant-company-family--branch-isolation)
+   - [RBAC, Sidebar Menu Sync & User Overrides](#2-rbac-sidebar-menu-sync--user-overrides)
+   - [Vercel 12-Function Routing & Local Parity](#3-vercel-12-function-routing--local-parity)
+   - [Server-Side Pagination with 1-Page Lookahead](#4-server-side-pagination-with-1-page-lookahead)
+   - [Security, Request Telemetry & Upload Defense](#5-security-request-telemetry--upload-defense)
+5. [API Structure & Endpoint Reference](#-api-structure--endpoint-reference)
+   - [URL Rewrites & Serverless Modules](#url-rewrites--serverless-modules)
+   - [Endpoint Catalog by Service](#endpoint-catalog-by-service)
+6. [Database Schema Architecture](#-database-schema-architecture)
+7. [Functional Roles & Core Business Workflows](#-functional-roles--core-business-workflows)
+8. [Local Development & Deployment](#-local-development--deployment)
 
 ---
 
-### 1. 👑 Store Admin (Branch Manager / Proprietor / General Manager)
-The **Store Admin** has complete operational custody and supervisory control over the assigned branch/company.
-
-* **Primary Responsibilities**:
-  * Oversees day-to-day business operations across Sales, Workshop, Inventory, and Accounts.
-  * Supervises daily cash drawer closing and bank deposit reconciliation.
-  * Reviews and authorizes special customer discounts beyond cashier limits.
-  * Grants Delivery Challan (DC) issuance override when pending balance exceeds the standard ₹10,000 threshold.
-  * Configures annual employee leave quotas (Casual Leave, Sick Leave, Earned Leave) and approves leave requests.
-  * Authorizes monthly payroll processing and releases staff sales incentives.
-  * Approves inter-branch stock requisitions and high-value purchase orders.
-* **Scope of Work**:
-  * Access to all branch submodules and analytical management dashboards.
-  * Exclusive rights to unlock locked machinery serial numbers or cancel faulty invoices.
-  * Ensures compliance with local GST rules, E-way bill requirements, and warranty claim regulations.
-
----
-
-### 2. 📊 Accountant / Financial Officer
-The **Accountant** governs the financial integrity, ledgers, tax filings, and liquidity of the business.
-
-* **Primary Responsibilities**:
-  * **Daybook & Cash Drawer**: Daily verification of all cash, UPI, bank, and finance receipts against cashier counter logs.
-  * **Set & Monitor Capital**: Records initial capital injections, partner additions, and working capital accounts.
-  * **Operating Expenses Ledger**: Tracks overhead expenses (shop rent, electricity, freight, transport, printing, staff tea/refreshments, machinery repairs).
-  * **Loans & Contra Entries**: Logs inter-account bank transfers, bank cash withdrawals, cash deposits, partner loans, and EMI payments.
-  * **Assets & Liabilities Ledger**: Manages fixed asset registers (workshop machinery, tools, commercial delivery vehicles, office computers) and tracks long-term liabilities.
-  * **Taxation & GSTR Compliance**: Generates GSTR-1 outward supply summaries, GSTR-3B tax liability summaries, and HSN-wise tax reports for monthly/quarterly filings.
-  * **Auditor Reports**: Exports clean Excel/PDF ledgers for chartered accountants and tax auditors.
-* **Scope of Work**:
-  * Manages bank accounts, IFSC mappings, and bank reconciliation statements (BRS).
-  * Validates supplier purchase payments against goods received notes (GRN).
-  * Reconciles outstanding customer credit balances and enforces credit settlement limits.
-
----
-
-### 3. 🛒 Sales Manager, Cashier & Counter Sales Executive
-The **Sales Team** drives the counter commerce, machine bookings, delivery, and payment collections.
-
-* **Primary Responsibilities**:
-  * **Point of Sale (POS) Billing**: Rapid billing for retail machinery, implement equipment, and walk-in counter customers.
-  * **Quotation & Estimate Generation**: Creates official stamped quotations for farmers, commercial contractors, and sub-dealers with 1-click conversion into sales orders.
-  * **Multi-Mode Payment Settlement**: Accepts payments across multiple channels:
-    * Cash (with mandatory denomination breakdown).
-    * UPI / QR Code (with mandatory UTR tracking).
-    * Bank NEFT / RTGS / Cheque / DD (with instrument number and bank account tagging).
-    * Commercial Finance (Bajaj Finance, TVS Credit, Cholamandalam with loan account tracking).
-    * Split Payment (combining Cash + UPI + Bank in a single transaction).
-  * **Settlement Discounts**: Applies settlement discounts in flat Rupees (`₹`) or Percentage (`%`) with instant real-time GST recalculation.
-  * **Delivery Challan (DC) Issuance**: Prepares official dual-copy Delivery Challans (Original + Customer copy) capturing vehicle number, driver details, and mandatory machine chassis/serial numbers.
-  * **GST Tax Invoicing**: Raises finalized Tax Invoices with sequential GST invoice numbers, HSN summaries, and scan-ready barcode SVG tags.
-  * **Subsidy Scheme Processing**: Manages Department Subsidy Scheme orders (Agriculture Department, Horticulture Schemes) linking farmer application numbers.
-  * **Sales Returns**: Processes customer returns with credit adjustments or cash refund vouchers.
-* **Scope of Work**:
-  * Cash notes counting and reconciliation at the end of each shift.
-  * Ensures serial numbers on physical machinery match the Delivery Challan before customer departure.
-
----
-
-### 4. 📦 Inventory Controller & Warehouse In-Charge
-The **Inventory Team** maintains warehouse accuracy, procurement, stock movements, and minimum stock levels.
-
-* **Primary Responsibilities**:
-  * **Supplier Directory**: Maintains vendor masters, manufacturer contact details, GSTIN, and credit terms.
-  * **Purchase Orders (PO)**: Generates automated stock reorder requisitions based on low-stock thresholds.
-  * **Purchase / Inward Stock Receipts (GRN)**: Logs goods inward with purchase invoice numbers, taxable rates, GST slabs, and freight expenses.
-  * **Chassis & Serial Number Inward**: Registers individual machine serial/chassis numbers during stock receipt to ensure end-to-end traceability.
-  * **Transport Between Branches**: Initiates and receives stock transfers between branch locations with transit status and delivery tracking.
-  * **Price Protection**: Monitors purchase cost floors and prevents counter sales below procurement cost (`totalMinCost` protection).
-  * **HSN / SAC Master**: Maintains HSN codes (e.g., 8432 for agricultural machinery, 8708 for parts) and maps applicable GST tax slabs (0%, 5%, 12%, 18%, 28%).
-* **Scope of Work**:
-  * Periodic physical stock audits and reconciliation against system balances.
-  * Tracks damaged, returned, or dead inventory.
-
----
-
-### 5. 🔧 Service Manager, Workshop Technicians & Mechanics
-The **Workshop & Service Team** handles post-sale equipment assembly, customer servicing, OEM warranty claims, and repairs.
-
-* **Primary Responsibilities**:
-  * **Vehicle / Equipment Service Intake ("Get Details")**: Looks up past sales records by customer phone or machine chassis number to verify service history.
-  * **Warranty Services & OEM Coupons**: Processes authorized manufacturer free service coupons (1st Service, 2nd Service, 3rd Service) for tractors, weeders, and power equipment.
-  * **Paid Services & Repair Work Orders**: Creates service tickets for out-of-warranty machines, diagnosing mechanical issues and documenting customer complaints.
-  * **Spare Parts Consumption**: Issues spare parts (engine oil, filters, blades, belts, spark plugs) directly onto the service ticket from live inventory.
-  * **Labor Charges & Job Cards**: Logs technician labor hours and diagnostic charges.
-  * **Official Service Receipts**: Prints itemized GST service receipts showing labor, parts consumed, and technician remarks.
-  * **Warranty Replacement Workflow**: Logs defective OEM components, submits warranty replacement claims, and issues replacement parts to customers without double-charging.
-  * **Mechanics & Staff Roster**: Assigns mechanics to jobs and tracks daily service completion rates.
-* **Scope of Work**:
-  * Keeps workshop spare parts inventory organized and reconciled with the main warehouse.
-  * Ensures warranty replacement parts are returned to manufacturer supply depots.
-
----
-
-### 6. 👥 HR & Payroll Officer
-The **HR Officer** manages human resources, employee records, daily attendance, leave balances, and salary disbursement.
-
-* **Primary Responsibilities**:
-  * **Employee Directory**: Maintains complete employee profiles, Aadhaar/ID proof, emergency contacts, department, designation, and bank accounts.
-  * **Daily Attendance Management**: Tracks daily employee presence (Present, Absent, Half Day, On Leave) with automated monthly attendance summaries.
-  * **Leave Quota Administration**: Tracks annual leave allocations (Casual Leave, Sick Leave, Earned Leave) and approves/rejects leave applications.
-  * **Salary Advance Tracking**: Records interim salary advances given to staff during the month and automatically deducts them during monthly payroll.
-  * **Automated Salary Processing**: Computes net monthly pay based on:
-    $$\text{Net Pay} = (\text{Basic} + \text{HRA} + \text{Allowances}) \times \frac{\text{Present Days}}{\text{Working Days}} - \text{Advance Deductions} + \text{Sales Incentives}$$
-  * **Payslip Generation**: Generates official monthly salary slips with printable breakdowns.
-  * **Sales Incentive Release**: Audits lead-generation records for field sales staff and releases performance-based sales incentives.
-  * **Master CRM Directories**: Maintains master directories for Sub-Dealers, Registered Financers, and Enterprise Customers.
-* **Scope of Work**:
-  * Enforces company leave policies and ensures transparent salary computation.
-
----
-
-### 7. 📱 Marketing Executive
-The **Marketing Team** runs promotional outreach and customer retention campaigns.
-
-* **Primary Responsibilities**:
-  * **DLT-Compliant SMS Marketing**: Sends promotional SMS campaigns to registered customer databases for seasonal agricultural discount offers, service camps, and new machinery arrivals.
-  * **Email Campaigns**: Manages email newsletters, transactional invoice notifications, and seasonal greetings.
-  * **Customer Notification Logs**: Audits delivery reports for outgoing customer payment receipts and service reminders.
-* **Scope of Work**:
-  * Ensures compliance with Indian telecom DLT registration and template approvals.
-
----
-
-### 8. 👤 Standard Employee (Staff Self-Service Portal)
-Every employee in the organization has a dedicated self-service portal regardless of their department.
-
-* **Primary Responsibilities & Features**:
-  * **My Profile & Security**: Manages personal profile details and performs secure password resets using self-service **Email OTP Verification**.
-  * **Today Tasks**: Views daily assigned task checklists and marks completed activities.
-  * **Apply for Leave**: Submits leave requests with date range and reason; checks real-time remaining leave balance per leave category (CL, SL, EL).
-  * **View Payslips**: Reviews historical monthly salary slips and payment mode details.
-
----
-
-## 🛠️ Complete Functional Modules Breakdown
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                            BUSINESS ERP MODULE MATRIX                        │
-├─────────────────┬─────────────────┬─────────────────┬────────────────────────┤
-│ 🛒 SALES & POS  │ 📦 INVENTORY    │ 💰 ACCOUNTING   │ 🔧 WORKSHOP & SERVICE  │
-├─────────────────┼─────────────────┼─────────────────┼────────────────────────┤
-│ • POS Billing   │ • Suppliers     │ • Set Capital   │ • Service Intake       │
-│ • Quotations    │ • Stock Receipt │ • Loans/Contra  │ • Warranty Coupons     │
-│ • Delivery (DC) │ • Multi-Branch  │ • Expenses      │ • Paid Services        │
-│ • Tax Invoices  │ • Min Cost Guard│ • Daybook       │ • Spares Consumption   │
-│ • Returns       │ • HSN Master    │ • Audit Reports │ • Warranty Replacement │
-├─────────────────┼─────────────────┼─────────────────┼────────────────────────┤
-│ 👥 HR & PAYROLL │ 📱 MARKETING    │ 📋 TODAY TASKS  │ ⚙️ GENERAL SETTINGS    │
-├─────────────────┼─────────────────┼─────────────────┼────────────────────────┤
-│ • Employee DB   │ • SMS (DLT)     │ • Daily Task Log│ • Profile & Security   │
-│ • Attendance    │ • Email / SMTP  │ • Status Monitor│ • Email OTP Password   │
-│ • Leave Quotas  │ • Broadcasts    │ • Role Checklists│ • Company Letterhead   │
-│ • Salary Slips  │ • Delivery Logs │ • Action Items  │ • Terms & Conditions   │
-└─────────────────┴─────────────────┴─────────────────┴────────────────────────┘
-```
-
----
-
-### 🛒 Module 1: Sales, Quotations & GST Billing
-
-1. **POS Counter Billing**:
-   * Instant item search by SKU, product name, model, or barcode scan.
-   * Auto-populates Selling Price, MRP, HSN, and GST slab.
-   * Enforces minimum purchase cost protection (`totalMinCost`) so items cannot be sold at an inadvertent loss.
-2. **Denominations Calculator**:
-   * Dedicated denomination breakdown table counting physical currency notes (₹2000, ₹500, ₹200, ₹100, ₹50, ₹20, ₹10).
-   * Verifies that the cash collected equals the entered cash payment amount.
-3. **Settlement Discounts (Flat ₹ & %)**:
-   * Supports overall billing discounts in either **Rupees (₹)** or **Percentage (%)**.
-   * Real-time dynamic recalculation adjusts taxable amount and GST totals proportionally so tax ledgers match rupee-for-rupee:
-     $$\text{Adj. Taxable} = \text{Taxable} \times \frac{\text{Discounted Grand}}{\text{Original Grand}}$$
-     $$\text{Adj. GST} = \text{Tax} \times \frac{\text{Discounted Grand}}{\text{Original Grand}}$$
-4. **Delivery Challans (DC)**:
-   * Dual-copy printed delivery document (Original Office Copy + Customer Gate Pass).
-   * Tracks customer name, phone, village, mandal, transporter name, and vehicle registration number.
-   * Captures individual machine **Chassis / Engine / Serial Numbers** ensuring clear chain of custody.
-   * **DC Issuance Security Guard**: Restricts standard staff from issuing a Delivery Challan if the customer's pending balance exceeds ₹10,000 without prior Tax Invoice generation, with role-based Superadmin override.
-5. **GST Tax Invoices**:
-   * Sequential, gap-free invoice numbering maintained across financial years.
-   * Formatted strictly as per Indian GST Tax Invoice guidelines.
-   * Includes complete HSN breakdown table with CGST, SGST, IGST split.
-   * Embeds official barcode SVG, dynamic website QR code, company bank details (A/c No, IFSC, Branch), and authorized signatory stamps.
-6. **Government / Agriculture Subsidy Scheme Invoices**:
-   * Dedicated support for Department Subsidy Schemes (Horticulture, Agriculture Department).
-   * Records scheme department name and farmer application number.
-   * Allows regulated Grand Total adjustment to match state department sanction orders.
-
----
-
-### 📦 Module 2: Multi-Branch Inventory & Warehousing
-
-1. **Multi-Location Stock**:
-   * Real-time visibility of physical stock quantities across all branch outlets and godowns.
-2. **Inward Stock Receipts (GRN)**:
-   * Logs supplier consignments with PO reference, invoice date, purchase rate excluding tax, transport expenses, and GST rate.
-   * Registers chassis and serial numbers upon receipt for complete traceability.
-3. **Transport Between Branches**:
-   * Inter-branch stock transfer vouchers with dispatch vehicle details and receiving confirmation.
-4. **HSN Master & Tax Slabs**:
-   * Central catalog mapping 8-digit HSN codes to GST slabs.
-   * Standardizes tax calculations across all products and spare parts.
-
----
-
-### 💰 Module 3: Accounting, Ledgers & Financial Statements
-
-1. **Capital & Partner Accounts**:
-   * Records initial business capital and capital infusions by proprietors/partners.
-2. **Cash Book & Bank Accounts**:
-   * Multiple bank account ledgers (SBI, HDFC, ICICI, etc.) with live balance tracking.
-3. **Operating Expenses Ledger**:
-   * Categorized expenditure tracking (Rent, Electricity, Freight, Salaries, Fuel, Tea/Snacks, Printing).
-   * Daily and monthly expense analytics.
-4. **Loans & Contra Vouchers**:
-   * Records bank cash deposits (Cash $\rightarrow$ Bank) and cash withdrawals (Bank $\rightarrow$ Cash).
-   * Manages commercial equipment loans, financier disbursements, and EMI repayments.
-5. **Assets & Liabilities Ledger**:
-   * Tracks tangible fixed assets, accumulated depreciation, current liabilities, and supplier payables.
-6. **Auditor & Tax Reports**:
-   * GSTR-1 outward supply register.
-   * GSTR-3B monthly tax summary.
-   * Profit & Loss statement and Balance Sheet summaries.
-   * One-click export to Microsoft Excel (`.xlsx`).
-
----
-
-### 🔧 Module 4: Workshop, Job Cards & Equipment Servicing
-
-1. **Service Ticket Intake ("Get Details")**:
-   * Quick vehicle/equipment lookup by customer phone number or machine chassis number.
-   * Pulls warranty status, sale date, and past service logs.
-2. **OEM Warranty Coupon Redemption**:
-   * Verifies and claims free service coupons (1st, 2nd, 3rd Free Service).
-   * Logs engine oil changes, air filter cleaning, and pre-delivery inspection (PDI) checklists.
-3. **Paid Services & Repair Receipts**:
-   * Records customer-reported machine faults, repair job cards, and mechanic notes.
-   * Itemizes spare parts used and technician labor fees.
-4. **Spare Parts Direct Consumption**:
-   * Automatically deducts spare parts used during servicing from the inventory stock ledger.
-5. **Warranty Machine & Parts Replacement**:
-   * Manages warranty claims for defective factory parts (carburetors, gearboxes, starter motors).
-   * Issues replacement items to customers and logs return items for OEM manufacturer credit.
-
----
-
-### 👥 Module 5: HR, Biometric Attendance & Automated Payroll
-
-1. **Employee Master Directory**:
-   * Centralized employee records with emergency contacts, designation, and salary scale.
-2. **Daily Attendance Tracking**:
-   * Daily attendance register (Present, Absent, Half Day, Leave).
-   * Monthly summary calculation feeding directly into payroll.
-3. **Leave Management & Annual Quotas**:
-   * Annual quota breakdown: Casual Leave (CL: 12 days), Sick Leave (SL: 6 days), Earned Leave (EL: 6 days).
-   * Real-time leave balance deduction and online leave approval workflows.
-4. **Salary Advances Ledger**:
-   * Logs interim employee salary advances during the month.
-   * Automatically deducts outstanding advance amounts during salary processing.
-5. **Automated Monthly Salary Processing**:
-   * Computes net pay based on present days, basic pay, allowances, and advance deductions.
-   * Generates printable, professional salary payslips.
-6. **Sales Lead Incentives**:
-   * Links sales leads created by staff to completed machinery orders.
-   * Computes and releases incentive commissions directly into monthly pay.
-
----
-
-## 🔄 Core Business Workflows Illustrated
-
-### Workflow A: Sales Order $\rightarrow$ Delivery Challan $\rightarrow$ Payment Settlement $\rightarrow$ Tax Invoice
+## 🏗 High-Level System Architecture
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    actor Customer
-    actor Sales as Cashier / Sales Staff
-    participant ERP as Business ERP
-    actor Admin as Store Admin
+flowchart TB
+  subgraph Client["Frontend Layer (Zero-Build Vanilla JS SPA)"]
+    Public["Public Storefront<br/>index.html & Legal Pages"]
+    AuthUI["ERP Login & Forgot Password OTP<br/>admin/index.html + login.js"]
+    DashUI["Admin Dashboard SPA Shell<br/>admin/dashboard.html + dashboard.js<br/>(fetch SQLi Guard, ErpCharts, Lookahead Pager)"]
+    Modules["10 Dynamic Feature Modules<br/>admin/modules/*.js"]
+    DashUI --> Modules
+  end
 
-    Customer->>Sales: Inquires for Commercial Machine
-    Sales->>ERP: Generates Official Quotation / Estimate
-    Customer->>Sales: Confirms Order & Pays Advance
-    Sales->>ERP: Enters Payment & Records Serial / Chassis No.
-    
-    alt Balance <= ₹10,000 OR Fully Paid
-        Sales->>ERP: Issues Dual-Copy Delivery Challan (DC)
-    else Balance > ₹10,000
-        Note over Sales,Admin: Delivery Challan Locked by Rule
-        Admin->>ERP: Superadmin / Manager Overrides Gate Lock
-        Sales->>ERP: Issues Delivery Challan
-    end
-    
-    Customer->>Sales: Comes for Final Settlement
-    Sales->>ERP: Opens Record Payment Modal
-    Sales->>ERP: Enters Settlement Discount (₹ or %)
-    ERP->>ERP: Automatically Recalculates Taxable & GST
-    Sales->>ERP: Records Final Payment (Cash / UPI / Bank)
-    Sales->>ERP: Generates Final GST Tax Invoice
-    ERP->>Customer: Hands over Printed Dual Tax Invoice + SMS Receipt
+  subgraph Edge["Vercel Edge / Express Local Server (dev-server.js)"]
+    Rewrites["vercel.json Rewrites & Security Headers<br/>(X-Robots-Tag, nosniff, CORS, X-Frame-Options)"]
+    Middleware["shared/securityMonitor.js — withRequestMonitor<br/>• SQLi Input Guard (shared/sqlSafety.js)<br/>• Request Latency / Payload / SQL Metrics"]
+  end
+
+  subgraph API["12 Serverless API Functions (api/*.js) + Shared Domain Logic (shared/*.js)"]
+    AuthSvc["api/auth.js (+ settingsHandler.js)"]
+    SuperSvc["api/super.js (+ securityAdminHandler.js)"]
+    CoreBiz["api/sales.js • api/inventory.js • api/services.js"]
+    PeopleBiz["api/employees.js • api/attendance.js • api/payroll.js"]
+    FinBiz["api/accountant.js • api/reports.js • api/marketing.js • api/setup.js"]
+  end
+
+  subgraph Infra["Persistence & External Services"]
+    Neon[("Neon Serverless PostgreSQL<br/>@neondatabase/serverless + AsyncLocalStorage SQL Metrics")]
+    Mail["SMTP Mailers (nodemailer)<br/>Tenant SMTP + inspenox@gmail.com Security/OTP Fallback"]
+  end
+
+  Client -->|HTTPS JSON + Bearer JWT + X-Security-Token| Edge
+  Edge --> Middleware --> API
+  API -->|Parameterized Tagged-Template SQL| Neon
+  API --> Mail
+```
+
+The system splits cleanly into three tiers:
+1. **Public Storefront (`/` -> `index.html`)**: Search-indexed commercial showcase (`robots.txt` allows `/`, disallows `/admin/`, `/api/`, `/shared/`, and document extensions for search/AI crawlers).
+2. **ERP Admin SPA (`/admin` & `/admin/dashboard`)**: Zero-bundler vanilla ES6+ application (`admin/dashboard.js`) orchestrating 10 dynamically loaded modules (`admin/modules/*.js`) with route registration, Light/Dark CSS custom property themes, SVG charting (`window.ErpCharts`), and client-side Excel/PDF parsing.
+3. **Stateless Node.js REST/Action API (`/api/*`)**: Strictly scoped to **12 serverless handlers** (`api/*.js`) to comply with Vercel Hobby plan limits, backed by shared domain/security modules (`shared/*.js`) and Neon Serverless PostgreSQL (`shared/db.js`).
+
+---
+
+## 🛠 Technology Stack
+
+| Layer | Technology / Library | Purpose & Implementation Details |
+| :--- | :--- | :--- |
+| **Runtime & Server** | **Node.js** (v18+), **Express** `^4.19.2` | Stateless REST handlers (`api/*.js`), local parity runner (`dev-server.js`) |
+| **Hosting & Routing** | **Vercel Serverless** (`vercel.json`) | Zero-build static hosting (`buildCommand: ""`), rewrites, strict security/`noindex` headers |
+| **Database & Driver** | **PostgreSQL (Neon Serverless)**, `@neondatabase/serverless` `^0.10.0` | Tagged-template parameterized queries wrapped via `AsyncLocalStorage` query counter (`shared/db.js`) |
+| **Authentication** | **JSON Web Tokens** (`jsonwebtoken` `^9.0.2`), **Bcrypt** (`bcryptjs` `^2.4.3`) | Stateless Bearer JWTs, hashed credentials, Inspenox OTP (`X-Security-Token`), 10-min inactivity logout |
+| **Email & OTP** | **Nodemailer** `^6.9.14` | Multi-company SMTP profiles, forgot-password OTP, Superadmin Security Gate OTP (`inspenox@gmail.com`) |
+| **PDF / Barcodes / Excel (Server)** | `pdfkit` `^0.15.0`, `bwip-js` `^4.5.1`, `xlsx` `^0.18.5` | Backend document tooling, barcode rendering, and spreadsheet handling |
+| **Frontend Core** | **Vanilla ES6+ JavaScript**, **CSS3 Custom Properties**, **HTML5** | Modular dynamic loader (`ERP_MODULE_VERSION`), no React/Vite/Webpack overhead, Dark & Light themes |
+| **Frontend Visualization & Docs** | Custom SVG Engine (`window.ErpCharts`), `xlsx@0.18.5` CDN, `pdf.js@3.11.174` CDN | Interactive Bar/Line trend graphs, Cashflow Donut, Branch bars, SKU/QR SVGs, client Excel/PDF import |
+| **Typography** | Google Fonts (`Inter`, `Outfit`) | Clean tabular numbers, compact UI headers, print-friendly layouts (`@media print`) |
+
+---
+
+## 📁 Repository & Directory Structure
+
+```text
+manageetha/
+├── index.html                  # Public commercial landing page (SEO + JSON-LD + dark/light)
+├── privacy-policy.html         # Public policy pages
+├── terms-of-service.html
+├── refund-policy.html
+├── robots.txt                  # Allows public site; blocks /admin/, /api/, /shared/, docs from crawlers & AI bots
+├── sitemap.xml / llm.txt / site.webmanifest
+├── dev-server.js               # Local Express server mirroring Vercel rewrites & static routes
+├── package.json                # Dependencies & npm scripts (dev, start, build)
+├── vercel.json                 # 15 URL rewrites + CORS, X-Robots-Tag, nosniff, SAMEORIGIN headers
+├── .env.example                # Sample DATABASE_URL, JWT_SECRET, PORT variables
+│
+├── api/                        # 12 Serverless API Functions (RPC-style ?action= handlers)
+│   ├── setup.js                # Full PostgreSQL schema initialization, migrations & performance indexes
+│   ├── auth.js                 # Auth, session pulse, forgot-password OTP & delegates /api/settings
+│   ├── super.js                # Executive dashboard, companies, invoice formats, RBAC menus, tasks & security-*
+│   ├── employees.js            # Employees, user access provisioning, dealers, financers, customers
+│   ├── attendance.js           # Daily & bulk attendance, check-in/out, leave workflow
+│   ├── payroll.js              # Monthly salary calculation, salary adjustments, advances, leave types
+│   ├── inventory.js            # Suppliers, product catalog, SKU guard, inter-branch transfers, POs, GRN, payables, HSN
+│   ├── sales.js                # POS sales, DC/Tax Invoice raising, buyer search, payments, returns, incentives
+│   ├── services.js             # Warranty lookup, service job cards, spare parts, mechanics, service receipts
+│   ├── accountant.js           # Working capital, expenses, loans/contra, bank accounts & statement reconciliation, assets
+│   ├── marketing.js            # DLT SMS gateway/logs, SMTP configs, email templates & campaign logs
+│   └── reports.js              # Auditor transaction ledger, cash denominations, GST/HR/Sales analytics
+│
+├── shared/                     # Shared Security, Database, Multi-Tenancy & Utility Modules
+│   ├── db.js                   # Neon Postgres client + AsyncLocalStorage SQL queryCount/dbMs instrumentation
+│   ├── securityMonitor.js      # withRequestMonitor HOC, Inspenox OTP auth, IP brute-force lockout & metrics schema
+│   ├── securityAdminHandler.js # Endpoints for Security & Login Logs + Server & API Monitor UI
+│   ├── sqlSafety.js            # SQLi pattern detection, NUL-byte stripping, proto-pollution blocking, ILIKE escaping
+│   ├── uploadSecurity.js       # <10MB enforcement, magic-byte/ZIP/PDF/dimension-bomb inspection, noindex preview headers
+│   ├── companyFamily.js        # Parent-child/GSTIN/brand grouping & sequential codes across branches
+│   ├── menuCatalog.js          # Canonical menu tree (CATALOG_VERSION) & batched unnest() Postgres sync
+│   ├── pagination.js           # Server-side paging params, metadata builders & safe ILIKE search patterns
+│   └── settingsHandler.js      # Self-service profile/OTP password resets + Admin user reset actions
+│
+├── admin/                      # Authenticated ERP SPA Application
+│   ├── index.html              # Login & Forgot Password Email OTP screen
+│   ├── login.js / login.css    # Auth handler, SQLi input guard, OTP password reset modal
+│   ├── dashboard.html          # Main SPA shell (sidebar, topbar, company switcher, modals)
+│   ├── dashboard.js            # Auth/me bootstrap, lookahead pager, ErpCharts SVG engine, fetch SQLi guard, security utils
+│   ├── dashboard.css           # Light/Dark themes, collapsible accordion sidebar, chart cards, print CSS
+│   └── modules/                # Feature Modules (loaded lazily/sequentially with cache-busting)
+│       ├── super-panel.js      # Executive Dashboard (cards + graphs), Companies, Menu Matrix, Security & Server Monitor
+│       ├── sales.js            # POS billing, Quotations, Dual DC, Invoices, Receipts, Returns, Denomination counter
+│       ├── inventory.js        # Product catalog, Barcode labels, Reorder/PO, GRN receipts, Payables, HSN Master, Reports
+│       ├── accountant.js       # Capital, Expenses, Loans/Contra, Bank Reconciliation, Assets & Liabilities
+│       ├── hr.js               # Employees, Dealers, Financers, Customers, Attendance, Leaves, Payroll, Incentives, HR BI
+│       ├── services.js         # Warranty lookup, Job cards, Mechanics, Spare parts cart, Service receipts
+│       ├── marketing.js        # Email composer, HTML templates, SMTP management, Email/SMS audit logs
+│       ├── reports.js          # Unified Auditor Transactions Ledger, Cash Denominations & Sales Analytics
+│       ├── settings.js         # Personal profile, Email OTP password reset, Admin user management
+│       └── today-tasks.js      # Role-agnostic daily check-in banner & assigned work goal tracker
+│
+└── assets/                     # Favicons and public marketing imagery
 ```
 
 ---
 
-### Workflow B: Equipment Service Intake $\rightarrow$ Job Card $\rightarrow$ Parts $\rightarrow$ Service Receipt
+## ⚙ Core Architectural Patterns
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Customer
-    actor Tech as Workshop Mechanic
-    participant ERP as Business ERP
-    actor Cashier
+### 1. Multi-Tenant Company Family & Branch Isolation
+Implemented in [`shared/companyFamily.js`](shared/companyFamily.js) and consumed across `api/auth.js`, `api/employees.js`, `api/inventory.js`, `api/sales.js`, `api/services.js`, and `api/super.js`:
+* Non-superadmin users are locked to their assigned `company_id` (plus eligible sibling branches in their company family when accessing shared resources).
+* `getCompanyFamilyInfo(sql, compId)` resolves related branches using a priority match:
+  1. Direct `id` / `parent_company_id` hierarchy
+  2. Matching 15-char GSTIN / 10-char PAN
+  3. Canonical brand keys (`GEETHA`, `MANASWINI`)
+* **Shared vs. Branch-Specific Entities**:
+  * **Suppliers & Dealers** carry `share_across_branches` (`true` by default) and `source_parent_dealer_id` / `source_parent_supplier_id` flags, allowing parent companies to share vendors/dealers across branches while allowing branches to keep private entries.
+  * **Unified Sequential Document Numbering**: Tax Invoices, Delivery Challans, POs, Service Job Numbers, and Employee Codes maintain gap-free continuous family/company sequences across financial years (`company_invoice_formats`, `invoice_series_rules`, `financial_years`, `document_sequences`).
+* **SKU Preservation**: Deleting inventory items soft-deletes them (`is_active = false`), never re-sequences existing printed barcode SKUs, allocates new products from `MAX + 1`, and auto-repairs duplicate collisions (`repairDuplicateCompanySkus`) on recovery.
 
-    Customer->>Tech: Brings Machine for Service / Fault Repair
-    Tech->>ERP: "Get Details" by Phone / Chassis No.
-    ERP-->>Tech: Displays Sale Date, Model & Warranty Status
-    
-    alt Under Free Warranty Coupon
-        Tech->>ERP: Redeems Free Service Coupon (PDI / Oil / Check)
-    else Paid Service / Major Repair
-        Tech->>ERP: Opens Paid Service Work Order & Job Card
-    end
-    
-    Tech->>ERP: Adds Spares Consumed (Filter, Oil, Spark Plug)
-    ERP->>ERP: Deducts Spares from Inventory in Real-Time
-    Tech->>ERP: Adds Labor / Mechanic Charges
-    Tech->>Cashier: Hands over Completed Work Order
-    Cashier->>ERP: Collects Service Payment
-    Cashier->>Customer: Issues Official GST Service Receipt
-```
+### 2. RBAC, Sidebar Menu Sync & User Overrides
+Implemented in [`shared/menuCatalog.js`](shared/menuCatalog.js), [`api/auth.js`](api/auth.js), and [`api/super.js`](api/super.js):
+* **3-Tier Effective Permissions**:
+  1. **Superadmin Account**: Receives all active menus (with `sa_login_logs` and `sa_server_monitor` restricted to authorized Inspenox superadmins).
+  2. **Individual User Override (`users.custom_menus_json`)**: When set, completely overrides role defaults for that user while allowing instant reset back to role defaults.
+  3. **Company Role Defaults (`role_menu_mappings`)**: Configurable per `(company_id, role_id)` in `#sa_menu_mapping`, with bidirectional inheritance support (`inheritFromKeys`) when new subtabs are added to `CATALOG_VERSION`.
+* `ensureMenuCatalogSynced(sql)` checks `CATALOG_VERSION` once per lambda lifecycle and uses batched PostgreSQL `unnest(...)` `INSERT`/`UPDATE` statements rather than row-by-row queries.
 
----
+### 3. Vercel 12-Function Routing & Local Parity
+Vercel Hobby accounts enforce a strict **12 Serverless Function** cap per deployment. To stay within 12 files in `api/` without splitting into dozens of tiny files:
+* Each domain exposes one Vercel function (`api/sales.js`, `api/inventory.js`, etc.) dispatching on `req.query.action || req.body?.action`.
+* `/api/settings` rewrites to `/api/auth` (`vercel.json` -> `shared/settingsHandler.js`).
+* `/api/super` handles both superadmin panel operations and `action=security-*` operations (`shared/securityAdminHandler.js`).
+* `dev-server.js` reproduces identical rewrites, query param injections (`/api/auth/login`, `/api/employees/:id`), CORS, `15mb` JSON body parsing, and security response headers locally on Express.
 
-## 💻 Technology Stack & Architecture
+### 4. Server-Side Pagination with 1-Page Lookahead
+Implemented cleanly across both backend (`shared/pagination.js`) and frontend (`window.createServerPagedTable` in `admin/dashboard.js`):
+* **Backend**: `parsePaginationParams(req, 10)` parses `page` and `limit` (omitting `page` or passing `limit=all` preserves full export responses). List queries run `COUNT(*)` and `LIMIT/OFFSET` slices in `Promise.all` and attach sub-resources (`sale_items`, `sales_returns`, `product_suppliers`, customer/dealer order counts) strictly via batched `ANY($1)` queries **after** `LIMIT`.
+* **Frontend**:
+  1. Loads **Page 1 (10 rows)** on demand.
+  2. Once rendered, waits `80ms` and silently prefetches **only Page 2** into an in-memory generation-scoped cache, then **stops**.
+  3. Navigating to Page `N` renders from cache instantly and prefetches **Page `N + 1` only**.
+  4. Filter/search/sort resets increment `state.generation` and call `AbortController.abort()` on stale background fetches.
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                              FRONTEND LAYER                            │
-│  • Vanilla ES6+ JavaScript (Modular, Zero-Build Overhead)             │
-│  • CSS3 Custom Variables (Native Dark & Light Theme Support)          │
-│  • Responsive Design (Optimized for Mobile, Tablets & POS Desktops)   │
-│  • Browser-Native SVG Engine for Instant Barcodes & QR Codes          │
-│  • SheetJS (xlsx.full.min.js) for Native Client-Side Excel Exports    │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ HTTP / JSON REST APIs
-┌───────────────────────────────────┴────────────────────────────────────┐
-│                             BACKEND ENGINE                             │
-│  • Node.js Serverless Microservices on Vercel Engine                  │
-│  • Express-Compatible Stateless REST Controllers                      │
-│  • JSON Web Tokens (JWT) & Bcrypt Password Hashing                    │
-│  • Nodemailer SMTP Engine for Transactional Mail Notifications        │
-│  • DLT SMS Gateway Integration for Customer SMS Alerts                │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Connection Pooling (Postgres Wire)
-┌───────────────────────────────────┴────────────────────────────────────┐
-│                             DATABASE LAYER                             │
-│  • PostgreSQL 15+ Hosted on Neon Serverless Cloud                     │
-│  • 50+ Interlinked Normalized Relational Tables                       │
-│  • Atomic Transactions with Relational Integrity & Cascades           │
-│  • Automatic On-The-Fly Schema Migrations (`ALTER TABLE IF NOT EXISTS`)│
-└────────────────────────────────────────────────────────────────────────┘
-```
+### 5. Security, Request Telemetry & Upload Defense
+* **Global Middleware (`withRequestMonitor`)**: Wraps all 12 API modules (`shared/securityMonitor.js`):
+  * Runs `validateAndSanitizeRequest(req)` before invoking any handler (returning HTTP `400` `{ sql_injection_blocked: true }` before hitting Postgres).
+  * Tracks request duration, SQL query count & DB milliseconds (`requestMetricsStorage`), HTTP status, response egress bytes, user context, and client IP into `server_request_metrics`.
+* **Client SQLi Guard**: Both `admin/login.js` and `admin/dashboard.js` run non-password input validation + a `window.fetch` payload/URL interceptor matching `shared/sqlSafety.js` rules (`SQLI_PATTERNS`, NUL byte stripping, prototype-pollution key rejection).
+* **Login Brute-Force & Inspenox-Only Security Pages**:
+  * Configurable failed-attempt lockout (`security_settings` / `ip_login_blocks`, default 5 wrong attempts per IP or IP+Username) with full login/failure audit trail (`login_audit_logs`) and manual unblock UI (`#sa_login_logs`).
+  * `sa_login_logs` (Security & Login Logs) and `sa_server_monitor` (Server & API Monitor) are restricted strictly to superadmins matching `ALLOWED_SECURITY_EMAILS` (`info@inspenox.in` or `inspenox@gmail.com`) and require a dedicated session OTP verified via `X-Security-Token` sent strictly from `inspenox@gmail.com`.
+* **Hardened Document Uploads (`shared/uploadSecurity.js`)**:
+  * Enforces `< 10 MB` limit (`MAX_UPLOAD_BYTES`) before and after decoding.
+  * Inspects binary magic headers for PNG, JPEG, WEBP, PDF, XLSX (ZIP container), OLE XLS, and UTF-8 CSV.
+  * Blocks disguised EXEs/ELFs/PHP/SVG XSS, image dimension bombs, polyglot `<script>` tails, ZIP-slip/ZIP-bombs/VBA macros, and active PDF threats (`/JavaScript`, `/S /JS`, `/Launch`, `/EmbeddedFile`, `/OpenAction` URI).
+  * Document retrieval endpoints (`view-doc`) omit base64 blobs from table list queries (sending only lightweight boolean indicators like `has_opening_doc`) and serve binary streams with `X-Robots-Tag: noindex`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Content-Security-Policy: script-src 'none'`.
 
 ---
 
-## 🚀 Installation & Local Development
+## 🔌 API Structure & Endpoint Reference
+
+All API calls target `/api/<module>?action=<action_name>` using JSON request/response payloads and `Authorization: Bearer <JWT>` (unless marked Public).
+
+### URL Rewrites & Serverless Modules
+
+| Route / Rewrite (`vercel.json`) | Serverless Target | Auth Scope |
+| :--- | :--- | :--- |
+| `/api/auth/login` | `/api/auth?action=login` | Public (with IP block check) |
+| `/api/auth/me` | `/api/auth?action=me` | Authenticated JWT |
+| `/api/auth/change-password` | `/api/auth?action=change-password` | Authenticated JWT |
+| `/api/auth` | `api/auth.js` | Mixed (forgot-password OTP is public; others JWT) |
+| `/api/settings` | `api/auth.js` -> `shared/settingsHandler.js` | Authenticated JWT |
+| `/api/super` | `api/super.js` (-> `shared/securityAdminHandler.js` for `security-*`) | JWT (Admin/Superadmin + Inspenox OTP for `security-*`) |
+| `/api/employees/:id` -> `/api/employees?id=:id` | `api/employees.js` | Authenticated JWT |
+| `/api/attendance` | `api/attendance.js` | Authenticated JWT |
+| `/api/payroll` | `api/payroll.js` | Authenticated JWT |
+| `/api/inventory` | `api/inventory.js` | Authenticated JWT |
+| `/api/sales` | `api/sales.js` | Authenticated JWT |
+| `/api/services` | `api/services.js` | Authenticated JWT |
+| `/api/accountant` | `api/accountant.js` | Authenticated JWT |
+| `/api/marketing` | `api/marketing.js` | Authenticated JWT |
+| `/api/reports` | `api/reports.js` | Authenticated JWT |
+| `/api/setup` | `api/setup.js` | Setup / Migration initializer |
+
+---
+
+### Endpoint Catalog by Service
+
+#### 1. Authentication & User Settings (`api/auth.js`, `shared/settingsHandler.js`)
+* **Auth Actions**: `login`, `logout`, `heartbeat`, `me` (supports `?menus_only=1` lightweight sidebar refresh + single-CTE related company resolution), `change-password`, `forgot-password-init` (returns `needs_email: true` when DB email absent), `forgot-password-reset`.
+* **Settings Actions (`/api/settings` or `?action=`)**: `get-profile`, `update-profile`, `send-otp`, `reset-password-otp`, `admin-users-list`, `admin-update-user`, `admin-reset-password`, `admin-send-user-otp`.
+* *Mail Behavior*: Account/profile/forgot-password OTPs use the company's configured active `smtp_settings` first and automatically fall back to `inspenox@gmail.com` if missing or failing.
+
+#### 2. Superadmin, RBAC & Security/Monitoring (`api/super.js`, `shared/securityAdminHandler.js`)
+* **Executive Dashboard**: `dashboard-stats` (8 parallel KPI queries + company breakdown + `chart_series` / `chart_meta` daily/monthly cashflow streams).
+* **Companies & Financial Formats**: `companies-list`, `company-create`, `company-update`, `capital-toggle`, `get-payment-terms`, `save-payment-terms`, `get-company-invoice-format`, `save-company-invoice-format`, `delete-company-invoice-series`, `resequence-company-invoices`, `delete-company-invoice`, `reset-company-invoice-sequence`.
+* **RBAC & Menus**: `roles-list`, `menu-categories-list`, `get-role-menu-mapping`, `save-role-menu-mapping`, `get-user-menu-mapping`, `save-user-menu-mapping`, `reset-user-menu-mapping`, `menu-reorder`.
+* **Users & Tasks**: `users-list`, `user-create`, `user-update`, `user-toggle-active`, `user-reset-password`, `user-delete`, `work-management-status`, `assignees-list`, `tasks-list`, `my-tasks`, `task-create`, `task-update-status`.
+* **Security & Telemetry (`security-*`, Inspenox Superadmin + OTP required)**: `security-access-status`, `security-otp-send`, `security-otp-verify`, `security-logs-summary`, `security-logs-list`, `security-blocked-list`, `security-policy-save`, `security-ip-unblock`, `security-ip-block`, `security-server-summary`, `security-endpoint-stats`, `security-request-logs`, `security-metrics-prune`.
+
+#### 3. Sales, Quotations, Delivery Challans & Invoices (`api/sales.js`)
+* **Sales & Billing**: `list`, `get-details`, `create`, `create-custom-invoice`, `update-dc`, `delete-sale` / `delete-dc`, `financers-list`.
+* **Delivery Challans & Invoices**: `pending-dcs`, `raise-dc`, `raise-invoice`, `preview-next-invoice-number`, `invoices-list`, `buyer-summary` (SKU/product buyer search), `get-invoice-edit-details`, `update-invoice`, `delete-invoice`, `resequence-invoices`.
+* **Receipts, Returns & Incentives**: `add-payment`, `receipts-list`, `delete-payment` / `delete-receipt`, `search-sold-items`, `process-return`, `list-returns`, `get-return-details`, `incentives-summary`, `get-lead-sales`, `update-incentive`, `release-incentives`, `delete-lead-incentive`.
+
+#### 4. Inventory, Suppliers, Procurement & HSN (`api/inventory.js`)
+* **Suppliers & Ledger**: `suppliers-list`, `supplier-create`, `supplier-update`, `supplier-delete`, `entity-ledger-list`, `entity-ledger-create`, `entity-ledger-update`, `entity-ledger-delete`, `entity-ledger-update-opening`.
+* **Products & SKUs**: `products`, `product-create` / `add-product`, `bulk-create`, `product-update`, `product-sync-suppliers`, `product-delete`, `deleted-products-list`, `product-recover` / `product-restore`, `realign-skus` / `resequence-skus` / `repair-duplicate-skus`.
+* **Branch Transfers, POs & Stock Receipts**: `inter-branch-list`, `inter-branch-dispatch`, `inter-branch-receive`, `inter-branch-cancel` / `inter-branch-delete`, `reorder-check`, `auto-create-po`, `po-list`, `po-details`, `po-create`, `po-update`, `po-delete`, `stock-receipt`, `bulk-stock-receipt`, `multi-purchase-entry`, `bulk-purchase-import`, `stock-receipts-list`, `stock-receipt-update`, `stock-receipt-delete`, `stock-receipt-item-delete`, `multi-purchase-update`.
+* **Payables, HSN, Docs & Reports**: `payables-list`, `record-purchase-payment`, `update-purchase-interest`, `dealer-dues-list`, `dealer-dues-pay`, `hsn-list`, `save-hsn`, `delete-hsn`, `view-doc` / `document-get`, `inventory-reports` (`current-stock`, `stock-valuation`, `low-stock`, `product-movement`, `dead-slow-stock`).
+
+#### 5. HR, CRM Directories, Attendance & Payroll (`api/employees.js`, `api/attendance.js`, `api/payroll.js`)
+* **`/api/employees`**: `list`, `create`, `update`, `delete`, `enable-user-access`, `disable-user-access`, `dealers-list`, `dealer-create`, `dealer-update`, `dealer-delete`, `financers-list`, `financer-create`, `customers-list`, `customer-create`, `customer-update`, `customer-delete`, `view-doc` / `document-get`.
+* **`/api/attendance`**: `list` / `attendance-list`, `monthly-summary` / `attendance-monthly-summary`, `my-status`, `check-in`, `check-out`, `unexpected-leave`, `mark-manual` / `attendance-mark`, `leave-list`, `apply-leave`, `approve-leave` / `reject-leave` (`leave-approve` / `leave-reject`), `leave-types`.
+* **`/api/payroll`**: `list`, `process` (batched payroll computation + advance recovery), `adjust-salary` / `salary-adjust`, `update-status`, `release-hold`, `advance-list`, `advance-create`, `advance-repay`, `advance-receipts`, `advance-cancel`, `leave-list`, `leave-apply` / `apply-leave`, `leave-approve` / `leave-reject`, `leave-types` / `leave-types-list`, `save-leave-types` / `leave-types-save`.
+
+#### 6. Workshop & Services (`api/services.js`)
+* `lookup-warranty`, `job-list`, `job-create`, `job-update-status`, `job-details`, `job-delete`, `add-spare-part`, `spare-part-delete`, `add-service-payment`, `service-payments-list`, `delete-service-payment`, `mechanics-list`, `mechanic-create`, `mechanic-delete`.
+
+#### 7. Accounting, Banking & Reconciliation (`api/accountant.js`)
+* `capital-get`, `capital-set`, `expenses-list`, `expense-create`, `expense-update`, `expense-delete`, `loans-list`, `loan-create`, `bank-accounts-list`, `bank-account-create`, `bank-account-update`, `bank-account-adjust-balance`, `bank-account-delete`, `bank-statements-list`, `bank-statement-upload`, `bank-statement-delete`, `reconcile-system-transactions`, `statement-transactions-list`, `statement-transaction-validate`, `statement-transaction-hold`, `statement-batch-validate`, `statement-transaction-delete`, `assets-liabilities-list` / `get-assets-liabilities`, `save-asset-liability` / `asset-liability-create` / `asset-liability-update`, `delete-asset-liability` / `asset-liability-delete`, `view-doc` / `document-get`.
+
+#### 8. Reports & Analytics (`api/reports.js`)
+* `auditor-transactions` / `all-transactions`, `cash-denominations`, `sales-analytics`, `gst-report`, `sales-report`, `hr-report` / `hr-analytics`.
+
+#### 9. Marketing Communications (`api/marketing.js`)
+* `recipients-list`, `template-list`, `template-save`, `template-delete`, `smtp-list`, `smtp-save`, `smtp-delete`, `smtp-test`, `send-email` / `email-send`, `email-list` / `email-logs`, `sms-logs`, `sms-send`.
+
+#### 10. Database Setup (`api/setup.js`)
+* Idempotently initializes all relational tables, seeds initial roles/menus (`ensureMenuCatalogSynced`), runs security telemetry schema (`ensureSecurityMonitorSchema`), and creates non-blob scalar FK/date indexes concurrently.
+
+---
+
+## 🗄 Database Schema Architecture
+
+Managed via [`api/setup.js`](api/setup.js) and [`shared/securityMonitor.js`](shared/securityMonitor.js) (plus domain self-healing migrations gated per cold start across handlers), covering **70+ PostgreSQL tables**:
+
+| Domain | Core Tables |
+| :--- | :--- |
+| **Multi-Tenancy & Config** | `companies`, `company_invoice_formats`, `invoice_series_rules`, `financial_years`, `document_sequences`, `payment_terms_config`, `company_payment_terms` |
+| **RBAC & Users** | `roles`, `menu_categories`, `menus`, `role_menu_mappings`, `users`, `notifications`, `audit_logs` |
+| **Security & Telemetry** | `security_settings`, `login_audit_logs`, `ip_login_blocks`, `security_page_otps`, `server_request_metrics` |
+| **Inventory & Procurement** | `product_categories`, `hsn_codes`, `products`, `suppliers`, `product_suppliers`, `inter_branch_transfers`, `inventory_transactions`, `purchase_orders`, `purchase_order_items`, `purchases`, `purchase_items` |
+| **Sales & Billing** | `customers`, `dealers`, `financers`, `sales`, `sale_items`, `sale_payments`, `sales_returns`, `invoices`, `delivery_challans`, `payments`, `bank_payment_details`, `upi_payment_details`, `credit_payment_details`, `payment_allocations`, `receipts` |
+| **Workshop & Services** | `mechanics`, `service_jobs`, `service_parts`, `service_payments` |
+| **Accounting & Banking** | `capital_entries`, `expenses`, `loans`, `loan_installments`, `assets_liabilities`, `bank_accounts`, `bank_statements`, `daily_store_reports` |
+| **HR & Payroll** | `employees`, `attendance`, `leave_types`, `leave_requests`, `payroll`, `employee_advances`, `employee_advance_receipts`, `employee_tasks`, `work_schedules` |
+| **Marketing** | `smtp_settings`, `email_campaigns`, `email_logs`, `sms_company_settings`, `sms_template_mappings`, `sms_campaigns`, `sms_delivery_logs` |
+
+*Performance Indexing Strategy*: Indexes in `api/setup.js` target scalar foreign keys and date sort columns (`sales(company_id, sale_date DESC)`, `sales(dealer_id)`, `sales(cell_phone)`, `sale_payments(sale_id)`, `purchase_items(purchase_id)`, `users(company_id, is_active)`, `attendance(employee_id, date)`, etc.) and intentionally **never** index large document or base64 columns.
+
+---
+
+## 👥 Functional Roles & Core Business Workflows
+
+* **Platform Roles**: `superadmin` (multi-entity infrastructure, company creation, menu permissions matrix, Inspenox security/telemetry gates), `storeadmin` (branch custody, DC limit overrides, payroll/leave approvals), `accountant`, `sales`, `inventory`, `service`, `hr`, `marketing`, and standard employee self-service (`Today Tasks`, `Apply Leave`, `Payslips`, `My Profile`).
+* **Sales Billing Flow**: Quotation -> Counter Bill / Sale (`totalMinCost` price-floor guard, Flat ₹/% settlement discount with proportional GST adjustment, cash note denominations, Split mode, optional Govt Subsidy mode) -> Dual-Copy Delivery Challan (`<= ₹10,000` balance guard or manager override) -> Sequential GST Tax Invoice (HSN table, bank details, company logo, website QR, SVG barcode) -> Payment Receipts / Returns.
+* **Procurement Flow**: Low Stock Alert -> Auto/Manual PO grouped by Supplier -> Multi-Product Purchase / GRN (`+ Add Item`, SKU/model search, discount %, freight/packaging, invoice attachment validation) -> Supplier Payables & Accrued Interest Settlement -> Inter-Branch Transfers.
+* **Workshop Flow**: Lookup by Phone/Serial/Barcode -> Warranty Coupon vs. Paid Job Card -> Mechanic Assignment -> Inventory Spare Parts Deduction -> Service Payment & Receipt.
+* **HR & Payroll Flow**: Daily Check-In/Out or Bulk Attendance -> Leave Quotas & Approvals -> Salary Advances -> Monthly Payroll Processing (proportional attendance + advance auto-settlement + released sales incentives).
+
+---
+
+## 🚀 Local Development & Deployment
 
 ### 1. Prerequisites
-* **Node.js**: v18.0.0 or higher.
-* **Database**: PostgreSQL database (or free [Neon Serverless Postgres](https://neon.tech)).
+* **Node.js** v18.0.0 or higher
+* **PostgreSQL** instance (recommended: [Neon Serverless Postgres](https://neon.tech))
 
-### 2. Clone the Repository
+### 2. Installation
 ```bash
 git clone https://github.com/manageethaenterprises/manageetha.git
 cd manageetha
-```
-
-### 3. Install Dependencies
-```bash
 npm install
 ```
 
-### 4. Configure Environment Variables
-Create a `.env` file in the project root:
-```env
-# Database Connection (Neon Postgres)
-DATABASE_URL="postgres://username:password@ep-your-database.neon.tech/neondb?sslmode=require"
+### 3. Environment Configuration
+Copy `.env.example` to `.env.local` (or `.env`) and set your variables:
 
-# JWT Authentication Secret
+```env
+# Neon / PostgreSQL connection URL (DATABASE_URL or NEON_DATABASE_URL / POSTGRES_URL)
+DATABASE_URL="postgresql://user:password@ep-host.region.pooler.neon.tech/erpdb?sslmode=require"
+
+# JWT Signing Key
 JWT_SECRET="your-super-secret-jwt-key"
 
-# SMTP Mail Server Configuration (Optional for Password Resets)
-SMTP_HOST="smtp.gmail.com"
-SMTP_PORT=465
-SMTP_USER="your-email@gmail.com"
-SMTP_PASS="your-app-password"
-SMTP_FROM="Geetha Enterprises <no-reply@manageetha.in>"
+# Local Express Port
+PORT=3000
+
+# Optional Inspenox Dedicated Security & Fallback OTP Mailer
+INSPENOX_GMAIL_USER="inspenox@gmail.com"
+INSPENOX_GMAIL_APP_PASSWORD="your-16-char-gmail-app-password"
+
+# Optional Telemetry Toggle (set "1" during automated test suites)
+# DISABLE_REQUEST_METRICS=0
 ```
 
-### 5. Launch the Local Development Server
+### 4. Run Locally & Initialize Schema
 ```bash
 npm run dev
 ```
-Open your browser at `http://localhost:3000` or `http://localhost:3000/admin/dashboard`.
+1. Initialize schema & indexes once by opening or curling: `http://localhost:3000/api/setup`
+2. Open the ERP portal at `http://localhost:3000/admin` (redirects to `/admin/dashboard` after login) or view the public landing page at `http://localhost:3000`.
 
-### 6. Deployment to Vercel
-The repository is optimized for one-click deployment on **Vercel**:
+### 5. Deploy to Vercel
 ```bash
 vercel --prod
 ```
-Ensure `DATABASE_URL` and `JWT_SECRET` are configured in your Vercel Project Environment Variables.
+Configure `DATABASE_URL`, `JWT_SECRET`, and (if using Security Pages / OTP fallback) `INSPENOX_GMAIL_USER` / `INSPENOX_GMAIL_APP_PASSWORD` in Vercel Project Settings, then hit `/api/setup` once after schema/index updates.
 
 ---
 
-## 🔒 Security & Data Integrity Highlights
-
-* **Automatic Schema Healing**: Database controllers run atomic `ALTER TABLE IF NOT EXISTS` checks on initialization, preventing production downtime during feature rollouts.
-* **Cost Floor Protection**: Built-in pricing checks reject counter billing that falls below unit procurement cost.
-* **Double Payment Guard**: Payment inputs validate against current real-time pending balance to prevent accidental duplicate payments.
-* **DLT SMS Compliance**: Outgoing customer billing messages comply with Indian telecom DLT formatting standards.
-
----
-
-## 📄 License & Enterprise Support
-
-* **Application**: Commercial Business ERP System.
-* **Copyright**: © 2026 Geetha Enterprises / Manaswini Enterprises. All rights reserved.
-* **Support & Customization**: Managed and maintained by [Inspenox](https://inspenox.in).
+## 📄 Enterprise Support
+* **Maintained by**: [Inspenox](https://inspenox.in)
+* **Entities**: Manaswini Enterprises & Geetha Enterprises (`https://manageetha.in`)

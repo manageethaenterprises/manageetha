@@ -114,6 +114,9 @@ app.all('/api/reports', runHandler('./api/reports'));
 // 13. Settings (routed to auth handler to stay within Vercel 12-function limit)
 app.all('/api/settings', runHandler('./api/auth'));
 
+// 14. System-wide Notifications Center & Web Push (routed to auth handler to stay within Vercel 12-function limit)
+app.all('/api/notifications', runHandler('./api/auth'));
+
 // ═══════════════ STATIC FILES ═══════════════
 app.use(express.static(__dirname));
 

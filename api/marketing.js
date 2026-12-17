@@ -4,6 +4,7 @@ const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { safeEmitNotification } = require("../shared/notificationCenter");
 
 let marketingBootSchemaDone = false;
 
@@ -155,6 +156,21 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         RETURNING *
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: compId || user.company_id || 1,
+        roles: ["storeadmin", "marketing"],
+        includeSuperadmins: false,
+        excludeActor: true,
+        actorUser: user,
+        priority: "low",
+        module: "marketing",
+        category: "sms_sent",
+        icon: "📱",
+        title: `DLT SMS Dispatched to ${recipient_phone}`,
+        message: `Sent by @${user.username}.`,
+        targetRoute: "mkt_sms"
+      });
+
       return res.status(200).json({ success: true, log: log[0], message: "DLT SMS sent successfully!" });
     }
 
@@ -257,6 +273,21 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         `;
         result = inserted[0];
       }
+
+      await safeEmitNotification(sql, {
+        companyId: resolvedCompanyId || null,
+        roles: ["storeadmin", "marketing"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "low",
+        module: "marketing",
+        category: "smtp_saved",
+        icon: "⚙️",
+        title: `SMTP Profile Saved: ${profile_name.trim()}`,
+        message: `Host: ${smtp_host.trim()} (${from_email.trim()}) updated by @${user.username}.`,
+        targetRoute: "mkt_smtp"
+      });
 
       return res.status(200).json({ success: true, smtp: result, message: "SMTP credentials saved successfully!" });
     }
@@ -484,6 +515,23 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       if (successCount === 0 && failureCount > 0) {
         return res.status(500).json({ error: `Email Delivery Failed: ${lastError}` });
       }
+
+      await safeEmitNotification(sql, {
+        companyId: compId || null,
+        roles: ["storeadmin", "marketing"],
+        includeSuperadmins: failureCount > 0,
+        excludeActor: true,
+        actorUser: user,
+        priority: failureCount > 0 ? "high" : "low",
+        module: "marketing",
+        category: failureCount > 0 ? "email_campaign_partial_fail" : "email_campaign_sent",
+        icon: failureCount > 0 ? "⚠️" : "📧",
+        title: failureCount > 0
+          ? `Email Campaign Delivery Issue (${successCount} sent, ${failureCount} failed)`
+          : `Email Dispatched (${successCount} recipient${successCount === 1 ? "" : "s"})`,
+        message: `Subject: "${String(subject).slice(0, 120)}" • Sent by @${user.username}.`,
+        targetRoute: "mkt_logs"
+      });
 
       return res.status(200).json({
         success: true,

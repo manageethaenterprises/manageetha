@@ -143,6 +143,9 @@ function loadProfileSubTab() {
         <button type="button" class="btn btn-outline btn-sm" id="btnGoToPasswordReset" style="width:100%;margin-top:20px;display:flex;align-items:center;justify-content:center;gap:6px;">
           <span>🔐</span> Change Password with OTP
         </button>
+        <button type="button" class="btn btn-outline btn-sm" id="btnGoToNotifPrefs" style="width:100%;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:6px;">
+          <span>🔔</span> Web &amp; Priority Notifications
+        </button>
       </div>
 
       <!-- RIGHT: Profile Edit Form -->
@@ -210,6 +213,11 @@ function loadProfileSubTab() {
       const secTab = document.querySelector(`.sub-tab[data-tabkey="gen_security"]`);
       if (secTab) secTab.click();
     }
+  });
+
+  document.getElementById("btnGoToNotifPrefs")?.addEventListener("click", () => {
+    window._openNotifSubtab = "prefs";
+    if (window.switchTab) window.switchTab("gen_notifications");
   });
 
   // Save profile submit

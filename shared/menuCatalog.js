@@ -1,4 +1,4 @@
-const CATALOG_VERSION = "20261215_v6";
+const CATALOG_VERSION = "20261217_v7";
 
 const MENU_CATEGORIES = [
   { key: "superadmin", label: "Superadmin Panel", icon: "🛡️", sort: 0 },
@@ -176,6 +176,15 @@ const MENU_ITEMS = [
     grantExistingRolesOnFirstSeed: true,
   },
   { cat: "general", key: "gen_manage_users", label: "Manage User Profiles", icon: "👥", sort: 4 },
+  {
+    cat: "general",
+    key: "gen_notifications",
+    label: "Notifications Center",
+    icon: "🔔",
+    sort: 5,
+    inheritFromKeys: ["gen_settings"],
+    grantExistingRolesOnFirstSeed: true,
+  },
 ];
 
 let syncedVersion = null;

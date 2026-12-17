@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 const { ensureSecurityMonitorSchema, withRequestMonitor } = require("../shared/securityMonitor");
 const { AUDITED_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, backfillAuditActorUsernames } = require("../shared/auditTrail");
+const { ensureNotificationsSchema } = require("../shared/notificationCenter");
 
 module.exports = withRequestMonitor("setup", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
@@ -1503,6 +1504,7 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
         created_at TIMESTAMP DEFAULT NOW()
       )
     `;
+    await ensureNotificationsSchema(sql);
 
     await sql`
       CREATE TABLE IF NOT EXISTS audit_logs (

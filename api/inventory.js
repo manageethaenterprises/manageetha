@@ -17,6 +17,7 @@ const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -2622,6 +2623,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         syncedBranchesCount = await syncProductSuppliersAcrossFamilyBranches(sql, targetCompId, updated[0]);
       }
 
+      if (updated[0]) {
+        await checkAndEmitStockAlerts(sql, { productIds: [updated[0].id], companyId: targetCompId, actorUser: user });
+      }
       return res.status(200).json({
         success: true,
         product: updated[0],
@@ -2676,6 +2680,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
       // Soft-delete only: keep this product's SKU intact and NEVER shift other products' printed SKUs!
       await sql`UPDATE products SET is_active = false WHERE id = ${pId}`;
+
+      await safeEmitNotification(sql, {
+        companyId: null,
+        roles: ["storeadmin", "inventory"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "inventory",
+        category: "product_deleted",
+        icon: "🗑️",
+        title: `Product Archived (#${pId})`,
+        message: `Inventory item #${pId} was archived by @${user.username}. Barcode SKU preserved.`,
+        targetRoute: "inv_inventory",
+        referenceType: "products",
+        referenceId: pId
+      });
 
       return res.status(200).json({
         success: true,
@@ -2762,6 +2783,22 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const { fixedCount } = await repairDuplicateCompanySkus(sql, compId);
 
       const finalRow = await sql`SELECT id, company_id, name, sku FROM products WHERE id = ${pId}`;
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "inventory"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "low",
+        module: "inventory",
+        category: "product_recovered",
+        icon: "♻️",
+        title: `Product Recovered: ${prod.name} (${finalRow[0]?.sku || restoredSku || prod.sku})`,
+        message: `Restored to active inventory by @${user.username}.`,
+        targetRoute: "inv_inventory",
+        referenceType: "products",
+        referenceId: pId
+      });
       return res.status(200).json({
         success: true,
         product: finalRow[0] || prod,
@@ -2882,6 +2919,26 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       let syncedBranchesCount = 0;
       if (shouldSyncSuppliers && newProd[0]) {
         syncedBranchesCount = await syncProductSuppliersAcrossFamilyBranches(sql, compId, newProd[0]);
+      }
+
+      if (createdProdId) {
+        await checkAndEmitStockAlerts(sql, { productIds: [createdProdId], companyId: compId, actorUser: user });
+        await safeEmitNotification(sql, {
+          companyId: compId,
+          roles: ["storeadmin", "inventory"],
+          includeSuperadmins: false,
+          excludeActor: true,
+          actorUser: user,
+          priority: "low",
+          module: "inventory",
+          category: "product_created",
+          icon: "📦",
+          title: `New Product Added: ${name} (${finalSku})`,
+          message: `Initial stock: ${parseInt(current_stock || 0, 10)} units • Rate: ₹${parseFloat(rates.selling_rate || 0).toLocaleString("en-IN")}.`,
+          targetRoute: "inv_inventory",
+          referenceType: "products",
+          referenceId: createdProdId
+        });
       }
 
       return res.status(200).json({
@@ -3267,6 +3324,25 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         RETURNING *
       `;
 
+      await checkAndEmitStockAlerts(sql, { productIds: [pId], companyId: fCompId, actorUser: user });
+      await safeEmitNotification(sql, {
+        companyId: fCompId,
+        extraCompanyIds: [tCompId],
+        roles: ["storeadmin", "inventory"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "inventory",
+        category: "inter_branch_dispatched",
+        icon: "🚚",
+        title: `Inter-Branch Transfer Dispatched #${transfer_number}`,
+        message: `${qty}x ${srcProd.name} dispatched to branch #${tCompId}${vehStr ? ` (Vehicle: ${vehStr})` : ""}. Receive on arrival.`,
+        targetRoute: "inv_branch_transfer",
+        referenceType: "inter_branch_transfers",
+        referenceId: newTransfer[0]?.id
+      });
+
       return res.status(200).json({ success: true, transfer: newTransfer[0], message: `Stock of ${qty} units dispatched successfully. Transfer #${transfer_number}` });
     }
 
@@ -3376,6 +3452,24 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         WHERE id = ${transferId}
         RETURNING *
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: transfer.to_company_id,
+        extraCompanyIds: [transfer.from_company_id],
+        roles: ["storeadmin", "inventory"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "inventory",
+        category: "inter_branch_received",
+        icon: "✅",
+        title: `Inter-Branch Stock Received #${transfer.transfer_number}`,
+        message: `${transfer.quantity}x ${transfer.product_name} received into destination branch inventory.`,
+        targetRoute: "inv_branch_transfer",
+        referenceType: "inter_branch_transfers",
+        referenceId: transferId
+      });
 
       return res.status(200).json({ success: true, transfer: updatedT[0], message: "Stock received successfully into destination branch inventory!" });
     }
@@ -3555,6 +3649,25 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         createdPOs.push(po[0]);
       }
 
+      if (createdPOs.length > 0) {
+        await safeEmitNotification(sql, {
+          companyId: compId,
+          roles: ["storeadmin", "inventory", "accountant"],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "high",
+          module: "inventory",
+          category: "po_auto_created",
+          icon: "📝",
+          title: `${createdPOs.length} Reorder Purchase Order${createdPOs.length === 1 ? "" : "s"} Generated`,
+          message: `PO ${createdPOs.map(p => p.po_number).join(", ")} created by @${user.username}.`,
+          targetRoute: "inv_purchase_order",
+          referenceType: "purchase_orders",
+          referenceId: createdPOs[0]?.id
+        });
+      }
+
       return res.status(200).json({
         success: true,
         created_pos: createdPOs,
@@ -3699,6 +3812,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           VALUES (${po[0].id}, ${itemProdId}, ${itemQty}, ${itemRate}, ${itemRate * itemQty})
         `;
       }
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "inventory", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "inventory",
+        category: "po_created",
+        icon: "📝",
+        title: `New Purchase Order #${poNum} (₹${totalAmount.toLocaleString("en-IN")})`,
+        message: `${items.length} item line(s) ordered by @${user.username}.`,
+        targetRoute: "inv_purchase_order",
+        referenceType: "purchase_orders",
+        referenceId: po[0]?.id
+      });
 
       return res.status(200).json({ success: true, po: po[0], message: `Purchase Order ${poNum} created` });
     }
@@ -3884,6 +4014,25 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           INSERT INTO inventory_transactions (company_id, product_id, transaction_type, quantity, reference_type, reference_id, performed_by, notes)
           VALUES (${updated[0].company_id}, ${pId}, 'receipt', ${qty}, 'purchase', ${purchaseRec[0]?.id || null}, ${user.id}, ${notes || `Stock receipt [${stateVal}] - Bill #${bill_no || 'N/A'}, Amount ₹${bAmt}`})
         `;
+      }
+
+      if (updated.length > 0) {
+        await safeEmitNotification(sql, {
+          companyId: updated[0].company_id,
+          roles: ["storeadmin", "inventory", "accountant"],
+          includeSuperadmins: false,
+          excludeActor: true,
+          actorUser: user,
+          priority: "medium",
+          module: "inventory",
+          category: "stock_receipt_recorded",
+          icon: "📥",
+          title: `Stock Receipt Recorded (+${qty} ${updated[0].name})`,
+          message: `${bill_no ? `Bill #${bill_no} • ` : ""}Amount: ₹${parseFloat(bAmt || 0).toLocaleString("en-IN")}.`,
+          targetRoute: "inv_stock_receipt",
+          referenceType: "products",
+          referenceId: pId
+        });
       }
 
       return res.status(200).json({ success: true, product: updated[0], message: "Stock receipt & purchase entry recorded successfully!" });
@@ -4097,6 +4246,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           )
         `;
       }
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "inventory", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: pendingAmt > 0 ? "high" : "medium",
+        module: "inventory",
+        category: "multi_purchase_recorded",
+        icon: "📥",
+        title: `Purchase Entry #${bill_no || purId} (₹${finalGrandTotal.toLocaleString("en-IN")})`,
+        message: `${items.length} item(s) added${pendingAmt > 0 ? ` • Pending Payable: ₹${pendingAmt.toLocaleString("en-IN")}` : " • Paid"}.`,
+        targetRoute: pendingAmt > 0 ? "inv_payables" : "inv_stock_receipt",
+        referenceType: "purchases",
+        referenceId: purId
+      });
 
       return res.status(200).json({ success: true, message: `Purchase Entry recorded successfully with ${items.length} item(s)!`, purchase: purchaseRec[0] });
     }
@@ -4677,6 +4843,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         RETURNING id
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: p.company_id,
+        roles: ["storeadmin", "inventory", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: payAmt >= 50000 ? "high" : "medium",
+        module: "inventory",
+        category: "purchase_payment_recorded",
+        icon: "💳",
+        title: `Supplier Payment Recorded: ₹${payAmt.toLocaleString("en-IN")} (${vName})`,
+        message: `Purchase #${p.purchase_invoice_no || purId} • Balance left: ₹${newPending.toLocaleString("en-IN")}.`,
+        targetRoute: "inv_payables",
+        referenceType: "purchases",
+        referenceId: purId
+      });
+
       return res.status(200).json({ success: true, message: `Payment of ₹${payAmt.toFixed(2)} recorded successfully!` });
     }
 
@@ -4784,6 +4967,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         )
         RETURNING id
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: pur.company_id,
+        roles: ["storeadmin", "inventory", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: payAmt >= 50000 ? "high" : "medium",
+        module: "inventory",
+        category: "dealer_dues_paid",
+        icon: "💳",
+        title: `Dealer Dues Payment: ₹${payAmt.toLocaleString("en-IN")} (${pur.supplier_name || "Supplier"})`,
+        message: `Remaining balance: ₹${newPending.toLocaleString("en-IN")}.`,
+        targetRoute: "inv_payables",
+        referenceType: "purchases",
+        referenceId: purId
+      });
 
       return res.status(200).json({ success: true, purchase: updated[0], message: `Payment of ₹${payAmt} recorded successfully!` });
     }

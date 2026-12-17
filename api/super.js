@@ -22,6 +22,7 @@ const { handleSecurityAdminAction } = require('../shared/securityAdminHandler');
 const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMonitor } = require('../shared/securityMonitor');
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, hydrateActorUsernames } = require('../shared/auditTrail');
 const { getModificationAlertConfig, saveModificationAlertConfig } = require('../shared/modificationAlert');
+const { safeEmitNotification, normalizePriority } = require('../shared/notificationCenter');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
@@ -487,6 +488,23 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         RETURNING *
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: newComp[0]?.id || null,
+        companyName: newComp[0]?.name || name,
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "superadmin",
+        category: "company_created",
+        icon: "🏢",
+        title: `New Company / Branch Created: ${name}`,
+        message: `${user.username} added ${finalParentId ? "branch" : "company"} "${name}".`,
+        targetRoute: "sa_companies",
+        referenceType: "companies",
+        referenceId: newComp[0]?.id
+      });
+
       return res.status(200).json({ success: true, company: newComp[0], message: 'Company created successfully' });
     }
 
@@ -591,6 +609,19 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           alertEmail,
           alwaysCcAlertEmail: alwaysCc === true || alwaysCc === 'true',
           actorUser: user
+        });
+        await safeEmitNotification(sql, {
+          companyId: null,
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "low",
+          module: "superadmin",
+          category: "alert_config_updated",
+          icon: "⚙️",
+          title: "Modification Alert Email Updated",
+          message: `Alert email updated to ${cfg.alert_email} (Always CC: ${cfg.always_cc_alert_email ? "Yes" : "No"}).`,
+          targetRoute: "sa_controls"
         });
         return res.status(200).json({
           success: true,
@@ -1177,6 +1208,23 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         billingType: bTypeVal,
         isCustom: bTypeVal === 'Custom Invoice'
       });
+      await safeEmitNotification(sql, {
+        companyId: compId || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "superadmin",
+        category: "invoice_deleted_super",
+        icon: "🗑️",
+        title: `Tax Invoice #${invObj.invoice_number} Deleted`,
+        message: `Superadmin @${user.username} deleted invoice #${invObj.invoice_number} and re-aligned sequence.`,
+        targetRoute: "sales_invoices",
+        referenceType: "invoices",
+        referenceId: invId
+      });
+
       return res.status(200).json({
         success: true,
         message: `Invoice #${invObj.invoice_number} deleted and sequence re-aligned!`,
@@ -1425,6 +1473,20 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         `;
       }
 
+      await safeEmitNotification(sql, {
+        companyId: parseInt(company_id, 10) || null,
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "low",
+        module: "superadmin",
+        category: "role_menus_updated",
+        icon: "🔐",
+        title: `Role Permissions Updated: ${role_name}`,
+        message: `${user.username} updated menu access (${sanitizedKeys.length} items) for role "${role_name}".`,
+        targetRoute: "sa_menu_mapping"
+      });
+
       return res.status(200).json({ success: true, message: 'Role menu mappings saved successfully' });
     }
 
@@ -1559,6 +1621,24 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         }
       }
 
+      await safeEmitNotification(sql, {
+        companyId: uRec.company_id || null,
+        roles: ["storeadmin", "hr"],
+        targetUserIds: [uRec.id],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "superadmin",
+        category: "user_created",
+        icon: "👤",
+        title: `New User Account Created: @${uRec.username}`,
+        message: `Role: ${uRec.role}. Created by ${user.username}.`,
+        targetRoute: "sa_users",
+        referenceType: "users",
+        referenceId: uRec.id
+      });
+
       return res.status(200).json({ success: true, user: uRec, message: 'User account created successfully' });
     }
 
@@ -1647,6 +1727,21 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       }
 
       await sql`UPDATE users SET is_active = ${is_active} WHERE id = ${parseInt(user_id)} RETURNING id`;
+      await safeEmitNotification(sql, {
+        companyId: null,
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: is_active ? "medium" : "high",
+        module: "superadmin",
+        category: "user_status_changed",
+        icon: is_active ? "✅" : "⛔",
+        title: `User @${targetU[0]?.username || user_id} ${is_active ? "Activated" : "Disabled"}`,
+        message: `Account status changed to ${is_active ? "active" : "disabled"} by ${user.username}.`,
+        targetRoute: "sa_users",
+        referenceType: "users",
+        referenceId: parseInt(user_id, 10)
+      });
       return res.status(200).json({ success: true, message: `User status updated to ${is_active ? 'active' : 'disabled'}` });
     }
 
@@ -1658,6 +1753,20 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
 
       const hash = await bcrypt.hash(new_password, 10);
       await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${parseInt(user_id)} RETURNING id`;
+      await safeEmitNotification(sql, {
+        companyId: null,
+        targetUserIds: [parseInt(user_id, 10)],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "security",
+        category: "user_password_reset",
+        icon: "🔑",
+        title: "Account Password Reset",
+        message: `Password for user #${user_id} was reset by ${user.username}.`,
+        targetRoute: "sa_users"
+      });
       return res.status(200).json({ success: true, message: 'User password reset successfully' });
     }
 
@@ -1677,6 +1786,19 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       }
 
       await sql`DELETE FROM users WHERE id = ${parseInt(user_id)} RETURNING id`;
+      await safeEmitNotification(sql, {
+        companyId: null,
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "superadmin",
+        category: "user_deleted",
+        icon: "🗑️",
+        title: `User Account Deleted: @${targetU[0]?.username || user_id}`,
+        message: `User account #${user_id} (${targetU[0]?.role || "staff"}) was permanently deleted by ${user.username}.`,
+        targetRoute: "sa_users"
+      });
       return res.status(200).json({ success: true, message: 'User account deleted successfully' });
     }
 
@@ -1969,13 +2091,50 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         VALUES (${compId || null}, ${userIdVal}, ${empIdVal}, ${user.id}, ${title}, ${description || null}, ${priority || 'medium'}, ${due_date || null}, 'pending')
         RETURNING *
       `;
+      const taskPrio = normalizePriority(priority || 'medium');
+      await safeEmitNotification(sql, {
+        companyId: compId || null,
+        targetUserIds: userIdVal ? [userIdVal] : [],
+        targetEmployeeIds: empIdVal ? [empIdVal] : [],
+        includeSuperadmins: false,
+        excludeActor: false,
+        actorUser: user,
+        priority: taskPrio,
+        module: "general",
+        category: "task_assigned",
+        icon: taskPrio === "critical" || taskPrio === "high" ? "🔥" : "📋",
+        title: `New Work Task Assigned: ${title}`,
+        message: `${description ? `${description} — ` : ""}${due_date ? `Due: ${due_date}. ` : ""}Assigned by ${user.username}.`,
+        targetRoute: "gen_today_tasks",
+        referenceType: "employee_tasks",
+        referenceId: newTask[0]?.id
+      });
       return res.status(200).json({ success: true, task: newTask[0], message: 'Work task assigned successfully' });
     }
 
     else if (action === 'task-update-status') {
       const { task_id, status } = req.body;
       if (!task_id || !status) return res.status(400).json({ error: 'task_id and status required' });
-      await sql`UPDATE employee_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${parseInt(task_id)} RETURNING id`;
+      const updatedTaskRows = await sql`UPDATE employee_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${parseInt(task_id)} RETURNING id, title, assigned_by, company_id`;
+      const tRow = updatedTaskRows[0];
+      if (tRow) {
+        await safeEmitNotification(sql, {
+          companyId: tRow.company_id || user.company_id || null,
+          targetUserIds: tRow.assigned_by ? [tRow.assigned_by] : [],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: String(status).toLowerCase() === "completed" ? "high" : "low",
+          module: "superadmin",
+          category: "task_status_updated",
+          icon: String(status).toLowerCase() === "completed" ? "✅" : "🔄",
+          title: `Task "${tRow.title || `#${task_id}`}" Marked ${status.replace(/_/g, " ").toUpperCase()}`,
+          message: `Updated by @${user.username}.`,
+          targetRoute: "sa_work_mgmt",
+          referenceType: "employee_tasks",
+          referenceId: tRow.id
+        });
+      }
       return res.status(200).json({ success: true, message: `Task status updated to ${status}` });
     }
 

@@ -9,6 +9,7 @@ const {
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { safeEmitNotification } = require("../shared/notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -640,6 +641,21 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       await Promise.all(writeOps);
       const processedCount = employees.length;
 
+      await safeEmitNotification(sql, {
+        companyId: isAll ? null : safeInt(compId, 1),
+        roles: ["storeadmin", "hr", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "payroll",
+        category: "payroll_processed",
+        icon: "💵",
+        title: `Payroll Processed for ${month} (${processedCount} employee${processedCount === 1 ? "" : "s"})`,
+        message: `Processed by @${user.username}. Review payslips and release approvals.`,
+        targetRoute: "hr_process_salary"
+      });
+
       return res.status(200).json({
         success: true,
         processed_count: processedCount,
@@ -978,6 +994,26 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         RETURNING *
       `;
 
+      if (updated[0]) {
+        await safeEmitNotification(sql, {
+          companyId: updated[0].company_id,
+          targetEmployeeIds: updated[0].employee_id ? [updated[0].employee_id] : [],
+          roles: ["storeadmin", "hr", "accountant"],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "high",
+          module: "payroll",
+          category: "salary_hold_released",
+          icon: "🔓",
+          title: `Held Salary Released (₹${parseFloat(updated[0].net_salary || 0).toLocaleString("en-IN")})`,
+          message: `Payroll #${updated[0].id} for ${updated[0].month || ""} released & marked PAID by @${user.username}.`,
+          targetRoute: "hr_payslips",
+          referenceType: "payroll",
+          referenceId: updated[0].id
+        });
+      }
+
       return res.status(200).json({ success: true, payroll: updated[0], message: "Held salary released and marked as PAID successfully" });
     }
 
@@ -1085,6 +1121,24 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       } catch (rErr) {
         console.warn("Receipt creation warning:", rErr.message);
       }
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        targetEmployeeIds: [parseInt(employee_id, 10)],
+        roles: ["storeadmin", "hr", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "payroll",
+        category: "salary_advance_granted",
+        icon: "💳",
+        title: `Salary Advance Granted #${rNum} (₹${advAmt.toLocaleString("en-IN")})`,
+        message: `Monthly deduction: ₹${mDed.toLocaleString("en-IN")} • Approved by @${user.username}.`,
+        targetRoute: "hr_advances",
+        referenceType: "employee_advances",
+        referenceId: newAdv?.id
+      });
 
       return res.status(200).json({ success: true, advance: newAdv, message: `Salary Advance #${rNum} granted successfully!` });
     }
@@ -1319,6 +1373,23 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         RETURNING *
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "hr"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "hr",
+        category: "leave_applied",
+        icon: "🏖️",
+        title: `Leave Application Submitted (${totalDays} day${totalDays === 1 ? "" : "s"})`,
+        message: `${user.username} requested ${leaveTypeStr} from ${start_date} to ${end_date}${reason ? `: ${reason}` : ""}.`,
+        targetRoute: "hr_leave_mgmt",
+        referenceType: "leave_applications",
+        referenceId: app[0]?.id
+      });
+
       return res.status(200).json({ success: true, application: app[0], message: "Leave application submitted successfully" });
     }
 
@@ -1380,6 +1451,27 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           `;
           cur.setDate(cur.getDate() + 1);
         }
+      }
+
+      if (updated.length > 0) {
+        const lRow = updated[0];
+        await safeEmitNotification(sql, {
+          companyId: lRow.company_id,
+          targetEmployeeIds: lRow.employee_id ? [lRow.employee_id] : [],
+          roles: ["storeadmin", "hr"],
+          includeSuperadmins: false,
+          excludeActor: true,
+          actorUser: user,
+          priority: newStatus === "rejected" ? "high" : "medium",
+          module: "hr",
+          category: newStatus === "approved" ? "leave_approved" : "leave_rejected",
+          icon: newStatus === "approved" ? "✅" : "❌",
+          title: `Leave Request ${String(newStatus).toUpperCase()}`,
+          message: `Reviewed by @${user.username}${remarks ? ` — Remarks: ${remarks}` : ""}.`,
+          targetRoute: "gen_apply_leave",
+          referenceType: "leave_applications",
+          referenceId: lRow.id
+        });
       }
 
       return res.status(200).json({ success: true, application: updated[0], message: `Leave ${newStatus}` });

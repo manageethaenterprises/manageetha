@@ -16,6 +16,7 @@ const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { safeEmitNotification } = require("../shared/notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -337,6 +338,23 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         RETURNING *
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "hr"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "hr",
+        category: "employee_created",
+        icon: "👤",
+        title: `New Employee Onboarded: ${name} (${finalEmpCode})`,
+        message: `Role/Dept: ${designation || department || "Staff"} • Added by @${user.username}.`,
+        targetRoute: "hr_employees",
+        referenceType: "employees",
+        referenceId: newEmp[0]?.id
+      });
+
       return res.status(200).json({ success: true, employee: newEmp[0], message: "Employee created successfully" });
     }
 
@@ -535,6 +553,22 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         await sql`UPDATE employees SET user_id = ${userId} WHERE id = ${emp.id} RETURNING id`;
       }
 
+      await safeEmitNotification(sql, {
+        companyId: emp.company_id,
+        roles: ["storeadmin", "hr"],
+        targetUserIds: userId ? [userId] : [],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "hr",
+        category: "user_access_enabled",
+        icon: "🔓",
+        title: `ERP Login Enabled for ${emp.name} (@${cleanUsername})`,
+        message: `Role assigned: ${userRole} • Enabled by @${user.username}.`,
+        targetRoute: "hr_employees"
+      });
+
       return res.status(200).json({
         success: true,
         user_id: userId,
@@ -577,6 +611,21 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
       }
 
       await sql`UPDATE users SET is_active = false WHERE id = ${emp.linked_user_id} RETURNING id`;
+
+      await safeEmitNotification(sql, {
+        companyId: emp.company_id,
+        roles: ["storeadmin", "hr"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "critical",
+        module: "hr",
+        category: "user_access_disabled",
+        icon: "⛔",
+        title: `User Login Access Disabled: ${emp.name} (@${emp.sys_username})`,
+        message: `Account disabled by @${user.username}.`,
+        targetRoute: "hr_employees"
+      });
 
       return res.status(200).json({
         success: true,
@@ -782,6 +831,23 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         )
         RETURNING id, company_id, dealer_code, legal_name, trade_name, gstin, pan, address, state, state_code, contact_person, phone, email, bank_name, bank_account_no, bank_ifsc, bank_branch, credit_terms, credit_limit, credit_period_days, credit_interest_rate, opening_balance, opening_balance_type, opening_balance_date, opening_balance_notes, share_across_branches, source_parent_dealer_id, is_active, created_at, modified_by, modified_by_name, modified_at
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "hr", "inventory"],
+        includeSuperadmins: false,
+        excludeActor: true,
+        actorUser: user,
+        priority: "low",
+        module: "hr",
+        category: "dealer_created",
+        icon: "🏪",
+        title: `New Dealer Added: ${legal_name.trim()}`,
+        message: `Added by @${user.username}${isShared ? " (Shared across branches)" : ""}.`,
+        targetRoute: "hr_dealers",
+        referenceType: "dealers",
+        referenceId: newVen[0]?.id
+      });
 
       return res.status(200).json({ success: true, dealer: newVen[0], message: "dealer created successfully" });
     }
@@ -1115,6 +1181,23 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         )
         RETURNING *
       `;
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "sales"],
+        includeSuperadmins: false,
+        excludeActor: true,
+        actorUser: user,
+        priority: "low",
+        module: "hr",
+        category: "customer_created",
+        icon: "🧑",
+        title: `New Customer Registered: ${name.trim()}`,
+        message: `${phone ? `Phone: ${phone.trim()} • ` : ""}Added by @${user.username}.`,
+        targetRoute: "hr_customers",
+        referenceType: "customers",
+        referenceId: newCust[0]?.id
+      });
+
       return res.status(200).json({ success: true, customer: newCust[0], message: "Customer created successfully" });
     }
 

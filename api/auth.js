@@ -8,6 +8,7 @@ const {
   sendPasswordResetOtpMail
 } = require("../shared/settingsHandler");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
+const { handleNotifications, safeEmitNotification } = require("../shared/notificationCenter");
 const {
   ALLOWED_SECURITY_EMAILS,
   getClientIp,
@@ -58,6 +59,13 @@ module.exports = withRequestMonitor("auth", async function handler(req, res) {
   ];
   if (settingsActions.includes(action) || (req.url && req.url.includes("/settings"))) {
     return handleSettings(req, res);
+  }
+
+  if (
+    (req.url && req.url.includes("/notifications")) ||
+    (action && String(action).toLowerCase().startsWith("notifications-"))
+  ) {
+    return handleNotifications(req, res);
   }
 
   const sql = getSQL();
@@ -512,6 +520,21 @@ function getISTTime(d = new Date()) {
         VALUES (${decoded.company_id}, ${decoded.id}, 'change_password', 'auth', 'users', ${decoded.id})
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: decoded.company_id || null,
+        targetUserIds: [decoded.id],
+        includeSuperadmins: false,
+        excludeActor: false,
+        actorUser: userRows[0],
+        priority: "medium",
+        module: "security",
+        category: "password_changed",
+        icon: "🔒",
+        title: "Password Changed",
+        message: "Your login password was updated successfully.",
+        targetRoute: "gen_settings"
+      });
+
       return res.status(200).json({ success: true, message: "Password changed successfully" });
     } catch (error) {
       return res.status(500).json({ error: "Failed to change password", details: error.message });
@@ -813,6 +836,21 @@ function getISTTime(d = new Date()) {
           VALUES (${curUser.company_id}, ${curUser.id}, 'forgot_password_reset_otp', 'auth', 'users', ${curUser.id}, ${clientIp})
         `;
       } catch (_) {}
+
+      await safeEmitNotification(sql, {
+        companyId: curUser.company_id || null,
+        targetUserIds: [curUser.id],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: curUser,
+        priority: "high",
+        module: "security",
+        category: "forgot_password_reset",
+        icon: "🔑",
+        title: `Password Recovered via Forgot-Password OTP (@${curUser.username})`,
+        message: `Password for @${curUser.username} was reset from IP ${clientIp}.`,
+        targetRoute: "sa_login_logs"
+      });
 
       return res.status(200).json({
         success: true,

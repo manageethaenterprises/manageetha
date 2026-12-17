@@ -562,7 +562,8 @@ const SA_AUDIT_SKIP_TBODY_IDS = new Set([
   "invPreviewTbody",
   "bcProductTableBody",
   "processModalEmpList",
-  "reconcileTableBody"
+  "reconcileTableBody",
+  "notifCenterTableBody"
 ]);
 
 window.applySuperadminTableAuditColumn = function(targetTableOrTbody, rows, options = {}) {
@@ -1108,6 +1109,11 @@ async function initDashboard() {
     // Start 10-minute session timeout for all users except superadmin
     initSessionTimeout(data);
 
+    // Initialize system-wide web & in-app notification center
+    if (window.ErpNotifications && typeof window.ErpNotifications.start === "function") {
+      window.ErpNotifications.start();
+    }
+
   } catch (err) {
     console.error("Auth check failed:", err);
     localStorage.removeItem("erp_token");
@@ -1471,7 +1477,8 @@ const ALIAS_TO_CANONICAL_MAP = {
   'gen_apply_leave': 'gen_apply_leave', 'apply_leave': 'gen_apply_leave',
   'gen_settings': 'gen_settings', 'settings': 'gen_settings', 'profile_settings': 'gen_settings', 'profile': 'gen_settings', 'profiletab': 'gen_settings',
   'gen_security': 'gen_security', 'securitytab': 'gen_security',
-  'gen_manage_users': 'gen_manage_users', 'manageuserstab': 'gen_manage_users'
+  'gen_manage_users': 'gen_manage_users', 'manageuserstab': 'gen_manage_users',
+  'gen_notifications': 'gen_notifications', 'notifications': 'gen_notifications', 'notif_center': 'gen_notifications'
 };
 window.ALIAS_TO_CANONICAL_MAP = ALIAS_TO_CANONICAL_MAP;
 
@@ -1492,8 +1499,8 @@ window.hasMenuAccess = function (tabOrMenuKey) {
     return true;
   }
 
-  // My Profile Settings is always accessible to authenticated users
-  if (['gen_settings', 'profile_settings', 'profile', 'profiletab'].includes(clean)) {
+  // My Profile Settings & Notifications Center are always accessible to authenticated users
+  if (['gen_settings', 'profile_settings', 'profile', 'profiletab', 'gen_notifications', 'notifications', 'notif_center'].includes(clean)) {
     return true;
   }
 
@@ -1693,6 +1700,7 @@ function switchTab(tabKey) {
       'gen_settings': 'My Profile',
       'gen_security': 'Security & Password Reset',
       'gen_manage_users': 'Manage User Profiles',
+      'gen_notifications': 'Notifications Center',
       'hr_reports': 'HR Reports'
     };
     displayTitle = knownTitles[canonicalLower] || knownTitles[cleanKey] || canonicalKey.replace(/^(sa_|acc_|inv_|hr_|sales_|svc_|rpt_|mkt_|gen_)/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -1738,7 +1746,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261215_v7";
+const ERP_MODULE_VERSION = "20261217_v8";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1753,6 +1761,7 @@ function loadModules() {
     "/admin/modules/accountant.js",
     "/admin/modules/marketing.js",
     "/admin/modules/settings.js",
+    "/admin/modules/notifications.js",
   ];
 
   scripts.forEach((src) => {
@@ -1968,6 +1977,18 @@ function initSessionTimeout(authData) {
         if (!user || user.role !== 'superadmin') {
           triggerAutoLogout("Your session has expired due to 10 minutes of inactivity. Please sign in again.");
         }
+      }
+    } else if (
+      res && res.ok &&
+      init && init.method && ["POST", "PUT", "DELETE"].includes(String(init.method).toUpperCase()) &&
+      url.includes('/api/') &&
+      !url.includes('/notifications') &&
+      !url.includes('notifications-') &&
+      !url.includes('/auth?action=heartbeat') &&
+      !url.includes('/auth/login')
+    ) {
+      if (window.ErpNotifications && typeof window.ErpNotifications.syncSoon === "function") {
+        window.ErpNotifications.syncSoon();
       }
     }
     return res;
@@ -3346,6 +3367,740 @@ window.ErpCharts = (function () {
     renderCashflowTrendChart,
     renderMixDonutChart,
     renderCompanyComparisonChart
+  };
+})();
+
+// ═══════════════ SYSTEM-WIDE WEB & IN-APP NOTIFICATION ENGINE ═══════════════
+window.ErpNotifications = (function () {
+  const PRIO_RANK = { critical: 1, high: 2, medium: 3, low: 4 };
+  const PRIO_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+  const PRIO_ICON = { critical: "🚨", high: "🟠", medium: "🔵", low: "⚪" };
+  const MOD_LABEL = {
+    security: "Security",
+    superadmin: "Superadmin",
+    sales: "Sales",
+    inventory: "Inventory",
+    services: "Services",
+    hr: "HR",
+    attendance: "Attendance",
+    payroll: "Payroll",
+    accountant: "Accounting",
+    marketing: "Marketing",
+    general: "General"
+  };
+
+  let started = false;
+  let pollTimer = null;
+  let syncDebounceTimer = null;
+  let isPolling = false;
+  let drawerOpen = false;
+  let drawerPriority = "all";
+  let drawerModule = "all";
+  let drawerUnreadOnly = false;
+  let drawerSort = "priority";
+  let lastSeenMaxId = 0;
+  let initialBaselineSet = false;
+  let swRegistration = null;
+  let broadcastChannel = null;
+  let baseDocTitle = document.title || "Dashboard — Business ERP";
+  const listeners = new Set();
+
+  let state = {
+    summary: { unread_count: 0, critical_count: 0, high_count: 0, medium_count: 0, low_count: 0, max_id: 0 },
+    items: [],
+    preferences: {
+      min_web_push_priority: "high",
+      min_toast_priority: "high",
+      web_push_enabled: true,
+      sound_enabled: true,
+      default_sort: "priority",
+      muted_modules: [],
+      muted_priorities: []
+    }
+  };
+
+  function getThresholdRank(thresh) {
+    const t = String(thresh || "").toLowerCase();
+    if (t === "off" || t === "none") return 0;
+    return PRIO_RANK[t] || 2;
+  }
+
+  function meetsThreshold(priority, threshold) {
+    const maxAllowed = getThresholdRank(threshold);
+    if (maxAllowed <= 0) return false;
+    const rank = PRIO_RANK[String(priority || "medium").toLowerCase()] || 3;
+    return rank <= maxAllowed;
+  }
+
+  function formatRelTime(dtStr) {
+    if (!dtStr) return "";
+    const d = new Date(dtStr);
+    if (isNaN(d.getTime())) return "";
+    const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diffSec < 45) return "Just now";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+    return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
+  }
+
+  function playAlertTone(priority) {
+    if (!state.preferences?.sound_enabled) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      gain.gain.setValueAtTime(0.06, now);
+
+      const freqs = priority === "critical" ? [880, 1174.66] : [659.25, 880];
+      freqs.forEach((f, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = priority === "critical" ? "triangle" : "sine";
+        osc.frequency.setValueAtTime(f, now + idx * 0.13);
+        osc.connect(gain);
+        osc.start(now + idx * 0.13);
+        osc.stop(now + idx * 0.13 + 0.11);
+      });
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 500);
+    } catch (_) {}
+  }
+
+  async function registerServiceWorkerAndSync() {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+    try {
+      swRegistration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        if (event.data && event.data.type === "ERP_NOTIFICATION_CLICK") {
+          const d = event.data;
+          navigateToNotification({
+            id: d.notification_id,
+            target_route: d.target_route,
+            company_id: d.company_id
+          });
+        }
+      });
+      if ("Notification" in window && Notification.permission === "granted" && getToken()) {
+        fetch(`${API_BASE}/notifications?action=push-subscribe`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            endpoint: `web-client://${(window.currentUser?.id || "0")}-${(navigator.userAgent || "browser").slice(0, 60)}`
+          })
+        }).catch(() => {});
+      }
+      return swRegistration;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function showBrowserNotification(item) {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission !== "granted") return;
+    if (!state.preferences?.web_push_enabled) return;
+
+    const prio = String(item.priority || "medium").toLowerCase();
+    if (!meetsThreshold(prio, state.preferences?.min_web_push_priority || "high")) return;
+
+    // Cross-tab deduplication using localStorage lock so only one open tab triggers OS notification
+    const lockKey = `erp_webnotif_shown_${item.id}`;
+    try {
+      if (localStorage.getItem(lockKey)) return;
+      localStorage.setItem(lockKey, String(Date.now()));
+    } catch (_) {}
+
+    const title = `${item.icon || PRIO_ICON[prio] || "🔔"} [${PRIO_LABEL[prio] || "Notice"}] ${item.title || "Business ERP"}`;
+    const options = {
+      body: item.message || "",
+      icon: "/assets/favicon-192x192.png",
+      badge: "/assets/favicon-48x48.png",
+      tag: `erp-notif-${item.id}`,
+      requireInteraction: prio === "critical",
+      data: {
+        notification_id: item.id,
+        target_route: item.target_route || "gen_notifications",
+        company_id: item.company_id || null
+      }
+    };
+
+    try {
+      if (swRegistration && typeof swRegistration.showNotification === "function") {
+        await swRegistration.showNotification(title, options);
+        return;
+      }
+    } catch (_) {}
+
+    try {
+      const n = new Notification(title, options);
+      n.onclick = () => {
+        try { window.focus(); } catch (_) {}
+        n.close();
+        navigateToNotification(item);
+      };
+    } catch (_) {}
+  }
+
+  function showLiveToastForItem(item) {
+    const prio = String(item.priority || "medium").toLowerCase();
+    if (!meetsThreshold(prio, state.preferences?.min_toast_priority || "high")) return;
+    const container = document.getElementById("toastContainer");
+    if (!container) return;
+
+    const lockKey = `erp_toast_shown_${item.id}`;
+    try {
+      if (sessionStorage.getItem(lockKey)) return;
+      sessionStorage.setItem(lockKey, "1");
+    } catch (_) {}
+
+    const toast = document.createElement("div");
+    const toastKind = prio === "critical" ? "error" : (prio === "high" ? "warning" : "info");
+    toast.className = `toast toast-${toastKind} toast-notif-clickable prio-${prio}`;
+    toast.style.cssText = "max-width:440px;word-break:break-word;box-shadow:0 12px 28px rgba(0,0,0,0.34);line-height:1.4;font-size:12.5px;padding:11px 14px;";
+    toast.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
+        <strong style="font-size:12.5px;">${esc((item.icon || PRIO_ICON[prio] || "🔔") + " " + (item.title || "Notification"))}</strong>
+        <span style="font-size:10px;font-weight:800;text-transform:uppercase;opacity:0.9;">${esc(PRIO_LABEL[prio] || prio)}</span>
+      </div>
+      <div style="font-size:11.5px;opacity:0.92;">${esc((item.message || "").slice(0, 160))}</div>
+    `;
+    toast.addEventListener("click", () => {
+      toast.remove();
+      navigateToNotification(item);
+    });
+    container.appendChild(toast);
+    const ms = prio === "critical" ? 11000 : 6500;
+    setTimeout(() => { if (toast.parentNode) toast.remove(); }, ms);
+  }
+
+  function updateBellAndTitle() {
+    const s = state.summary || {};
+    const unread = parseInt(s.unread_count || 0, 10);
+    const crit = parseInt(s.critical_count || 0, 10);
+    const high = parseInt(s.high_count || 0, 10);
+
+    const btn = document.getElementById("notifBellBtn");
+    const badge = document.getElementById("notifUnreadBadge");
+    if (btn && badge) {
+      btn.classList.toggle("has-critical", crit > 0);
+      btn.classList.toggle("has-high", crit === 0 && high > 0);
+      if (unread > 0) {
+        badge.style.display = "inline-flex";
+        badge.textContent = unread > 99 ? "99+" : String(unread);
+      } else {
+        badge.style.display = "none";
+        badge.textContent = "0";
+      }
+      btn.title = unread > 0
+        ? `${unread} unread (${crit} critical, ${high} high)`
+        : "Notifications & Alerts (All caught up)";
+    }
+
+    if (!baseDocTitle || baseDocTitle.startsWith("(")) {
+      baseDocTitle = document.title.replace(/^\(\d+\+?\)\s*/, "") || "Dashboard — Business ERP";
+    }
+    document.title = unread > 0 ? `(${unread > 99 ? "99+" : unread}) ${baseDocTitle}` : baseDocTitle;
+  }
+
+  function ensureDrawerElement() {
+    let drawer = document.getElementById("notifDrawer");
+    if (drawer) return drawer;
+    drawer = document.createElement("div");
+    drawer.id = "notifDrawer";
+    drawer.className = "notif-drawer";
+    drawer.setAttribute("role", "dialog");
+    drawer.setAttribute("aria-label", "System Notifications");
+    document.body.appendChild(drawer);
+    return drawer;
+  }
+
+  function renderDrawer() {
+    const drawer = ensureDrawerElement();
+    if (!drawerOpen) {
+      drawer.classList.remove("open");
+      const btn = document.getElementById("notifBellBtn");
+      if (btn) btn.setAttribute("aria-expanded", "false");
+      return;
+    }
+
+    const s = state.summary || {};
+    const perm = (typeof Notification !== "undefined") ? Notification.permission : "unsupported";
+    const items = (state.items || []).filter((n) => {
+      if (drawerUnreadOnly && n.is_read) return false;
+      if (drawerPriority !== "all" && String(n.priority || "medium").toLowerCase() !== drawerPriority) return false;
+      if (drawerModule !== "all" && String(n.module || "general").toLowerCase() !== drawerModule) return false;
+      return true;
+    });
+
+    const isSuperOrStore = ["superadmin", "storeadmin"].includes(String(window.currentUser?.role || "").toLowerCase());
+
+    drawer.innerHTML = `
+      <div class="notif-drawer-header">
+        <div class="notif-drawer-title">
+          <span>🔔 Notifications</span>
+          ${s.unread_count > 0 ? `<span class="notif-prio-badge ${s.critical_count > 0 ? "prio-critical" : (s.high_count > 0 ? "prio-high" : "prio-medium")}">${s.unread_count} unread</span>` : `<span class="notif-prio-badge prio-low">Caught up</span>`}
+        </div>
+        <div class="notif-drawer-actions">
+          ${s.unread_count > 0 ? `<button type="button" class="notif-icon-action" id="notifMarkAllBtn" data-no-auto-loading="true" title="Mark all visible as read">✓ Read All</button>` : ""}
+          <button type="button" class="notif-icon-action" id="notifSoundBtn" data-no-auto-loading="true" title="${state.preferences?.sound_enabled ? "Mute alert sound" : "Enable alert sound"}">${state.preferences?.sound_enabled ? "🔊" : "🔇"}</button>
+          <button type="button" class="notif-icon-action" id="notifCloseDrawerBtn" data-no-auto-loading="true" title="Close">✕</button>
+        </div>
+      </div>
+
+      ${perm === "default" ? `
+        <div class="notif-web-banner">
+          <span>🖥️ <strong>Web Alerts:</strong> Enable browser popups for critical & high alerts?</span>
+          <button type="button" class="btn btn-primary btn-xs" id="notifEnableWebBtn" data-no-auto-loading="true" style="padding:4px 10px;font-size:11px;white-space:nowrap;">Enable</button>
+        </div>
+      ` : (perm === "denied" ? `
+        <div class="notif-web-banner" style="background:rgba(239,68,68,0.08);border-color:rgba(239,68,68,0.25);">
+          <span>🔕 Browser notifications are blocked in site settings. Allow notifications in Chrome/Edge lock icon to receive desktop popups.</span>
+        </div>
+      ` : "")}
+
+      <div class="notif-prio-bar">
+        <button type="button" class="notif-prio-chip ${drawerPriority === "all" ? "active" : ""}" data-prio="all">All (${s.unread_count || 0})</button>
+        <button type="button" class="notif-prio-chip prio-critical ${drawerPriority === "critical" ? "active" : ""}" data-prio="critical">🚨 Critical (${s.critical_count || 0})</button>
+        <button type="button" class="notif-prio-chip prio-high ${drawerPriority === "high" ? "active" : ""}" data-prio="high">🟠 High (${s.high_count || 0})</button>
+        <button type="button" class="notif-prio-chip ${drawerPriority === "medium" ? "active" : ""}" data-prio="medium">🔵 Medium (${s.medium_count || 0})</button>
+        <button type="button" class="notif-prio-chip ${drawerPriority === "low" ? "active" : ""}" data-prio="low">⚪ Low (${s.low_count || 0})</button>
+      </div>
+
+      <div class="notif-drawer-subbar">
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="notifUnreadOnlyChk" ${drawerUnreadOnly ? "checked" : ""}> Unread only
+        </label>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <select id="notifDrawerModSel" style="font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text1);">
+            <option value="all" ${drawerModule === "all" ? "selected" : ""}>All Modules</option>
+            ${Object.entries(MOD_LABEL).map(([k, lbl]) => `<option value="${k}" ${drawerModule === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
+          </select>
+          <button type="button" class="notif-icon-action" id="notifSortToggleBtn" data-no-auto-loading="true" title="Toggle sort order">${drawerSort === "priority" ? "⬇ Important First" : "🕒 Latest"}</button>
+        </div>
+      </div>
+
+      <div class="notif-drawer-list" id="notifDrawerList">
+        ${items.length === 0 ? `
+          <div style="text-align:center;padding:34px 16px;color:var(--text3);">
+            <div style="font-size:28px;margin-bottom:6px;">🔕</div>
+            <div style="font-weight:700;font-size:13px;color:var(--text2);">No notifications here</div>
+            <div style="font-size:11.5px;margin-top:3px;">Try clearing filters or check again shortly.</div>
+          </div>
+        ` : items.map((n) => {
+          const prio = String(n.priority || "medium").toLowerCase();
+          const mod = String(n.module || "general").toLowerCase();
+          return `
+            <div class="notif-item prio-${esc(prio)} ${n.is_read ? "" : "unread"}" data-notif-id="${n.id}">
+              <div class="notif-item-top">
+                <div class="notif-item-title">
+                  ${!n.is_read ? `<span class="notif-unread-dot" title="Unread"></span>` : ""}
+                  <span>${esc((n.icon || PRIO_ICON[prio] || "🔔") + " " + (n.title || "Notification"))}</span>
+                </div>
+                <div class="notif-item-btns">
+                  ${!n.is_read ? `<button type="button" class="notif-mini-btn notif-btn-read" data-id="${n.id}" data-no-auto-loading="true" title="Mark Read">✓</button>` : ""}
+                  <button type="button" class="notif-mini-btn notif-btn-dismiss" data-id="${n.id}" data-no-auto-loading="true" title="Dismiss">✕</button>
+                </div>
+              </div>
+              <div class="notif-item-msg">${esc(n.message || "")}</div>
+              <div class="notif-item-meta">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span class="notif-prio-badge prio-${esc(prio)}">${esc(PRIO_LABEL[prio] || prio)}</span>
+                  <span class="notif-mod-tag">${esc(MOD_LABEL[mod] || mod)}</span>
+                  ${n.company_name && window.currentUser?.role === "superadmin" ? `<span class="notif-mod-tag">${esc(n.company_name)}</span>` : ""}
+                </div>
+                <span>${esc(formatRelTime(n.created_at))}</span>
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="notif-drawer-footer">
+        <button type="button" class="btn btn-primary btn-xs" id="notifOpenCenterBtn" data-no-auto-loading="true" style="padding:6px 12px;font-size:11.5px;">
+          📋 View All &amp; Preferences →
+        </button>
+        <div style="display:flex;gap:6px;">
+          ${isSuperOrStore ? `<button type="button" class="notif-icon-action" id="notifQuickBroadcastBtn" data-no-auto-loading="true">📣 Broadcast</button>` : ""}
+          <button type="button" class="notif-icon-action" id="notifClearReadBtn" data-no-auto-loading="true">🧹 Clear Read</button>
+        </div>
+      </div>
+    `;
+
+    drawer.classList.add("open");
+    const btn = document.getElementById("notifBellBtn");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+
+    drawer.querySelector("#notifCloseDrawerBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleDrawer(false);
+    });
+
+    drawer.querySelector("#notifMarkAllBtn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await markAllRead({
+        priority: drawerPriority !== "all" ? drawerPriority : undefined,
+        module: drawerModule !== "all" ? drawerModule : undefined
+      });
+    });
+
+    drawer.querySelector("#notifClearReadBtn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await clearRead();
+    });
+
+    drawer.querySelector("#notifSoundBtn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const nextSound = !state.preferences?.sound_enabled;
+      state.preferences.sound_enabled = nextSound;
+      renderDrawer();
+      await savePreferences({ ...state.preferences, sound_enabled: nextSound });
+    });
+
+    drawer.querySelector("#notifEnableWebBtn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await requestBrowserPermission();
+      renderDrawer();
+    });
+
+    drawer.querySelector("#notifOpenCenterBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleDrawer(false);
+      if (typeof switchTab === "function") switchTab("gen_notifications");
+    });
+
+    drawer.querySelector("#notifQuickBroadcastBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleDrawer(false);
+      window._openNotifSubtab = "broadcast";
+      if (typeof switchTab === "function") switchTab("gen_notifications");
+    });
+
+    drawer.querySelectorAll(".notif-prio-chip").forEach((chip) => {
+      chip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        drawerPriority = chip.dataset.prio || "all";
+        renderDrawer();
+      });
+    });
+
+    drawer.querySelector("#notifUnreadOnlyChk")?.addEventListener("change", (e) => {
+      drawerUnreadOnly = Boolean(e.target.checked);
+      renderDrawer();
+    });
+
+    drawer.querySelector("#notifDrawerModSel")?.addEventListener("change", (e) => {
+      drawerModule = e.target.value || "all";
+      renderDrawer();
+    });
+
+    drawer.querySelector("#notifSortToggleBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      drawerSort = drawerSort === "priority" ? "latest" : "priority";
+      pollNow(false);
+    });
+
+    drawer.querySelectorAll(".notif-btn-read").forEach((b) => {
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await markRead(parseInt(b.dataset.id, 10));
+      });
+    });
+
+    drawer.querySelectorAll(".notif-btn-dismiss").forEach((b) => {
+      b.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await dismiss(parseInt(b.dataset.id, 10));
+      });
+    });
+
+    drawer.querySelectorAll(".notif-item").forEach((card) => {
+      card.addEventListener("click", () => {
+        const nid = parseInt(card.dataset.notifId, 10);
+        const found = (state.items || []).find((x) => x.id === nid);
+        if (found) navigateToNotification(found);
+      });
+    });
+  }
+
+  function toggleDrawer(forceOpen = null) {
+    drawerOpen = forceOpen === null ? !drawerOpen : Boolean(forceOpen);
+    renderDrawer();
+    if (drawerOpen) {
+      pollNow(false);
+    }
+  }
+
+  async function navigateToNotification(item) {
+    if (!item) return;
+    if (item.id && !item.is_read) {
+      markRead(item.id).catch(() => {});
+    }
+    toggleDrawer(false);
+
+    // For superadmin viewing a company-specific notification, sync company switcher cleanly when needed
+    const u = window.currentUser;
+    if (u && u.role === "superadmin" && item.company_id) {
+      const sel = document.getElementById("companySelect");
+      if (sel && String(window.selectedCompanyId || "all") !== "all" && String(window.selectedCompanyId) !== String(item.company_id)) {
+        window.selectedCompanyId = String(item.company_id);
+        sel.value = String(item.company_id);
+        try { localStorage.setItem("selectedCompanyId", String(item.company_id)); } catch (_) {}
+      }
+    }
+
+    if (item.target_subtab) {
+      window._openNotifSubtab = item.target_subtab;
+    }
+
+    const route = String(item.target_route || "gen_notifications").replace(/^#/, "");
+    if (typeof window.hasMenuAccess === "function" && window.hasMenuAccess(route)) {
+      switchTab(route);
+    } else if (typeof switchTab === "function") {
+      switchTab("gen_notifications");
+    }
+  }
+
+  async function requestBrowserPermission() {
+    if (typeof Notification === "undefined") {
+      showToast("This browser does not support Web Notifications.", "error");
+      return "unsupported";
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === "granted") {
+        await registerServiceWorkerAndSync();
+        showToast("Browser Web Notifications enabled!", "success");
+      } else if (perm === "denied") {
+        showToast("Browser Web Notifications were blocked. You can re-enable them in browser site permissions.", "warning");
+      }
+      return perm;
+    } catch (err) {
+      showToast("Could not request notification permission: " + err.message, "error");
+      return "default";
+    }
+  }
+
+  function notifySubscribers() {
+    listeners.forEach((fn) => {
+      try { fn(state); } catch (_) {}
+    });
+  }
+
+  function notifyOtherTabs(evtType) {
+    try {
+      if (broadcastChannel) broadcastChannel.postMessage({ type: evtType, ts: Date.now() });
+      else localStorage.setItem("erp_notif_sync_ping", `${evtType}:${Date.now()}`);
+    } catch (_) {}
+  }
+
+  async function pollNow(includeDigest = false) {
+    if (isPolling || !getToken()) return;
+    isPolling = true;
+    try {
+      const qs = new URLSearchParams({
+        action: "poll",
+        since_id: String(lastSeenMaxId || 0),
+        sort: drawerSort,
+        limit: "25"
+      });
+      if (includeDigest) qs.set("include_digest", "1");
+
+      const res = await fetch(`${API_BASE}/notifications?${qs.toString()}`, { headers: authHeaders() });
+      if (!res || !res.ok) return;
+      const data = await res.json();
+      if (!data.success) return;
+
+      const prevMax = lastSeenMaxId;
+      state.summary = data.summary || state.summary;
+      state.items = Array.isArray(data.notifications) ? data.notifications : state.items;
+      if (data.preferences) {
+        state.preferences = { ...state.preferences, ...data.preferences };
+        if (!drawerSort && data.preferences.default_sort) drawerSort = data.preferences.default_sort;
+      }
+
+      const nextMax = parseInt(data.summary?.max_id || 0, 10) || prevMax;
+      if (nextMax > lastSeenMaxId) lastSeenMaxId = nextMax;
+
+      if (initialBaselineSet && Array.isArray(data.new_items) && data.new_items.length > 0) {
+        let highestPrioRank = 99;
+        let topPriority = "low";
+        for (const item of data.new_items) {
+          const rank = PRIO_RANK[String(item.priority || "medium").toLowerCase()] || 3;
+          if (rank < highestPrioRank) {
+            highestPrioRank = rank;
+            topPriority = String(item.priority || "medium").toLowerCase();
+          }
+          showLiveToastForItem(item);
+          showBrowserNotification(item);
+        }
+        if (highestPrioRank <= 2) {
+          playAlertTone(topPriority);
+        }
+      }
+      initialBaselineSet = true;
+
+      updateBellAndTitle();
+      if (drawerOpen) renderDrawer();
+      notifySubscribers();
+    } catch (_) {
+    } finally {
+      isPolling = false;
+    }
+  }
+
+  function syncSoon() {
+    if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = setTimeout(() => {
+      pollNow(false);
+    }, 380);
+  }
+
+  async function markRead(idOrIds) {
+    const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+    state.items = (state.items || []).map((n) => (ids.includes(n.id) ? { ...n, is_read: true } : n));
+    renderDrawer();
+    await fetch(`${API_BASE}/notifications?action=mark-read`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ ids })
+    }).catch(() => {});
+    await pollNow(false);
+    notifyOtherTabs("notif_changed");
+  }
+
+  async function markAllRead(filters = {}) {
+    await fetch(`${API_BASE}/notifications?action=mark-all-read`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify(filters)
+    }).catch(() => {});
+    await pollNow(false);
+    notifyOtherTabs("notif_changed");
+  }
+
+  async function dismiss(idOrIds) {
+    const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+    state.items = (state.items || []).filter((n) => !ids.includes(n.id));
+    renderDrawer();
+    await fetch(`${API_BASE}/notifications?action=dismiss`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ ids })
+    }).catch(() => {});
+    await pollNow(false);
+    notifyOtherTabs("notif_changed");
+  }
+
+  async function clearRead() {
+    await fetch(`${API_BASE}/notifications?action=clear-read`, {
+      method: "POST",
+      headers: authHeaders()
+    }).catch(() => {});
+    await pollNow(false);
+    notifyOtherTabs("notif_changed");
+  }
+
+  async function savePreferences(prefs) {
+    const res = await fetch(`${API_BASE}/notifications?action=save-preferences`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify(prefs || {})
+    });
+    const data = await res.json();
+    if (data.success && data.preferences) {
+      state.preferences = { ...state.preferences, ...data.preferences };
+      drawerSort = state.preferences.default_sort || "priority";
+      notifyOtherTabs("prefs_changed");
+      notifySubscribers();
+    }
+    return data;
+  }
+
+  function scheduleAdaptivePoll() {
+    if (pollTimer) clearInterval(pollTimer);
+    const intervalMs = document.visibilityState === "hidden" ? 60000 : 25000;
+    pollTimer = setInterval(() => {
+      if (getToken()) pollNow(false);
+    }, intervalMs);
+  }
+
+  function start() {
+    if (started) {
+      pollNow(false);
+      return;
+    }
+    started = true;
+
+    const bellBtn = document.getElementById("notifBellBtn");
+    if (bellBtn && !bellBtn.dataset.notifAttached) {
+      bellBtn.dataset.notifAttached = "true";
+      bellBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDrawer();
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!drawerOpen) return;
+      const drawer = document.getElementById("notifDrawer");
+      const wrap = document.getElementById("notifBellWrap");
+      if (drawer && !drawer.contains(e.target) && wrap && !wrap.contains(e.target)) {
+        toggleDrawer(false);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && drawerOpen) toggleDrawer(false);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      scheduleAdaptivePoll();
+      if (document.visibilityState === "visible" && getToken()) {
+        syncSoon();
+      }
+    });
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        broadcastChannel = new BroadcastChannel("erp_notifications_sync");
+        broadcastChannel.onmessage = () => pollNow(false);
+      } catch (_) {}
+    }
+
+    registerServiceWorkerAndSync();
+
+    let runDigest = false;
+    try {
+      if (!sessionStorage.getItem("erp_notif_digest_done")) {
+        sessionStorage.setItem("erp_notif_digest_done", "1");
+        runDigest = true;
+      }
+    } catch (_) {}
+
+    pollNow(runDigest);
+    scheduleAdaptivePoll();
+  }
+
+  return {
+    start,
+    pollNow,
+    syncSoon,
+    toggleDrawer,
+    markRead,
+    markAllRead,
+    dismiss,
+    clearRead,
+    savePreferences,
+    requestBrowserPermission,
+    navigateToNotification,
+    getState: () => state,
+    subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+    PRIO_LABEL,
+    PRIO_ICON,
+    MOD_LABEL
   };
 })();
 

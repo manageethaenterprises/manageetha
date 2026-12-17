@@ -8,6 +8,7 @@ const {
   buildSanitizedRequestSummary,
   flushRequestAuditLog
 } = require("./auditTrail");
+const { safeEmitNotification } = require("./notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 const ALLOWED_SECURITY_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
@@ -507,6 +508,38 @@ async function recordLoginFailure(sql, { ip, identifier, userId = null, companyI
         ip,
         ua,
         reason: blockReason
+      });
+      await safeEmitNotification(sql, {
+        companyId: companyId || null,
+        includeSuperadmins: true,
+        securityOnly: true,
+        excludeActor: false,
+        priority: "critical",
+        module: "security",
+        category: "ip_blocked",
+        icon: "🚨",
+        title: `IP Blocked After Failed Logins: ${ip}`,
+        message: `Account "${String(identifier || "unknown")}" triggered automatic lockout after ${nextAttempts} failed login attempts (${scope === "ip_only" ? "IP" : "IP + User"}).`,
+        targetRoute: "sa_login_logs",
+        referenceType: "ip_login_blocks",
+        dedupKey: `ip_blk_${ip}_${Math.floor(Date.now() / (15 * 60 * 1000))}`,
+        dedupHours: 1
+      });
+    } else if (nextAttempts >= 3) {
+      await safeEmitNotification(sql, {
+        companyId: companyId || null,
+        includeSuperadmins: true,
+        securityOnly: true,
+        excludeActor: false,
+        priority: "high",
+        module: "security",
+        category: "login_warning",
+        icon: "⚠️",
+        title: `Multiple Failed Logins (${nextAttempts}/${policy.max_wrong_attempts}): ${ip}`,
+        message: `Failed login attempt on "${String(identifier || "unknown")}" from IP ${ip}. Reason: ${reason}.`,
+        targetRoute: "sa_login_logs",
+        dedupKey: `ip_warn_${ip}_${Math.floor(Date.now() / (60 * 60 * 1000))}`,
+        dedupHours: 1
       });
     }
 

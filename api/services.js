@@ -4,6 +4,7 @@ const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = req
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -345,6 +346,23 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         RETURNING *
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "service"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: isWarranty ? "high" : "medium",
+        module: "services",
+        category: isWarranty ? "warranty_job_created" : "service_job_created",
+        icon: isWarranty ? "🛡️" : "🔧",
+        title: `${isWarranty ? "Warranty " : ""}Service Job #${jobNum} Created`,
+        message: `${customer_name ? `Customer: ${customer_name} • ` : ""}${String(complaint || "").slice(0, 140)}`,
+        targetRoute: isWarranty ? "svc_warranty" : "svc_paid",
+        referenceType: "service_jobs",
+        referenceId: newJob[0]?.id
+      });
+
       return res.status(200).json({ success: true, job: newJob[0], message: `Service Job ${jobNum} created successfully!` });
     }
 
@@ -382,6 +400,23 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         WHERE id = ${jobId}
         RETURNING *
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: currentJob.company_id,
+        roles: ["storeadmin", "service"],
+        includeSuperadmins: false,
+        excludeActor: true,
+        actorUser: user,
+        priority: isClosed ? "medium" : "low",
+        module: "services",
+        category: "service_job_status_updated",
+        icon: isClosed ? "✅" : "🔧",
+        title: `Service Job #${currentJob.job_number || jobId} -> ${String(newStatus).toUpperCase()}`,
+        message: `${diagnosis ? `Diagnosis: ${String(diagnosis).slice(0, 120)}` : `Updated by @${user.username}`}`,
+        targetRoute: currentJob.service_type === "warranty" ? "svc_warranty" : "svc_paid",
+        referenceType: "service_jobs",
+        referenceId: jobId
+      });
 
       return res.status(200).json({ success: true, job: updated[0], message: `Job status updated to '${newStatus}'` });
     }
@@ -457,6 +492,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         RETURNING id
       `;
 
+      if (pId && from_inventory) {
+        await checkAndEmitStockAlerts(sql, { productIds: [pId], companyId: user.company_id, actorUser: user });
+      }
       return res.status(200).json({ success: true, message: `Spare part '${pName}' added to job!` });
     }
 
@@ -509,6 +547,23 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         WHERE id = ${jId}
         RETURNING id
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "service", "accountant"],
+        includeSuperadmins: false,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "services",
+        category: "service_payment_received",
+        icon: "💸",
+        title: `Service Payment Collected: ₹${payAmount.toLocaleString("en-IN")}`,
+        message: `Receipt #${newRcptNo} for Job #${job.job_number || jId} • Balance Due: ₹${newPending.toLocaleString("en-IN")}.`,
+        targetRoute: "svc_receipts",
+        referenceType: "service_payments",
+        referenceId: newPay[0]?.id
+      });
 
       return res.status(200).json({
         success: true,
@@ -677,6 +732,21 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const deleted = await sql`DELETE FROM service_jobs WHERE id = ${jobId} RETURNING id, job_number`;
       if (deleted.length === 0) return res.status(404).json({ error: "Job not found" });
 
+      await safeEmitNotification(sql, {
+        companyId: null,
+        roles: ["storeadmin", "service"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "high",
+        module: "services",
+        category: "service_job_deleted",
+        icon: "🗑️",
+        title: `Service Job #${deleted[0].job_number} Deleted`,
+        message: `Deleted by Superadmin @${user.username}.`,
+        targetRoute: "svc_warranty"
+      });
+
       return res.status(200).json({ success: true, message: `Service Job #${deleted[0].job_number} deleted successfully` });
     }
 
@@ -770,6 +840,21 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
           RETURNING id
         `;
       }
+
+      await safeEmitNotification(sql, {
+        companyId: pay.company_id || null,
+        roles: ["storeadmin", "accountant", "service"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "high",
+        module: "services",
+        category: "service_payment_deleted",
+        icon: "🗑️",
+        title: `Service Payment #${pay.receipt_number || payId} Deleted`,
+        message: `Deleted by Superadmin @${user.username}. Service job balance updated.`,
+        targetRoute: "svc_payments"
+      });
 
       return res.status(200).json({ success: true, message: `Payment receipt #${pay.receipt_number || payId} deleted` });
     }

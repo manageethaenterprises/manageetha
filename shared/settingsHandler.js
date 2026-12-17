@@ -2,6 +2,7 @@ const { getSQL } = require("./db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
 const { getInspenoxGmailConfig } = require("./securityMonitor");
 const { ensureAuditColumnsForTables } = require("./auditTrail");
+const { safeEmitNotification } = require("./notificationCenter");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
@@ -275,6 +276,21 @@ async function handleSettings(req, res) {
         `;
       } catch (_) {}
 
+      await safeEmitNotification(sql, {
+        companyId: user.company_id,
+        targetUserIds: [user.id],
+        includeSuperadmins: false,
+        excludeActor: false,
+        actorUser: user,
+        priority: "low",
+        module: "general",
+        category: "profile_updated",
+        icon: "👤",
+        title: "Profile Details Updated",
+        message: "Your personal contact details and email settings have been saved.",
+        targetRoute: "gen_settings"
+      });
+
       return res.status(200).json({
         success: true,
         user: updated[0],
@@ -399,6 +415,22 @@ async function handleSettings(req, res) {
           VALUES (${user.company_id}, ${user.id}, 'password_reset_otp', 'settings', 'users', ${user.id})
         `;
       } catch (_) {}
+
+      await safeEmitNotification(sql, {
+        companyId: user.company_id,
+        targetUserIds: [user.id],
+        includeSuperadmins: true,
+        securityOnly: false,
+        excludeActor: false,
+        actorUser: user,
+        priority: "high",
+        module: "security",
+        category: "password_reset_otp",
+        icon: "🔐",
+        title: `Password Reset via OTP (${user.username})`,
+        message: `Account password for @${user.username} was reset using Email OTP verification.`,
+        targetRoute: "gen_security"
+      });
 
       return res.status(200).json({
         success: true,
@@ -545,6 +577,21 @@ async function handleSettings(req, res) {
 
       const hash = await bcrypt.hash(new_password, 10);
       await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${targetId} RETURNING id`;
+
+      await safeEmitNotification(sql, {
+        companyId: null,
+        targetUserIds: [targetId],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "high",
+        module: "security",
+        category: "admin_password_reset",
+        icon: "🔑",
+        title: "Account Password Reset by Superadmin",
+        message: `Password for user #${targetId} was updated directly by Superadmin @${user.username}.`,
+        targetRoute: "sa_users"
+      });
 
       return res.status(200).json({
         success: true,

@@ -218,6 +218,7 @@ const {
 const { toSafeInt, toSafeDateStr } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
+const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames, formatActorDisplayName } = require("../shared/auditTrail");
 const { computeFieldChanges, recordSalesDocumentModification } = require("../shared/modificationAlert");
 
@@ -612,6 +613,21 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       } catch (err) {
         console.error("Incentive expense bulk sync error:", err.message);
       }
+
+      await safeEmitNotification(sql, {
+        companyId: null,
+        roles: ["storeadmin", "hr", "sales", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "hr",
+        category: "incentives_released",
+        icon: "🎁",
+        title: "Lead Sales Incentives Released",
+        message: `Incentives released & posted to expenses by @${user.username}.`,
+        targetRoute: "hr_incentives"
+      });
 
       return res.status(200).json({ success: true, message: "Incentives released & added to company expenses successfully!" });
     }
@@ -1436,6 +1452,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       }
 
       // Batch insert sale_items & deduct inventory stock atomically in parallel instead of per-item loops
+      let soldProdIds = [];
       if (Array.isArray(items) && items.length > 0) {
         const sSaleIds = [], sProdIds = [], sDescs = [], sHsns = [], sQtys = [], sRates = [], sDiscounts = [], sTaxables = [];
         const sGstRates = [], sCgsts = [], sSgsts = [], sIgsts = [], sTotals = [], sSerials = [], sPriceModes = [];
@@ -1479,6 +1496,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         }
 
         const dedProdIds = Array.from(stockDeductByProd.keys());
+        soldProdIds = dedProdIds;
         const dedQtys = dedProdIds.map(pid => stockDeductByProd.get(pid));
 
         await Promise.all([
@@ -1531,6 +1549,30 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         WHERE sp.sale_id = ${newSale[0].id}
         ORDER BY sp.payment_date ASC, sp.id ASC
       `;
+
+      if (soldProdIds.length > 0) {
+        await checkAndEmitStockAlerts(sql, { productIds: soldProdIds, companyId: compId, actorUser: user });
+      }
+      const isHighCreditSale = pendingAmt > 10000;
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        companyName: fullSaleDetails[0]?.company_name || null,
+        roles: ["storeadmin", "sales", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: !isHighCreditSale,
+        actorUser: user,
+        priority: isHighCreditSale ? "high" : "medium",
+        module: "sales",
+        category: shouldGenerateTaxInvoice ? "direct_invoice_created" : "sale_created",
+        icon: isHighCreditSale ? "⚠️" : "🛒",
+        title: shouldGenerateTaxInvoice
+          ? `Direct Invoice #${invNo} (₹${Number(grandTotal).toLocaleString("en-IN")})`
+          : `New Sale #${dcNo || newSale[0].id} (₹${Number(grandTotal).toLocaleString("en-IN")})`,
+        message: `Customer: ${customer_name || "Walk-in"}${pendingAmt > 0.01 ? ` • Pending Balance: ₹${pendingAmt.toLocaleString("en-IN")}` : " • Paid"}.`,
+        targetRoute: shouldGenerateTaxInvoice ? "sales_invoices" : "sales_dc_payments",
+        referenceType: "sales",
+        referenceId: newSale[0].id
+      });
 
       return res.status(200).json({
         success: true,
@@ -1733,6 +1775,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         `;
         if (compDet.length > 0) fullCustomSale = { ...fullCustomSale, ...compDet[0] };
       } catch (_) {}
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        companyName: fullCustomSale?.company_name || null,
+        roles: ["storeadmin", "sales", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: computedGrandTotal >= 100000 ? "high" : "medium",
+        module: "sales",
+        category: "custom_invoice_created",
+        icon: "🧾",
+        title: `Custom Invoice #${invNo} (₹${Number(computedGrandTotal).toLocaleString("en-IN")})`,
+        message: `Billed to ${customer_name || "Customer"} by @${user.username}.`,
+        targetRoute: "sales_invoices",
+        referenceType: "sales",
+        referenceId: saleId
+      });
 
       return res.status(200).json({
         success: true,
@@ -1979,6 +2039,25 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const succMsg = payAmount > 0
         ? `Payment of ₹${payAmount.toFixed(2)}${discAmount > 0 ? ` with ₹${discAmount.toFixed(2)} discount` : ''} recorded successfully!`
         : `Settlement discount of ₹${discAmount.toFixed(2)} applied successfully!`;
+
+      await safeEmitNotification(sql, {
+        companyId: sale.company_id,
+        roles: ["storeadmin", "sales", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: discAmount > 0 ? "high" : "medium",
+        module: "sales",
+        category: "sale_payment_received",
+        icon: "💳",
+        title: payAmount > 0
+          ? `Payment Collected: ₹${payAmount.toLocaleString("en-IN")} (${sale.customer_name || "Customer"})`
+          : `Settlement Discount Applied: ₹${discAmount.toLocaleString("en-IN")}`,
+        message: `${sale.challan_number ? `DC #${sale.challan_number}` : `Order #${sale.id}`} • Remaining Due: ₹${newPending.toLocaleString("en-IN")}.`,
+        targetRoute: "sales_receipts",
+        referenceType: "sales",
+        referenceId: sale.id
+      });
 
       return res.status(200).json({
         success: true,
@@ -2410,6 +2489,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         ORDER BY sp.payment_date ASC, sp.id ASC
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: sale.company_id,
+        companyName: fullSale[0]?.company_name || null,
+        roles: ["storeadmin", "sales", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "sales",
+        category: "tax_invoice_raised",
+        icon: "🧾",
+        title: `Tax Invoice #${invNo} Raised`,
+        message: `Customer: ${fullSale[0]?.customer_name || sale.customer_name || "Walk-in"} • Total: ₹${Number(sale.grand_total || 0).toLocaleString("en-IN")}.`,
+        targetRoute: "sales_invoices",
+        referenceType: "sales",
+        referenceId: sale.id
+      });
+
       return res.status(200).json({
         success: true,
         message: `Tax Invoice #${invNo} raised successfully!`,
@@ -2535,6 +2632,25 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         WHERE sp.sale_id = ${sale.id}
         ORDER BY sp.payment_date ASC, sp.id ASC
       `;
+
+      const dcDueAmt = parseFloat(sale.pending_amount || 0);
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        companyName: fullSale[0]?.company_name || null,
+        roles: ["storeadmin", "sales", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: dcDueAmt > 0.01 ? "high" : "medium",
+        module: "sales",
+        category: "dc_raised",
+        icon: "🚛",
+        title: `Delivery Challan #${dcNo} Issued`,
+        message: `Dispatched for ${fullSale[0]?.cust_name || sale.customer_name || "Customer"}${dcDueAmt > 0.01 ? ` (Balance Due: ₹${dcDueAmt.toLocaleString("en-IN")})` : ""}.`,
+        targetRoute: "sales_invoices",
+        referenceType: "sales",
+        referenceId: sale.id
+      });
 
       return res.status(200).json({
         success: true,
@@ -3457,6 +3573,21 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       // Re-sequence remaining invoices within THIS series only so numbers stay gapless
       await resequenceInvoices(sql, compId, null, seriesFilter);
 
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "sales",
+        category: "invoice_deleted",
+        icon: "🗑️",
+        title: `Tax Invoice #${invObj.invoice_number || invId} Deleted`,
+        message: `Deleted by @${user.username}. Linked stock restored and remaining invoice series re-sequenced.`,
+        targetRoute: "sales_invoices"
+      });
+
       return res.status(200).json({ success: true, message: "Invoice & sale deleted, product stock restored to inventory, and remaining invoice numbers re-sequenced successfully!" });
     }
 
@@ -3487,6 +3618,21 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       await sql`DELETE FROM sales_returns WHERE sale_id = ${saleId}`;
       await sql`DELETE FROM invoices WHERE sale_id = ${saleId}`;
       await sql`DELETE FROM sales WHERE id = ${saleId}`;
+
+      await safeEmitNotification(sql, {
+        companyId: saleRows[0]?.company_id || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "sales",
+        category: "dc_deleted",
+        icon: "🗑️",
+        title: `Delivery Challan #${saleRows[0]?.challan_number || saleId} Deleted`,
+        message: `Deleted by @${user.username}. Product stock restored to inventory.`,
+        targetRoute: "sales_dc_payments"
+      });
 
       return res.status(200).json({ success: true, message: "Delivery Challan deleted and product stock restored to inventory successfully!" });
     }
@@ -3624,6 +3770,21 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
       // Re-sequence remaining payment receipts so numbers stay gapless and strictly sequential
       await resequenceReceipts(sql, compId);
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "sales",
+        category: "receipt_deleted",
+        icon: "🗑️",
+        title: `Payment Receipt #${payObj.receipt_number || payId} Deleted (₹${parseFloat(payObj.amount || 0).toLocaleString("en-IN")})`,
+        message: `Deleted by @${user.username}. Sale balance recalculated & receipt sequence updated.`,
+        targetRoute: "sales_receipts"
+      });
 
       return res.status(200).json({ success: true, message: "Payment receipt deleted, balance updated & receipt numbers re-sequenced successfully!" });
     }
@@ -3879,6 +4040,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
       const compRows = await sql`SELECT * FROM companies WHERE id = ${saleObj.company_id}`;
       const companyObj = compRows[0] || {};
+
+      await safeEmitNotification(sql, {
+        companyId: saleObj.company_id,
+        companyName: companyObj.name || null,
+        roles: ["storeadmin", "sales", "inventory", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "sales",
+        category: "sales_return_processed",
+        icon: "↩️",
+        title: `Sales Return #${returnNo} Processed (₹${refAmt.toLocaleString("en-IN")})`,
+        message: `${qtyRet}x ${prodObj.name || product_name || "Item"} returned by ${saleObj.customer_name || "Customer"}${reason ? ` • Reason: ${reason}` : ""}.`,
+        targetRoute: "sales_returns",
+        referenceType: "sales_returns",
+        referenceId: newRet[0]?.id
+      });
 
       return res.status(200).json({
         success: true,

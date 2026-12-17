@@ -12,6 +12,7 @@ const {
   getSecurityPolicy,
   logLoginAudit
 } = require("./securityMonitor");
+const { safeEmitNotification } = require("./notificationCenter");
 
 function resolveWindowHours(winStr) {
   const w = String(winStr || "24h").trim().toLowerCase();
@@ -136,6 +137,20 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       ip: clientIp,
       ua,
       reason: `Security Monitor OTP sent to ${targetEmail}`
+    });
+    await safeEmitNotification(sql, {
+      companyId: ctx.dbUser.company_id,
+      includeSuperadmins: true,
+      securityOnly: true,
+      excludeActor: false,
+      actorUser: ctx.dbUser,
+      priority: "high",
+      module: "security",
+      category: "security_otp_sent",
+      icon: "🔐",
+      title: `Security Monitor OTP Requested by ${ctx.dbUser.username}`,
+      message: `Verification code sent to ${targetEmail} from IP ${clientIp}.`,
+      targetRoute: "sa_login_logs"
     });
 
     return res.status(200).json({
@@ -448,6 +463,20 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       ua: req.headers?.["user-agent"] || "",
       reason: `Unblocked IP ${affectedIp || blockId} by ${secCtx.dbUser.username}`
     });
+    await safeEmitNotification(sql, {
+      companyId: secCtx.dbUser.company_id,
+      includeSuperadmins: true,
+      securityOnly: true,
+      excludeActor: true,
+      actorUser: secCtx.dbUser,
+      priority: "high",
+      module: "security",
+      category: "ip_unblocked",
+      icon: "🔓",
+      title: `IP Unblocked: ${affectedIp || blockId}`,
+      message: `${secCtx.dbUser.username} unblocked IP ${affectedIp || blockId} for login access.`,
+      targetRoute: "sa_login_logs"
+    });
 
     return res.status(200).json({
       success: true,
@@ -488,6 +517,20 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       ip: ipAddr,
       ua: req.headers?.["user-agent"] || "",
       reason
+    });
+    await safeEmitNotification(sql, {
+      companyId: secCtx.dbUser.company_id,
+      includeSuperadmins: true,
+      securityOnly: true,
+      excludeActor: true,
+      actorUser: secCtx.dbUser,
+      priority: "critical",
+      module: "security",
+      category: "ip_blocked_manual",
+      icon: "⛔",
+      title: `IP Manually Blocked: ${ipAddr}`,
+      message: `${secCtx.dbUser.username} blocked IP ${ipAddr}. Reason: ${reason}`,
+      targetRoute: "sa_login_logs"
     });
 
     return res.status(200).json({

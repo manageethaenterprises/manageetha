@@ -13,6 +13,7 @@ const {
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { safeEmitNotification } = require("../shared/notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let capitalColEnsured = false;
@@ -122,6 +123,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         VALUES (${compId}, ${oldValue}, ${parseFloat(new_value)}, CURRENT_DATE, ${reason || 'Capital adjustment'}, ${docCheck.value}, ${user.id})
         RETURNING id, company_id, financial_year_id, old_value, new_value, effective_date, reason, changed_by, created_at
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "accountant",
+        category: "capital_updated",
+        icon: "💰",
+        title: `Working Capital Updated: ₹${oldValue.toLocaleString("en-IN")} -> ₹${parseFloat(new_value).toLocaleString("en-IN")}`,
+        message: `Reason: ${reason || "Capital adjustment"} • Updated by @${user.username}.`,
+        targetRoute: "acc_capital",
+        referenceType: "capital_entries",
+        referenceId: entry[0]?.id
+      });
 
       return res.status(200).json({ success: true, capital: entry[0], message: "Working capital updated successfully" });
     }
@@ -279,6 +297,25 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         created_by_user: user.username || user.name || '' 
       };
 
+      const expAmt = parseFloat(amount || 0);
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        companyName: compRows[0]?.name || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: expAmt >= 25000,
+        excludeActor: true,
+        actorUser: user,
+        priority: expAmt >= 25000 ? "high" : "medium",
+        module: "accountant",
+        category: "expense_created",
+        icon: "💸",
+        title: `Expense Recorded: ₹${expAmt.toLocaleString("en-IN")} (${category})`,
+        message: `${dealer_receiver ? `Payee: ${dealer_receiver} • ` : ""}Receipt #${receiptNo}.`,
+        targetRoute: "acc_expenses",
+        referenceType: "expenses",
+        referenceId: exp[0]?.id
+      });
+
       return res.status(200).json({ success: true, expense: savedExp, message: "Expense recorded successfully" });
     }
 
@@ -320,6 +357,21 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const deleted = await sql`DELETE FROM expenses WHERE id = ${expId} RETURNING *`;
       if (deleted.length === 0) return res.status(404).json({ error: "Expense entry not found" });
+
+      await safeEmitNotification(sql, {
+        companyId: deleted[0]?.company_id || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "accountant",
+        category: "expense_deleted",
+        icon: "🗑️",
+        title: `Expense Deleted (#${deleted[0]?.receipt_number || expId})`,
+        message: `₹${parseFloat(deleted[0]?.amount || 0).toLocaleString("en-IN")} (${deleted[0]?.category || "Expense"}) removed by @${user.username}.`,
+        targetRoute: "acc_expenses"
+      });
 
       return res.status(200).json({ success: true, message: "Expense deleted successfully!" });
     }
@@ -375,6 +427,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         )
         RETURNING *
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "accountant",
+        category: "loan_created",
+        icon: "🏦",
+        title: `Loan Recorded: ₹${parseFloat(principal_amount).toLocaleString("en-IN")} (${lender_name})`,
+        message: `Tenure: ${parseInt(tenure_months || 12, 10)}m @ ${parseFloat(interest_rate || 0)}% • EMI: ₹${parseFloat(emi_amount || 0).toLocaleString("en-IN")}.`,
+        targetRoute: "acc_loans",
+        referenceType: "loans",
+        referenceId: loan[0]?.id
+      });
 
       return res.status(200).json({ success: true, loan: loan[0], message: "Business loan recorded" });
     }
@@ -518,6 +587,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         `;
       } catch (e) {}
 
+      await safeEmitNotification(sql, {
+        companyId: existing[0]?.company_id || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "critical",
+        module: "accountant",
+        category: "bank_balance_adjusted",
+        icon: "🏦",
+        title: `Bank Account Balance Adjusted Manually`,
+        message: `Account #${accId}: ₹${parseFloat(existing[0]?.current_balance || 0).toLocaleString("en-IN")} -> ₹${parseFloat(updatedBalance || 0).toLocaleString("en-IN")} (${reason || "Manual adjustment"}).`,
+        targetRoute: "acc_settings",
+        referenceType: "bank_accounts",
+        referenceId: accId
+      });
+
       return res.status(200).json({ success: true, bank_account: updated[0], message: "Bank balance adjusted successfully!" });
     }
 
@@ -527,6 +613,21 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const deleted = await sql`DELETE FROM bank_accounts WHERE id = ${accId} RETURNING *`;
       if (deleted.length === 0) return res.status(404).json({ error: "Bank account not found" });
+
+      await safeEmitNotification(sql, {
+        companyId: deleted[0]?.company_id || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: false,
+        actorUser: user,
+        priority: "critical",
+        module: "accountant",
+        category: "bank_account_deleted",
+        icon: "🗑️",
+        title: `Bank Account Deleted (#${accId})`,
+        message: `${deleted[0]?.bank_name || "Bank Account"} removed by @${user.username}.`,
+        targetRoute: "acc_settings"
+      });
 
       return res.status(200).json({ success: true, message: "Bank account removed successfully!" });
     }
@@ -636,6 +737,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         )
         RETURNING id, bank_account_id, company_id, statement_period_from, statement_period_to, file_name, notes, uploaded_by, uploaded_at
       `;
+
+      await safeEmitNotification(sql, {
+        companyId: acc[0]?.company_id || null,
+        roles: ["storeadmin", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "medium",
+        module: "accountant",
+        category: "bank_statement_uploaded",
+        icon: "📑",
+        title: `Bank Statement Uploaded: ${file_name || "Bank_Statement"}`,
+        message: `Uploaded by @${user.username} for reconciliation.`,
+        targetRoute: "acc_capital",
+        referenceType: "bank_statements",
+        referenceId: inserted[0]?.id
+      });
 
       return res.status(200).json({ success: true, statement: inserted[0], message: "Bank statement uploaded and archived successfully!" });
     }
@@ -971,6 +1089,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
           WHERE id = ${txId}
           RETURNING *
         `;
+        await safeEmitNotification(sql, {
+          companyId: updated[0]?.company_id || null,
+          roles: ["storeadmin", "accountant"],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "critical",
+          module: "accountant",
+          category: "bank_txn_held",
+          icon: "⏸️",
+          title: `Bank Transaction Placed on HOLD (#${txId})`,
+          message: `Hold Reason: ${trimmedReason}`,
+          targetRoute: "acc_capital",
+          referenceType: "bank_statement_transactions",
+          referenceId: txId
+        });
+
         return res.status(200).json({ success: true, transaction: updated[0], message: "Transaction placed on hold." });
       } else {
         const bankAccId = parseInt(bank_account_id);
@@ -1000,6 +1135,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
           )
           RETURNING *
         `;
+        await safeEmitNotification(sql, {
+          companyId: compId,
+          roles: ["storeadmin", "accountant"],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "critical",
+          module: "accountant",
+          category: "bank_txn_held",
+          icon: "⏸️",
+          title: `Bank Transaction Placed on HOLD (₹${parseFloat(debit_amount || credit_amount || 0).toLocaleString("en-IN")})`,
+          message: `Hold Reason: ${trimmedReason}`,
+          targetRoute: "acc_capital",
+          referenceType: "bank_statement_transactions",
+          referenceId: inserted[0]?.id
+        });
+
         return res.status(200).json({ success: true, transaction: inserted[0], message: "Transaction placed on hold." });
       }
     }

@@ -8,6 +8,7 @@ const {
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { safeEmitNotification } = require("../shared/notificationCenter");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -513,6 +514,27 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
 
       await sql`UPDATE users SET last_login_at = NOW(), last_logout_at = NULL WHERE id = ${user.id}`;
 
+      if (status === "late" || status === "leave") {
+        await safeEmitNotification(sql, {
+          companyId: compId,
+          roles: ["storeadmin", "hr"],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "high",
+          module: "attendance",
+          category: status === "leave" ? "checkin_auto_leave" : "checkin_late",
+          icon: status === "leave" ? "⚠️" : "⏰",
+          title: status === "leave"
+            ? `Late Cutoff Auto-Leave: @${user.username}`
+            : `Late Check-In Recorded: @${user.username}`,
+          message: `Checked in at ${loginTime.slice(0, 5)} on ${today} (marked as ${status.toUpperCase()}).`,
+          targetRoute: "hr_attendance",
+          dedupKey: `checkin_${status}_${user.id}_${today}`,
+          dedupHours: 24
+        });
+      }
+
       return res.status(200).json({
         success: true,
         attendance: att[0],
@@ -575,6 +597,22 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
           ON CONFLICT DO NOTHING
         `;
       } catch (e) {}
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        targetEmployeeIds: [parseInt(employee_id, 10)],
+        roles: ["storeadmin", "hr"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "attendance",
+        category: "unexpected_leave_marked",
+        icon: "⚠️",
+        title: `Unexpected Leave Marked (${targetDate})`,
+        message: `${noteStr} — marked by @${user.username}.`,
+        targetRoute: "hr_attendance"
+      });
 
       return res.status(200).json({ success: true, record: rec[0], message: "Unexpected leave recorded successfully" });
     }
@@ -775,6 +813,23 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
         RETURNING *
       `;
 
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "hr"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "hr",
+        category: "leave_applied",
+        icon: "🏖️",
+        title: `Leave Application Submitted (${totalDays} day${totalDays === 1 ? "" : "s"})`,
+        message: `${user.username} requested leave from ${start_date} to ${end_date}${reason ? `: ${reason}` : ""}.`,
+        targetRoute: "hr_leave_mgmt",
+        referenceType: "leave_applications",
+        referenceId: app[0]?.id
+      });
+
       return res.status(200).json({ success: true, application: app[0], message: "Leave application submitted" });
     }
 
@@ -828,6 +883,27 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
           `;
           cur.setDate(cur.getDate() + 1);
         }
+      }
+
+      if (updated.length > 0) {
+        const lRow = updated[0];
+        await safeEmitNotification(sql, {
+          companyId: lRow.company_id,
+          targetEmployeeIds: lRow.employee_id ? [lRow.employee_id] : [],
+          roles: ["storeadmin", "hr"],
+          includeSuperadmins: false,
+          excludeActor: true,
+          actorUser: user,
+          priority: newStatus === "rejected" ? "high" : "medium",
+          module: "hr",
+          category: newStatus === "approved" ? "leave_approved" : "leave_rejected",
+          icon: newStatus === "approved" ? "✅" : "❌",
+          title: `Leave Request ${String(newStatus).toUpperCase()}`,
+          message: `Reviewed by @${user.username}${remarks ? ` — Remarks: ${remarks}` : ""}.`,
+          targetRoute: "gen_apply_leave",
+          referenceType: "leave_applications",
+          referenceId: lRow.id
+        });
       }
 
       return res.status(200).json({ success: true, application: updated[0], message: `Leave ${newStatus}` });

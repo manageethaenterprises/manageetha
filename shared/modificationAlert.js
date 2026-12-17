@@ -8,6 +8,7 @@ const {
   sendErpMailWithFallback
 } = require("./settingsHandler");
 const { getClientIp, ensureSecurityMonitorSchema } = require("./securityMonitor");
+const { safeEmitNotification } = require("./notificationCenter");
 
 const DEFAULT_MOD_ALERT_EMAIL = "info@manageetha.in";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -379,6 +380,28 @@ async function recordSalesDocumentModification(sql, store, {
       String(clientIp || "").slice(0, 58) || null
     ]
   ).catch(() => {});
+
+  if (Array.isArray(changes) && changes.length > 0) {
+    const hasCriticalField = changes.some((c) => ["invoice_number", "challan_number", "grand_total", "taxable_total", "tax_total"].includes(c.field));
+    await safeEmitNotification(sql, {
+      companyId: companyId || null,
+      companyName: companyName || null,
+      roles: ["storeadmin", "sales", "accountant"],
+      includeSuperadmins: true,
+      excludeActor: false,
+      actorUser: user,
+      priority: hasCriticalField ? "critical" : "high",
+      module: "sales",
+      category: "sales_document_modified",
+      icon: hasCriticalField ? "🚨" : "✏️",
+      title: `${docType} #${docNumber} Modified by ${actorName}`,
+      message: `${diffPreview}${companyName ? ` (${companyName})` : ""}`,
+      targetRoute: "sales_invoices",
+      referenceType: entityTable,
+      referenceId: recordId || saleId || null,
+      metadata: { doc_type: docType, doc_number: docNumber, changes_count: changes.length }
+    });
+  }
 
   return { emailAlert, reasonStr };
 }

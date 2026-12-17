@@ -18,6 +18,7 @@ const { withRequestMonitor } = require("../shared/securityMonitor");
 const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
+const { parseProductSearchTerms, filterAndRankProductRows } = require("../shared/inventorySearch");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -2358,9 +2359,28 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           }
         }
       }
-      const searchPat = buildSafeIlikePattern(req);
-      const sortKey = String(req.query.sort_key || '').trim();
-      const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+      const st = parseProductSearchTerms(req);
+      const hasSearch = st.hasSearch;
+      const isShortNum = st.isShortNumeric;
+      const isExplicitSku = st.isExplicitSku;
+      const hasLeadingZeroDigits = st.hasLeadingZeroDigits;
+      const hasSkuNum = st.skuNum !== null;
+      const skuNumVal = hasSkuNum ? st.skuNum : -1;
+      const searchPat = st.searchPat || "";
+      const prefixPat = st.prefixPat || "";
+      const trimmedLower = st.trimmedLower || "";
+      const cleanAlnum = st.cleanAlnum || "";
+      const compactPat = st.compactPat;
+      const hasMultiTokens = st.hasMultiTokens;
+      const tokenPats = st.tokenPats.length > 0 ? st.tokenPats : [""];
+      const hasDigits = st.hasDigits;
+      const wordNumRe = st.exactWordNumRegex || "^$";
+      const skuRegexMatch = st.skuRegexMatch;
+      const skuRegexExtract = st.skuRegexExtract;
+
+      const sortKey = String(req.query.sort_key || "").trim();
+      const sortDir = String(req.query.sort_dir || "asc").toLowerCase() === "desc" ? "desc" : "asc";
+      const sortByRelevance = hasSearch && (!pg.isPaged || !sortKey || sortKey === "relevance");
       const filterSupId = safeInt(req.query.supplier_id);
       const compScopeNull = !targetCompId;
 
@@ -2374,61 +2394,184 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           WHERE p.is_active = true
             AND (${compScopeNull} OR p.company_id = ${targetCompId})
             AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
-        )
-        SELECT rp.*, u_mod.username as modified_by_username
-        FROM ranked_products rp
-        LEFT JOIN users u_mod ON u_mod.id = rp.modified_by
-        WHERE (
-          ${searchPat === null}
-          OR COALESCE(rp.computed_all_sku, '') ILIKE ${searchPat}
-          OR COALESCE(rp.sku, '') ILIKE ${searchPat}
-          OR COALESCE(rp.name, '') ILIKE ${searchPat}
-          OR COALESCE(rp.brand, '') ILIKE ${searchPat}
-          OR COALESCE(rp.model, '') ILIKE ${searchPat}
-          OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
-          OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
-          OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
-          OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
-          OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
-          OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
-          OR EXISTS (
-            SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
-            WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+        ),
+        matched_products AS (
+          SELECT rp.*,
+            (CASE
+              WHEN ${!hasSearch} THEN 0
+              WHEN (
+                (${hasSkuNum} AND (
+                  (${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ~* ${skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(rp.computed_all_sku)) FROM ${skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                  OR (COALESCE(rp.sku, '') ~* ${skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(rp.sku)) FROM ${skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                ))
+                OR (${cleanAlnum !== ""} AND (
+                  REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') = ${cleanAlnum}
+                  OR (${compScopeNull} AND REGEXP_REPLACE(LOWER(COALESCE(rp.computed_all_sku, '')), '[^a-z0-9]', '', 'g') = ${cleanAlnum})
+                ))
+              ) THEN 0
+              WHEN LOWER(TRIM(COALESCE(rp.name, ''))) = ${trimmedLower}
+                OR LOWER(TRIM(COALESCE(rp.serial_no, ''))) = ${trimmedLower}
+                OR LOWER(TRIM(COALESCE(rp.barcode, ''))) = ${trimmedLower}
+                OR LOWER(TRIM(COALESCE(rp.hsn_sac, ''))) = ${trimmedLower}
+                THEN 1
+              WHEN (
+                ${hasSearch} AND (
+                  COALESCE(rp.name, '') ILIKE ${prefixPat}
+                  OR (${st.exactWordNumRegex !== null} AND COALESCE(rp.name, '') ~* ${wordNumRe})
+                )
+              ) THEN 2
+              WHEN (
+                ${hasSearch} AND (
+                  COALESCE(rp.name, '') ILIKE ${searchPat}
+                  OR (${compactPat !== null} AND REGEXP_REPLACE(LOWER(COALESCE(rp.name, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat})
+                )
+              ) THEN 3
+              WHEN (
+                ${hasSearch} AND (
+                  COALESCE(rp.brand, '') ILIKE ${searchPat}
+                  OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                  OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
+                )
+              ) THEN 4
+              ELSE 5
+            END)::int AS search_match_rank
+          FROM ranked_products rp
+          WHERE (
+            ${!hasSearch}
+            OR (
+              ${hasSkuNum} AND (
+                (COALESCE(rp.sku, '') ~* ${skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(rp.sku)) FROM ${skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                OR (${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ~* ${skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(rp.computed_all_sku)) FROM ${skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+              )
+            )
+            OR (
+              ${cleanAlnum !== ""} AND (
+                REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') = ${cleanAlnum}
+                OR (${compScopeNull} AND REGEXP_REPLACE(LOWER(COALESCE(rp.computed_all_sku, '')), '[^a-z0-9]', '', 'g') = ${cleanAlnum})
+              )
+            )
+            OR (
+              LOWER(TRIM(COALESCE(rp.name, ''))) = ${trimmedLower}
+              OR LOWER(TRIM(COALESCE(rp.serial_no, ''))) = ${trimmedLower}
+              OR LOWER(TRIM(COALESCE(rp.barcode, ''))) = ${trimmedLower}
+              OR LOWER(TRIM(COALESCE(rp.hsn_sac, ''))) = ${trimmedLower}
+              OR LOWER(TRIM(COALESCE(rp.rack_no, ''))) = ${trimmedLower}
+            )
+            OR (
+              ${isShortNum} AND (
+                (${hasLeadingZeroDigits} AND (
+                  COALESCE(rp.name, '') ILIKE ${searchPat}
+                  OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+                  OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                  OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ILIKE ${searchPat})
+                ))
+                OR (${!hasLeadingZeroDigits} AND (
+                  COALESCE(rp.name, '') ~* ${wordNumRe}
+                  OR COALESCE(rp.brand, '') ~* ${wordNumRe}
+                  OR COALESCE(rp.model, '') ~* ${wordNumRe}
+                  OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ~* ${wordNumRe})
+                ))
+              )
+            )
+            OR (
+              ${isExplicitSku} AND (
+                COALESCE(rp.name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+                OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ILIKE ${searchPat})
+              )
+            )
+            OR (
+              ${!isShortNum && !isExplicitSku} AND (
+                COALESCE(rp.name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+                OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
+                OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
+                OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
+                OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
+                OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+                OR (${!hasDigits} AND (COALESCE(rp.sku, '') ILIKE ${searchPat} OR (${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ILIKE ${searchPat})))
+                OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ILIKE ${searchPat})
+                OR (${compactPat !== null} AND (
+                  REGEXP_REPLACE(LOWER(COALESCE(rp.name, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat}
+                  OR REGEXP_REPLACE(LOWER(COALESCE(rp.model, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat}
+                  OR REGEXP_REPLACE(LOWER(COALESCE(rp.serial_no, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat}
+                  OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat})
+                ))
+                OR EXISTS (
+                  SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
+                  WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+                )
+                OR (${hasMultiTokens} AND NOT EXISTS (
+                  SELECT 1 FROM unnest(${tokenPats}::text[]) AS tok
+                  WHERE NOT (
+                    (
+                      COALESCE(rp.sku, '') || ' ' ||
+                      COALESCE(rp.computed_all_sku, '') || ' ' ||
+                      REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') || ' ' ||
+                      REGEXP_REPLACE(LOWER(COALESCE(rp.computed_all_sku, '')), '[^a-z0-9]', '', 'g') || ' ' ||
+                      CASE WHEN COALESCE(rp.sku, '') ~* ${skuRegexMatch} THEN '[sku' || CAST(SUBSTRING(UPPER(TRIM(rp.sku)) FROM ${skuRegexExtract}) AS BIGINT)::text || ']' ELSE '' END || ' ' ||
+                      CASE WHEN ${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ~* ${skuRegexMatch} THEN '[sku' || CAST(SUBSTRING(UPPER(TRIM(rp.computed_all_sku)) FROM ${skuRegexExtract}) AS BIGINT)::text || ']' ELSE '' END || ' ' ||
+                      COALESCE(rp.name, '') || ' ' ||
+                      COALESCE(rp.brand, '') || ' ' ||
+                      COALESCE(rp.model, '') || ' ' ||
+                      COALESCE(rp.serial_no, '') || ' ' ||
+                      COALESCE(rp.hsn_sac, '') || ' ' ||
+                      COALESCE(rp.supplier_name, '') || ' ' ||
+                      COALESCE(rp.company_name, '') || ' ' ||
+                      COALESCE(rp.rack_no, '') || ' ' ||
+                      COALESCE(rp.barcode, '')
+                    ) ILIKE tok
+                    OR EXISTS (
+                      SELECT 1 FROM product_suppliers ps2 JOIN suppliers s2 ON ps2.supplier_id = s2.id
+                      WHERE ps2.product_id = rp.id AND (COALESCE(s2.legal_name, '') ILIKE tok OR COALESCE(s2.trade_name, '') ILIKE tok)
+                    )
+                  )
+                ))
+              )
+            )
           )
         )
+        SELECT mp.*, u_mod.username as modified_by_username
+        FROM matched_products mp
+        LEFT JOIN users u_mod ON u_mod.id = mp.modified_by
         ORDER BY
-          CASE WHEN ${pg.isPaged && sortKey === 'sku' && sortDir === 'asc'} THEN (CASE WHEN ${compScopeNull} THEN rp.computed_all_sku ELSE rp.sku END) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'sku' && sortDir === 'desc'} THEN (CASE WHEN ${compScopeNull} THEN rp.computed_all_sku ELSE rp.sku END) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'asc'} THEN rp.name END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'desc'} THEN rp.name END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'brand' && sortDir === 'asc'} THEN rp.brand END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'brand' && sortDir === 'desc'} THEN rp.brand END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'serial_no' && sortDir === 'asc'} THEN rp.serial_no END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'serial_no' && sortDir === 'desc'} THEN rp.serial_no END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'asc'} THEN rp.supplier_name END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'desc'} THEN rp.supplier_name END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'hsn_sac' && sortDir === 'asc'} THEN rp.hsn_sac END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'hsn_sac' && sortDir === 'desc'} THEN rp.hsn_sac END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'gst_rate' && sortDir === 'asc'} THEN COALESCE(rp.gst_rate, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'gst_rate' && sortDir === 'desc'} THEN COALESCE(rp.gst_rate, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'purchase_rate' && sortDir === 'asc'} THEN COALESCE(rp.purchase_rate, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'purchase_rate' && sortDir === 'desc'} THEN COALESCE(rp.purchase_rate, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'transport_expenses' && sortDir === 'asc'} THEN COALESCE(rp.transport_expenses, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'transport_expenses' && sortDir === 'desc'} THEN COALESCE(rp.transport_expenses, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'selling_percentage' && sortDir === 'asc'} THEN COALESCE(rp.selling_percentage, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'selling_percentage' && sortDir === 'desc'} THEN COALESCE(rp.selling_percentage, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'selling_rate' && sortDir === 'asc'} THEN COALESCE(rp.selling_rate, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'selling_rate' && sortDir === 'desc'} THEN COALESCE(rp.selling_rate, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'mrp' && sortDir === 'asc'} THEN COALESCE(rp.mrp, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'mrp' && sortDir === 'desc'} THEN COALESCE(rp.mrp, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'current_stock' && sortDir === 'asc'} THEN COALESCE(rp.current_stock, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'current_stock' && sortDir === 'desc'} THEN COALESCE(rp.current_stock, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'weight' && sortDir === 'asc'} THEN COALESCE(rp.weight, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'weight' && sortDir === 'desc'} THEN COALESCE(rp.weight, 0) END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'rack_no' && sortDir === 'asc'} THEN rp.rack_no END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'rack_no' && sortDir === 'desc'} THEN rp.rack_no END DESC NULLS LAST,
-          CASE WHEN ${compScopeNull} THEN rp.company_name END ASC NULLS LAST,
-          rp.id ASC
+          CASE WHEN ${sortByRelevance} THEN mp.search_match_rank END ASC NULLS LAST,
+          CASE WHEN ${sortByRelevance} THEN COALESCE(mp.name, '') END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'sku' && sortDir === 'asc'} THEN (CASE WHEN ${compScopeNull} THEN mp.computed_all_sku ELSE mp.sku END) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'sku' && sortDir === 'desc'} THEN (CASE WHEN ${compScopeNull} THEN mp.computed_all_sku ELSE mp.sku END) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'asc'} THEN mp.name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'name' && sortDir === 'desc'} THEN mp.name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'brand' && sortDir === 'asc'} THEN mp.brand END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'brand' && sortDir === 'desc'} THEN mp.brand END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'serial_no' && sortDir === 'asc'} THEN mp.serial_no END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'serial_no' && sortDir === 'desc'} THEN mp.serial_no END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'asc'} THEN mp.supplier_name END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'supplier_name' && sortDir === 'desc'} THEN mp.supplier_name END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'hsn_sac' && sortDir === 'asc'} THEN mp.hsn_sac END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'hsn_sac' && sortDir === 'desc'} THEN mp.hsn_sac END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'gst_rate' && sortDir === 'asc'} THEN COALESCE(mp.gst_rate, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'gst_rate' && sortDir === 'desc'} THEN COALESCE(mp.gst_rate, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_rate' && sortDir === 'asc'} THEN COALESCE(mp.purchase_rate, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'purchase_rate' && sortDir === 'desc'} THEN COALESCE(mp.purchase_rate, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'transport_expenses' && sortDir === 'asc'} THEN COALESCE(mp.transport_expenses, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'transport_expenses' && sortDir === 'desc'} THEN COALESCE(mp.transport_expenses, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_percentage' && sortDir === 'asc'} THEN COALESCE(mp.selling_percentage, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_percentage' && sortDir === 'desc'} THEN COALESCE(mp.selling_percentage, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_rate' && sortDir === 'asc'} THEN COALESCE(mp.selling_rate, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'selling_rate' && sortDir === 'desc'} THEN COALESCE(mp.selling_rate, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'mrp' && sortDir === 'asc'} THEN COALESCE(mp.mrp, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'mrp' && sortDir === 'desc'} THEN COALESCE(mp.mrp, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'current_stock' && sortDir === 'asc'} THEN COALESCE(mp.current_stock, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'current_stock' && sortDir === 'desc'} THEN COALESCE(mp.current_stock, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'weight' && sortDir === 'asc'} THEN COALESCE(mp.weight, 0) END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'weight' && sortDir === 'desc'} THEN COALESCE(mp.weight, 0) END DESC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'rack_no' && sortDir === 'asc'} THEN mp.rack_no END ASC NULLS LAST,
+          CASE WHEN ${pg.isPaged && sortKey === 'rack_no' && sortDir === 'desc'} THEN mp.rack_no END DESC NULLS LAST,
+          CASE WHEN ${compScopeNull} THEN mp.company_name END ASC NULLS LAST,
+          mp.id ASC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
 
@@ -2438,7 +2581,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
               WITH ranked_products AS (
                 SELECT p.id, p.company_id, p.supplier_id, p.sku, p.name, p.brand, p.model, p.serial_no,
                        p.hsn_sac, p.rack_no, p.barcode, v.legal_name as supplier_name, c.name as company_name,
-                       ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as all_companies_sku
+                       ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as computed_all_sku
                 FROM products p
                 LEFT JOIN suppliers v ON p.supplier_id = v.id
                 LEFT JOIN companies c ON p.company_id = c.id
@@ -2449,21 +2592,100 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
               SELECT COUNT(*)::int as total
               FROM ranked_products rp
               WHERE (
-                ${searchPat === null}
-                OR COALESCE(rp.all_companies_sku, '') ILIKE ${searchPat}
-                OR COALESCE(rp.sku, '') ILIKE ${searchPat}
-                OR COALESCE(rp.name, '') ILIKE ${searchPat}
-                OR COALESCE(rp.brand, '') ILIKE ${searchPat}
-                OR COALESCE(rp.model, '') ILIKE ${searchPat}
-                OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
-                OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
-                OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
-                OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
-                OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
-                OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
-                OR EXISTS (
-                  SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
-                  WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+                ${!hasSearch}
+                OR (
+                  ${hasSkuNum} AND (
+                    (COALESCE(rp.sku, '') ~* ${skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(rp.sku)) FROM ${skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                    OR (${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ~* ${skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(rp.computed_all_sku)) FROM ${skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                  )
+                )
+                OR (
+                  ${cleanAlnum !== ""} AND (
+                    REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') = ${cleanAlnum}
+                    OR (${compScopeNull} AND REGEXP_REPLACE(LOWER(COALESCE(rp.computed_all_sku, '')), '[^a-z0-9]', '', 'g') = ${cleanAlnum})
+                  )
+                )
+                OR (
+                  LOWER(TRIM(COALESCE(rp.name, ''))) = ${trimmedLower}
+                  OR LOWER(TRIM(COALESCE(rp.serial_no, ''))) = ${trimmedLower}
+                  OR LOWER(TRIM(COALESCE(rp.barcode, ''))) = ${trimmedLower}
+                  OR LOWER(TRIM(COALESCE(rp.hsn_sac, ''))) = ${trimmedLower}
+                  OR LOWER(TRIM(COALESCE(rp.rack_no, ''))) = ${trimmedLower}
+                )
+                OR (
+                  ${isShortNum} AND (
+                    (${hasLeadingZeroDigits} AND (
+                      COALESCE(rp.name, '') ILIKE ${searchPat}
+                      OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+                      OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                      OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ILIKE ${searchPat})
+                    ))
+                    OR (${!hasLeadingZeroDigits} AND (
+                      COALESCE(rp.name, '') ~* ${wordNumRe}
+                      OR COALESCE(rp.brand, '') ~* ${wordNumRe}
+                      OR COALESCE(rp.model, '') ~* ${wordNumRe}
+                      OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ~* ${wordNumRe})
+                    ))
+                  )
+                )
+                OR (
+                  ${isExplicitSku} AND (
+                    COALESCE(rp.name, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+                    OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ILIKE ${searchPat})
+                  )
+                )
+                OR (
+                  ${!isShortNum && !isExplicitSku} AND (
+                    COALESCE(rp.name, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.brand, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.model, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.serial_no, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.supplier_name, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.hsn_sac, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.company_name, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.rack_no, '') ILIKE ${searchPat}
+                    OR COALESCE(rp.barcode, '') ILIKE ${searchPat}
+                    OR (${!hasDigits} AND (COALESCE(rp.sku, '') ILIKE ${searchPat} OR (${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ILIKE ${searchPat})))
+                    OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND COALESCE(rp.sku, '') ILIKE ${searchPat})
+                    OR (${compactPat !== null} AND (
+                      REGEXP_REPLACE(LOWER(COALESCE(rp.name, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat}
+                      OR REGEXP_REPLACE(LOWER(COALESCE(rp.model, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat}
+                      OR REGEXP_REPLACE(LOWER(COALESCE(rp.serial_no, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat}
+                      OR (NOT (COALESCE(rp.sku, '') ~* ${skuRegexMatch}) AND REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') ILIKE ${compactPat})
+                    ))
+                    OR EXISTS (
+                      SELECT 1 FROM product_suppliers ps JOIN suppliers s ON ps.supplier_id = s.id
+                      WHERE ps.product_id = rp.id AND (COALESCE(s.legal_name, '') ILIKE ${searchPat} OR COALESCE(s.trade_name, '') ILIKE ${searchPat})
+                    )
+                    OR (${hasMultiTokens} AND NOT EXISTS (
+                      SELECT 1 FROM unnest(${tokenPats}::text[]) AS tok
+                      WHERE NOT (
+                        (
+                          COALESCE(rp.sku, '') || ' ' ||
+                          COALESCE(rp.computed_all_sku, '') || ' ' ||
+                          REGEXP_REPLACE(LOWER(COALESCE(rp.sku, '')), '[^a-z0-9]', '', 'g') || ' ' ||
+                          REGEXP_REPLACE(LOWER(COALESCE(rp.computed_all_sku, '')), '[^a-z0-9]', '', 'g') || ' ' ||
+                          CASE WHEN COALESCE(rp.sku, '') ~* ${skuRegexMatch} THEN '[sku' || CAST(SUBSTRING(UPPER(TRIM(rp.sku)) FROM ${skuRegexExtract}) AS BIGINT)::text || ']' ELSE '' END || ' ' ||
+                      CASE WHEN ${compScopeNull} AND COALESCE(rp.computed_all_sku, '') ~* ${skuRegexMatch} THEN '[sku' || CAST(SUBSTRING(UPPER(TRIM(rp.computed_all_sku)) FROM ${skuRegexExtract}) AS BIGINT)::text || ']' ELSE '' END || ' ' ||
+                          COALESCE(rp.name, '') || ' ' ||
+                          COALESCE(rp.brand, '') || ' ' ||
+                          COALESCE(rp.model, '') || ' ' ||
+                          COALESCE(rp.serial_no, '') || ' ' ||
+                          COALESCE(rp.hsn_sac, '') || ' ' ||
+                          COALESCE(rp.supplier_name, '') || ' ' ||
+                          COALESCE(rp.company_name, '') || ' ' ||
+                          COALESCE(rp.rack_no, '') || ' ' ||
+                          COALESCE(rp.barcode, '')
+                        ) ILIKE tok
+                        OR EXISTS (
+                          SELECT 1 FROM product_suppliers ps2 JOIN suppliers s2 ON ps2.supplier_id = s2.id
+                          WHERE ps2.product_id = rp.id AND (COALESCE(s2.legal_name, '') ILIKE tok OR COALESCE(s2.trade_name, '') ILIKE tok)
+                        )
+                      )
+                    ))
+                  )
                 )
               )
             `
@@ -2499,6 +2721,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           r.all_companies_sku = r.computed_all_sku;
         }
         delete r.computed_all_sku;
+        delete r.search_match_rank;
         r.suppliers = supByProd.get(r.id) || [];
         if (!r.supplier_name && r.suppliers.length > 0) {
           r.supplier_name = r.suppliers[0].supplier_name;
@@ -2706,9 +2929,12 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
     else if (action === "deleted-products-list") {
       const pg = parsePaginationParams(req, 10);
-      const searchPat = buildSafeIlikePattern(req);
+      const st = parseProductSearchTerms(req);
       const filterCompId = isAll ? null : safeInt(compQuery);
       const useAll = !filterCompId;
+      const hasSkuNum = st.skuNum !== null;
+      const skuNumVal = hasSkuNum ? st.skuNum : -1;
+      const wordNumRe = st.exactWordNumRegex || "^$";
 
       let totalCount = 0;
       if (pg.isPaged) {
@@ -2719,13 +2945,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           WHERE p.is_active = false
             AND (${useAll} OR p.company_id = ${filterCompId})
             AND (
-              ${searchPat === null}
-              OR COALESCE(p.sku, '') ILIKE ${searchPat}
-              OR COALESCE(p.name, '') ILIKE ${searchPat}
-              OR COALESCE(p.brand, '') ILIKE ${searchPat}
-              OR COALESCE(p.model, '') ILIKE ${searchPat}
-              OR COALESCE(p.serial_no, '') ILIKE ${searchPat}
-              OR COALESCE(c.name, '') ILIKE ${searchPat}
+              ${!st.hasSearch}
+              OR (
+                ${hasSkuNum} AND COALESCE(p.sku, '') ~* ${st.skuRegexMatch}
+                AND CAST(SUBSTRING(UPPER(TRIM(p.sku)) FROM ${st.skuRegexExtract}) AS BIGINT) = ${skuNumVal}
+              )
+              OR (${!st.isShortNumeric} AND (
+                COALESCE(p.name, '') ILIKE ${st.searchPat}
+                OR COALESCE(p.brand, '') ILIKE ${st.searchPat}
+                OR COALESCE(p.model, '') ILIKE ${st.searchPat}
+                OR COALESCE(p.serial_no, '') ILIKE ${st.searchPat}
+                OR COALESCE(c.name, '') ILIKE ${st.searchPat}
+                OR (${!st.hasDigits} AND COALESCE(p.sku, '') ILIKE ${st.searchPat})
+              ))
+              OR (${st.isShortNumeric} AND (
+                (${st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ILIKE ${st.searchPat} OR COALESCE(p.model, '') ILIKE ${st.searchPat}))
+                OR (${!st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ~* ${wordNumRe} OR COALESCE(p.model, '') ~* ${wordNumRe}))
+              ))
             )
         `;
         totalCount = cntRows[0]?.total || 0;
@@ -2740,13 +2976,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         WHERE p.is_active = false
           AND (${useAll} OR p.company_id = ${filterCompId})
           AND (
-            ${searchPat === null}
-            OR COALESCE(p.sku, '') ILIKE ${searchPat}
-            OR COALESCE(p.name, '') ILIKE ${searchPat}
-            OR COALESCE(p.brand, '') ILIKE ${searchPat}
-            OR COALESCE(p.model, '') ILIKE ${searchPat}
-            OR COALESCE(p.serial_no, '') ILIKE ${searchPat}
-            OR COALESCE(c.name, '') ILIKE ${searchPat}
+            ${!st.hasSearch}
+            OR (
+              ${hasSkuNum} AND COALESCE(p.sku, '') ~* ${st.skuRegexMatch}
+              AND CAST(SUBSTRING(UPPER(TRIM(p.sku)) FROM ${st.skuRegexExtract}) AS BIGINT) = ${skuNumVal}
+            )
+            OR (${!st.isShortNumeric} AND (
+              COALESCE(p.name, '') ILIKE ${st.searchPat}
+              OR COALESCE(p.brand, '') ILIKE ${st.searchPat}
+              OR COALESCE(p.model, '') ILIKE ${st.searchPat}
+              OR COALESCE(p.serial_no, '') ILIKE ${st.searchPat}
+              OR COALESCE(c.name, '') ILIKE ${st.searchPat}
+              OR (${!st.hasDigits} AND COALESCE(p.sku, '') ILIKE ${st.searchPat})
+            ))
+            OR (${st.isShortNumeric} AND (
+              (${st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ILIKE ${st.searchPat} OR COALESCE(p.model, '') ILIKE ${st.searchPat}))
+              OR (${!st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ~* ${wordNumRe} OR COALESCE(p.model, '') ~* ${wordNumRe}))
+            ))
           )
         ORDER BY p.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
@@ -3510,8 +3756,11 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
     else if (action === "reorder-check") {
       const pg = parsePaginationParams(req, 10);
-      const searchPat = buildSafeIlikePattern(req);
+      const st = parseProductSearchTerms(req);
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
+      const hasSkuNum = st.skuNum !== null;
+      const skuNumVal = hasSkuNum ? st.skuNum : -1;
+      const wordNumRe = st.exactWordNumRegex || "^$";
 
       let totalCount = 0;
       if (pg.isPaged) {
@@ -3522,12 +3771,20 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           WHERE p.current_stock <= p.min_stock AND p.is_active = true
             AND (${isAll} OR p.company_id = ${cId})
             AND (
-              ${searchPat === null}
-              OR COALESCE(p.name, '') ILIKE ${searchPat}
-              OR COALESCE(p.brand, '') ILIKE ${searchPat}
-              OR COALESCE(p.model, '') ILIKE ${searchPat}
-              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
-              OR COALESCE(p.sku, '') ILIKE ${searchPat}
+              ${!st.hasSearch}
+              OR (${hasSkuNum} AND COALESCE(p.sku, '') ~* ${st.skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(p.sku)) FROM ${st.skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+              OR (${!st.isShortNumeric} AND (
+                COALESCE(p.name, '') ILIKE ${st.searchPat}
+                OR COALESCE(p.brand, '') ILIKE ${st.searchPat}
+                OR COALESCE(p.model, '') ILIKE ${st.searchPat}
+                OR COALESCE(v.legal_name, '') ILIKE ${st.searchPat}
+                OR (${!st.hasDigits} AND COALESCE(p.sku, '') ILIKE ${st.searchPat})
+                OR (NOT (COALESCE(p.sku, '') ~* ${st.skuRegexMatch}) AND COALESCE(p.sku, '') ILIKE ${st.searchPat})
+              ))
+              OR (${st.isShortNumeric} AND (
+                (${st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ILIKE ${st.searchPat} OR COALESCE(p.model, '') ILIKE ${st.searchPat}))
+                OR (${!st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ~* ${wordNumRe} OR COALESCE(p.model, '') ~* ${wordNumRe}))
+              ))
             )
         `;
         totalCount = cntRows[0]?.total || 0;
@@ -3548,12 +3805,20 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         WHERE p.current_stock <= p.min_stock AND p.is_active = true
           AND (${isAll} OR p.company_id = ${cId})
           AND (
-            ${searchPat === null}
-            OR COALESCE(p.name, '') ILIKE ${searchPat}
-            OR COALESCE(p.brand, '') ILIKE ${searchPat}
-            OR COALESCE(p.model, '') ILIKE ${searchPat}
-            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
-            OR COALESCE(p.sku, '') ILIKE ${searchPat}
+            ${!st.hasSearch}
+            OR (${hasSkuNum} AND COALESCE(p.sku, '') ~* ${st.skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(p.sku)) FROM ${st.skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+            OR (${!st.isShortNumeric} AND (
+              COALESCE(p.name, '') ILIKE ${st.searchPat}
+              OR COALESCE(p.brand, '') ILIKE ${st.searchPat}
+              OR COALESCE(p.model, '') ILIKE ${st.searchPat}
+              OR COALESCE(v.legal_name, '') ILIKE ${st.searchPat}
+              OR (${!st.hasDigits} AND COALESCE(p.sku, '') ILIKE ${st.searchPat})
+              OR (NOT (COALESCE(p.sku, '') ~* ${st.skuRegexMatch}) AND COALESCE(p.sku, '') ILIKE ${st.searchPat})
+            ))
+            OR (${st.isShortNumeric} AND (
+              (${st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ILIKE ${st.searchPat} OR COALESCE(p.model, '') ILIKE ${st.searchPat}))
+              OR (${!st.hasLeadingZeroDigits} AND (COALESCE(p.name, '') ~* ${wordNumRe} OR COALESCE(p.model, '') ~* ${wordNumRe}))
+            ))
           )
         ORDER BY p.current_stock ASC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
@@ -4470,7 +4735,10 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
     else if (action === "stock-receipts-list") {
       const pg = parsePaginationParams(req, 10);
-      const searchPat = buildSafeIlikePattern(req);
+      const st = parseProductSearchTerms(req);
+      const hasSkuNum = st.skuNum !== null;
+      const skuNumVal = hasSkuNum ? st.skuNum : -1;
+      const wordNumRe = st.exactWordNumRegex || "^$";
       const sortKey = String(req.query.sort_key || 'purchase_date').trim();
       const sortDir = String(req.query.sort_dir || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
@@ -4483,18 +4751,25 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           WHERE (${isAll} OR p.company_id = ${cId})
             AND (
-              ${searchPat === null}
-              OR COALESCE(p.purchase_invoice_no, '') ILIKE ${searchPat}
-              OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
-              OR COALESCE(p.purchase_date::text, '') ILIKE ${searchPat}
+              ${!st.hasSearch}
+              OR COALESCE(p.purchase_invoice_no, '') ILIKE ${st.searchPat}
+              OR COALESCE(v.legal_name, '') ILIKE ${st.searchPat}
+              OR COALESCE(p.purchase_date::text, '') ILIKE ${st.searchPat}
               OR EXISTS (
                 SELECT 1 FROM purchase_items pi
                 LEFT JOIN products prod ON pi.product_id = prod.id
                 WHERE pi.purchase_id = p.id AND (
-                  COALESCE(prod.sku, '') ILIKE ${searchPat}
-                  OR COALESCE(prod.name, '') ILIKE ${searchPat}
-                  OR COALESCE(prod.model, '') ILIKE ${searchPat}
-                  OR COALESCE(pi.serial_no, '') ILIKE ${searchPat}
+                  (${hasSkuNum} AND COALESCE(prod.sku, '') ~* ${st.skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(prod.sku)) FROM ${st.skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                  OR (${!st.isShortNumeric} AND (
+                    COALESCE(prod.name, '') ILIKE ${st.searchPat}
+                    OR COALESCE(prod.model, '') ILIKE ${st.searchPat}
+                    OR COALESCE(pi.serial_no, '') ILIKE ${st.searchPat}
+                    OR (${!st.hasDigits} AND COALESCE(prod.sku, '') ILIKE ${st.searchPat})
+                  ))
+                  OR (${st.isShortNumeric} AND (
+                    (${st.hasLeadingZeroDigits} AND (COALESCE(prod.name, '') ILIKE ${st.searchPat} OR COALESCE(prod.model, '') ILIKE ${st.searchPat}))
+                    OR (${!st.hasLeadingZeroDigits} AND (COALESCE(prod.name, '') ~* ${wordNumRe} OR COALESCE(prod.model, '') ~* ${wordNumRe}))
+                  ))
                 )
               )
             )
@@ -4525,18 +4800,25 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, p.created_by)
         WHERE (${isAll} OR p.company_id = ${cId})
           AND (
-            ${searchPat === null}
-            OR COALESCE(p.purchase_invoice_no, '') ILIKE ${searchPat}
-            OR COALESCE(v.legal_name, '') ILIKE ${searchPat}
-            OR COALESCE(p.purchase_date::text, '') ILIKE ${searchPat}
+            ${!st.hasSearch}
+            OR COALESCE(p.purchase_invoice_no, '') ILIKE ${st.searchPat}
+            OR COALESCE(v.legal_name, '') ILIKE ${st.searchPat}
+            OR COALESCE(p.purchase_date::text, '') ILIKE ${st.searchPat}
             OR EXISTS (
               SELECT 1 FROM purchase_items pi
               LEFT JOIN products prod ON pi.product_id = prod.id
               WHERE pi.purchase_id = p.id AND (
-                COALESCE(prod.sku, '') ILIKE ${searchPat}
-                OR COALESCE(prod.name, '') ILIKE ${searchPat}
-                OR COALESCE(prod.model, '') ILIKE ${searchPat}
-                OR COALESCE(pi.serial_no, '') ILIKE ${searchPat}
+                (${hasSkuNum} AND COALESCE(prod.sku, '') ~* ${st.skuRegexMatch} AND CAST(SUBSTRING(UPPER(TRIM(prod.sku)) FROM ${st.skuRegexExtract}) AS BIGINT) = ${skuNumVal})
+                OR (${!st.isShortNumeric} AND (
+                  COALESCE(prod.name, '') ILIKE ${st.searchPat}
+                  OR COALESCE(prod.model, '') ILIKE ${st.searchPat}
+                  OR COALESCE(pi.serial_no, '') ILIKE ${st.searchPat}
+                  OR (${!st.hasDigits} AND COALESCE(prod.sku, '') ILIKE ${st.searchPat})
+                ))
+                OR (${st.isShortNumeric} AND (
+                  (${st.hasLeadingZeroDigits} AND (COALESCE(prod.name, '') ILIKE ${st.searchPat} OR COALESCE(prod.model, '') ILIKE ${st.searchPat}))
+                  OR (${!st.hasLeadingZeroDigits} AND (COALESCE(prod.name, '') ~* ${wordNumRe} OR COALESCE(prod.model, '') ~* ${wordNumRe}))
+                ))
               )
             )
           )
@@ -5408,16 +5690,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
       const filterAndPaginateReport = (rawRows, computeSummary) => {
         const filtered = searchQ
-          ? rawRows.filter(r =>
-              (r.name && String(r.name).toLowerCase().includes(searchQ)) ||
-              (r.product_name && String(r.product_name).toLowerCase().includes(searchQ)) ||
-              (r.sku && String(r.sku).toLowerCase().includes(searchQ)) ||
-              (r.legal_name && String(r.legal_name).toLowerCase().includes(searchQ)) ||
-              (r.supplier_name && String(r.supplier_name).toLowerCase().includes(searchQ)) ||
-              (r.brand && String(r.brand).toLowerCase().includes(searchQ)) ||
-              (r.model && String(r.model).toLowerCase().includes(searchQ)) ||
-              (r.purchase_invoice_no && String(r.purchase_invoice_no).toLowerCase().includes(searchQ))
-            )
+          ? filterAndRankProductRows(rawRows, searchQ)
           : rawRows;
         const summary = computeSummary(filtered);
         const sliced = pg.isPaged ? applyPagedSliceFallback(filtered, pg) : { rows: filtered, pagination: undefined };

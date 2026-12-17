@@ -418,6 +418,201 @@ window.sortDataArray = function(arr, sortKey, sortDir = "asc") {
   });
 };
 
+// Shared accurate Inventory / Product / SKU search helper (sku-001, sku001, sku1, 001, 1, product names, multi-word)
+window.ErpProductSearch = (function () {
+  const SKU_EXTRACT_RE = /^(?:DEL-\d+-)*SKU[-_\s#:]*0*(\d+)$/i;
+
+  function extractSkuNumber(skuVal) {
+    if (!skuVal) return null;
+    const m = String(skuVal).trim().match(SKU_EXTRACT_RE);
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    return !isNaN(n) ? n : null;
+  }
+
+  function parse(rawQuery) {
+    const trimmed = String(rawQuery || "").replace(/\u0000/g, "").trim();
+    if (!trimmed) return { hasSearch: false };
+    const trimmedLower = trimmed.toLowerCase();
+    const cleanAlnum = trimmedLower.replace(/[^a-z0-9]/g, "");
+    const expMatch = trimmed.match(/^(?:DEL-\d+-)*SKU[\s\-_#:]*0*(\d+)$/i);
+    const pureDigitsMatch = /^\d+$/.test(trimmed) ? trimmed.match(/^0*(\d+)$/) : null;
+    const isExplicitSku = Boolean(expMatch);
+    const isPureDigits = Boolean(pureDigitsMatch);
+    const hasDigits = /\d/.test(trimmed);
+
+    let skuNum = null;
+    if (expMatch) {
+      const n = parseInt(expMatch[1], 10);
+      if (!isNaN(n)) skuNum = n;
+    } else if (pureDigitsMatch && trimmed.length <= 6) {
+      const n = parseInt(pureDigitsMatch[1], 10);
+      if (!isNaN(n)) skuNum = n;
+    }
+
+    const hasLeadingZeroDigits = Boolean(isPureDigits && skuNum !== null && trimmed.length > String(skuNum).length);
+    const isShortNumeric = Boolean(isPureDigits && trimmed.length <= 3);
+    const tokens = trimmedLower.split(/[\s,]+/).map(x => x.trim()).filter(Boolean).slice(0, 6);
+
+    return {
+      hasSearch: true,
+      trimmed,
+      trimmedLower,
+      cleanAlnum,
+      isExplicitSku,
+      isPureDigits,
+      isShortNumeric,
+      hasLeadingZeroDigits,
+      hasDigits,
+      skuNum,
+      tokens,
+      hasMultiTokens: tokens.length > 1
+    };
+  }
+
+  function score(p, rawQuery) {
+    if (!p || typeof p !== "object") return -1;
+    const t = parse(rawQuery);
+    if (!t.hasSearch) return 0;
+
+    const skuCandidates = [p.all_companies_sku, p.display_sku, p.sku, p.original_sku]
+      .map(v => String(v || "").trim())
+      .filter(Boolean);
+    const nameLower = String(p.name || p.product_name || "").toLowerCase();
+    const brandLower = String(p.brand || "").toLowerCase();
+    const modelLower = String(p.model || "").toLowerCase();
+    const serialLower = String(p.serial_no || p.serial_number || "").toLowerCase();
+    const hsnLower = String(p.hsn_sac || p.hsn_code || "").toLowerCase();
+    const barcodeLower = String(p.barcode || "").toLowerCase();
+    const rackLower = String(p.rack_no || "").toLowerCase();
+    const supplierLower = String(p.supplier_name || p.legal_name || "").toLowerCase();
+    const companyLower = String(p.company_name || "").toLowerCase();
+
+    for (const cand of skuCandidates) {
+      const candLower = cand.toLowerCase();
+      const candAlnum = candLower.replace(/[^a-z0-9]/g, "");
+      const candNum = extractSkuNumber(cand);
+      if (candLower === t.trimmedLower || (t.cleanAlnum && candAlnum === t.cleanAlnum)) return 0;
+      if (t.skuNum !== null && candNum !== null && candNum === t.skuNum) return 0;
+    }
+
+    if (
+      nameLower.trim() === t.trimmedLower ||
+      (serialLower && serialLower.trim() === t.trimmedLower) ||
+      (barcodeLower && barcodeLower.trim() === t.trimmedLower) ||
+      (hsnLower && hsnLower.trim() === t.trimmedLower)
+    ) {
+      return 1;
+    }
+
+    if (t.isShortNumeric) {
+      if (t.hasLeadingZeroDigits) {
+        if (nameLower.startsWith(t.trimmedLower)) return 2;
+        if (nameLower.includes(t.trimmedLower)) return 3;
+        if (brandLower.includes(t.trimmedLower) || modelLower.includes(t.trimmedLower) || rackLower.includes(t.trimmedLower)) return 4;
+        for (const cand of skuCandidates) {
+          if (extractSkuNumber(cand) === null && cand.toLowerCase().includes(t.trimmedLower)) return 4;
+        }
+        return -1;
+      }
+      const numRe = new RegExp(`(^|[^0-9])0*${t.skuNum}([^0-9]|$)`, "i");
+      if (numRe.test(nameLower)) return 2;
+      if (numRe.test(brandLower) || numRe.test(modelLower) || numRe.test(rackLower)) return 4;
+      for (const cand of skuCandidates) {
+        if (extractSkuNumber(cand) === null && numRe.test(cand)) return 4;
+      }
+      return -1;
+    }
+
+    if (nameLower.startsWith(t.trimmedLower)) return 2;
+    if (nameLower.includes(t.trimmedLower)) return 3;
+
+    if (t.cleanAlnum.length >= 2) {
+      if (nameLower.replace(/[^a-z0-9]/g, "").includes(t.cleanAlnum)) return 3;
+      for (const cand of skuCandidates) {
+        if (extractSkuNumber(cand) === null && cand.toLowerCase().replace(/[^a-z0-9]/g, "").includes(t.cleanAlnum)) {
+          return 4;
+        }
+      }
+    }
+
+    if (t.isExplicitSku) {
+      if (modelLower.includes(t.trimmedLower) || barcodeLower.includes(t.trimmedLower)) return 4;
+      return -1;
+    }
+
+    if (!t.hasDigits && skuCandidates.some(c => c.toLowerCase().includes(t.trimmedLower))) return 4;
+    if (brandLower.includes(t.trimmedLower) || modelLower.includes(t.trimmedLower) || rackLower.includes(t.trimmedLower)) return 4;
+    if (
+      serialLower.includes(t.trimmedLower) ||
+      hsnLower.includes(t.trimmedLower) ||
+      barcodeLower.includes(t.trimmedLower) ||
+      supplierLower.includes(t.trimmedLower) ||
+      companyLower.includes(t.trimmedLower)
+    ) {
+      return 5;
+    }
+
+    if (Array.isArray(p.suppliers)) {
+      for (const s of p.suppliers) {
+        if (`${s.supplier_name || ""} ${s.trade_name || ""}`.toLowerCase().includes(t.trimmedLower)) return 5;
+      }
+    }
+
+    if (t.hasMultiTokens) {
+      const skuVariants = [];
+      for (const cand of skuCandidates) {
+        const cNum = extractSkuNumber(cand);
+        if (cNum !== null) {
+          skuVariants.push(`sku-${String(cNum).padStart(3, "0")}`, `sku${String(cNum).padStart(3, "0")}`, `sku${cNum}`, `sku-${cNum}`);
+        } else {
+          skuVariants.push(cand);
+        }
+      }
+      const supNames = Array.isArray(p.suppliers)
+        ? p.suppliers.map(s => `${s.supplier_name || ""} ${s.trade_name || ""}`).join(" ")
+        : "";
+      const textFields = `${nameLower} ${brandLower} ${modelLower} ${rackLower}`;
+      const combinedAll = `${skuVariants.join(" ")} ${textFields} ${serialLower} ${hsnLower} ${barcodeLower} ${supplierLower} ${companyLower} ${supNames}`.toLowerCase();
+
+      const allOk = t.tokens.every((tok) => {
+        const tokSkuM = tok.match(/^(?:del-\d+-)*sku[\s\-_#:]*0*(\d+)$/i);
+        if (tokSkuM) {
+          const tokSkuNum = parseInt(tokSkuM[1], 10);
+          return skuCandidates.some(c => extractSkuNumber(c) === tokSkuNum) || textFields.includes(tok);
+        }
+        if (/^\d{1,3}$/.test(tok)) {
+          const tokNum = parseInt(tok, 10);
+          const skuHit = skuCandidates.some(c => extractSkuNumber(c) === tokNum);
+          const numRe = new RegExp(`(^|[^0-9])0*${tokNum}([^0-9]|$)`, "i");
+          return skuHit || numRe.test(textFields);
+        }
+        return combinedAll.includes(tok);
+      });
+      if (allOk) return 5;
+    }
+
+    return -1;
+  }
+
+  function match(p, rawQuery) {
+    return score(p, rawQuery) >= 0;
+  }
+
+  function filterAndSort(products, rawQuery) {
+    const list = Array.isArray(products) ? products : [];
+    const t = parse(rawQuery);
+    if (!t.hasSearch) return list;
+    return list
+      .map((item, idx) => ({ item, r: score(item, rawQuery), idx }))
+      .filter(x => x.r >= 0)
+      .sort((a, b) => a.r - b.r || a.idx - b.idx)
+      .map(x => x.item);
+  }
+
+  return { parse, extractSkuNumber, score, match, filterAndSort };
+})();
+
 window.attachTableSorting = function(tableOrSelector, onSort) {
   const table = typeof tableOrSelector === 'string' ? document.getElementById(tableOrSelector) || document.querySelector(tableOrSelector) : tableOrSelector;
   if (!table) return;
@@ -1746,7 +1941,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261217_v10";
+const ERP_MODULE_VERSION = "20261217_v11";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

@@ -7336,54 +7336,13 @@ async function loadSalesPOSSubTab() {
   const selectedProductIds = new Set();
 
   function matchProductSearch(p, rawQuery) {
+    if (window.ErpProductSearch && typeof window.ErpProductSearch.match === "function") {
+      return window.ErpProductSearch.match(p, rawQuery);
+    }
     if (!rawQuery) return true;
     const q = String(rawQuery).toLowerCase().trim();
     if (!q) return true;
-
-    const name = String(p.name || '').toLowerCase();
-    const brand = String(p.brand || '').toLowerCase();
-    const model = String(p.model || '').toLowerCase();
-    const hsn = String(p.hsn_sac || p.hsn_code || '').toLowerCase();
-    const serialNo = String(p.serial_no || p.serial_number || '').toLowerCase();
-    const barcode = String(p.barcode || '').toLowerCase();
-    const sku = String(p.sku || p.display_sku || '').toLowerCase();
-
-    // 1. Direct substring match
-    if (name.includes(q) || brand.includes(q) || model.includes(q) || hsn.includes(q) || serialNo.includes(q) || barcode.includes(q) || sku.includes(q)) {
-      return true;
-    }
-
-    // 2. Smart SKU variation matching: sku-001, sku1, sku-1, sku 1, sku01, 1, 001
-    if (sku) {
-      const cleanQ = q.replace(/[^a-z0-9]/g, '');
-      const cleanSku = sku.replace(/[^a-z0-9]/g, '');
-      if (cleanQ && cleanSku && (cleanSku.includes(cleanQ) || cleanQ.includes(cleanSku))) {
-        return true;
-      }
-
-      const skuNumMatch = sku.match(/(?:sku)?[-_\s]*(\d+)/i);
-      const qNumMatch = q.match(/(?:sku)?[-_\s]*(\d+)/i);
-      if (skuNumMatch && qNumMatch) {
-        const sNum = parseInt(skuNumMatch[1], 10);
-        const qNum = parseInt(qNumMatch[1], 10);
-        if (!isNaN(sNum) && !isNaN(qNum) && sNum === qNum) return true;
-      }
-
-      if (/^\d+$/.test(cleanQ) && skuNumMatch) {
-        const sNum = parseInt(skuNumMatch[1], 10);
-        const qNum = parseInt(cleanQ, 10);
-        if (!isNaN(sNum) && !isNaN(qNum) && sNum === qNum) return true;
-      }
-    }
-
-    // 3. Multi-word search
-    const words = q.split(/\s+/).filter(w => w.length > 0);
-    if (words.length > 1) {
-      const combined = `${name} ${brand} ${model} ${sku} ${hsn}`;
-      if (words.every(w => combined.includes(w))) return true;
-    }
-
-    return false;
+    return `${p.sku || ""} ${p.display_sku || ""} ${p.name || ""} ${p.brand || ""} ${p.model || ""}`.toLowerCase().includes(q);
   }
 
   window.populateProductSelect = function (q = "") {
@@ -7448,7 +7407,9 @@ async function loadSalesPOSSubTab() {
 
     if (!listContainer) return;
 
-    const filtered = (productsList || []).filter(p => matchProductSearch(p, filterQuery));
+    const filtered = (window.ErpProductSearch && typeof window.ErpProductSearch.filterAndSort === "function")
+      ? window.ErpProductSearch.filterAndSort(productsList || [], filterQuery)
+      : (productsList || []).filter(p => matchProductSearch(p, filterQuery));
 
     // Update hidden legacy prodSel for fallback compatibility
     if (prodSel) {
@@ -8920,9 +8881,13 @@ async function loadSalesPOSSubTab() {
       return (sku && sku === q) || (dispSku && dispSku === q) || (barcode && barcode === q) || (serialNo && serialNo === q);
     });
 
-    // 1b. If no exact match on code/sku, match using smart search helper (all SKU variations: sku-001, sku1, sku-1, 1, 001, brand, model)
+    // 1b. If no exact match on code/sku, match using smart relevance-ranked search helper
     if (!matchedProd) {
-      matchedProd = (productsList || []).find(p => matchProductSearch(p, q));
+      if (window.ErpProductSearch && typeof window.ErpProductSearch.filterAndSort === "function") {
+        matchedProd = window.ErpProductSearch.filterAndSort(productsList || [], q)[0] || null;
+      } else {
+        matchedProd = (productsList || []).find(p => matchProductSearch(p, q));
+      }
     }
 
     // 2. If not found locally, attempt API lookup searching by sku / serial_no / barcode query
@@ -8932,7 +8897,7 @@ async function loadSalesPOSSubTab() {
         const userObjVal = (typeof getUser === "function" ? getUser() : null) || JSON.parse(localStorage.getItem("erp_user") || "{}");
         const activeCompIdVal = compIdVal !== "all" ? parseInt(compIdVal) : (userObjVal.company_id || 1);
 
-        const r = await fetch(`${API_BASE}/inventory?action=products&company_id=${activeCompIdVal}&query=${encodeURIComponent(code)}`, { headers: authHeaders() });
+        const r = await fetch(`${API_BASE}/inventory?action=products&company_id=${activeCompIdVal}&page=1&limit=10&search=${encodeURIComponent(code)}`, { headers: authHeaders() });
         const d = await r.json();
         if (d.success && Array.isArray(d.products) && d.products.length > 0) {
           matchedProd = d.products.find(p => matchProductSearch(p, q)) || d.products[0];

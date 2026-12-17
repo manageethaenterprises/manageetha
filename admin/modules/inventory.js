@@ -848,7 +848,7 @@ async function loadProductsSubTab() {
           ${isSuper ? '<option value="all">🏢 All Companies</option>' : ''}
           ${compOptionsHtml}
         </select>
-        <input type="text" id="prodSearchInp" class="form-input" placeholder="🔍 Search SKU, product, brand, model, supplier, HSN..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:250px;">
+        <input type="text" id="prodSearchInp" class="form-input" placeholder="🔍 Search SKU (sku-001, sku001, 001, 1), product name, brand, model, HSN..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:270px;">
         <button class="btn btn-secondary" id="exportProdBtn" title="Export inventory data based on current search & company filter" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;">
           📊 Export Excel / CSV
         </button>
@@ -1350,6 +1350,7 @@ async function loadProductsSubTab() {
 
   let sortKey = 'sku';
   let sortDir = 'asc';
+  let hasExplicitSortClick = false;
   let prodSearchTimer = null;
 
   const prodLoader = window.createServerPagedTable({
@@ -1362,7 +1363,8 @@ async function loadProductsSubTab() {
       const searchTerm = (document.getElementById("prodSearchInp")?.value || "").trim();
       const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
       const compParam = (selComp && selComp !== 'all') ? `&company_id=${selComp}` : (selComp === 'all' ? `&company_id=all` : '');
-      const url = `${API_BASE}/inventory?action=products${compParam}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
+      const effectiveSortKey = (searchTerm && !hasExplicitSortClick) ? 'relevance' : sortKey;
+      const url = `${API_BASE}/inventory?action=products${compParam}&page=${page}&limit=${limit}&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(effectiveSortKey)}&sort_dir=${encodeURIComponent(sortDir)}`;
       const res = await fetch(url, { headers: authHeaders(), signal });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || "Failed to fetch products");
@@ -1547,8 +1549,9 @@ async function loadProductsSubTab() {
   }
 
   on("prodSearchInp", "input", () => {
+    hasExplicitSortClick = false;
     clearTimeout(prodSearchTimer);
-    prodSearchTimer = setTimeout(() => fetchProducts(true), 280);
+    prodSearchTimer = setTimeout(() => fetchProducts(true), 240);
   });
 
   on("prodCompanyFilter", "change", () => {
@@ -1559,6 +1562,7 @@ async function loadProductsSubTab() {
     th.style.cursor = "pointer";
     th.addEventListener("click", () => {
       const key = th.dataset.sortKey;
+      hasExplicitSortClick = true;
       if (sortKey === key) {
         sortDir = sortDir === 'asc' ? 'desc' : 'asc';
       } else {
@@ -1603,7 +1607,8 @@ async function loadProductsSubTab() {
       const searchTerm = (document.getElementById("prodSearchInp")?.value || "").trim();
       const selCompId = document.getElementById("prodCompanyFilter")?.value || getActiveCompId() || "all";
       const compParam = (selCompId && selCompId !== 'all') ? `&company_id=${selCompId}` : `&company_id=all`;
-      const res = await fetch(`${API_BASE}/inventory?action=products${compParam}&limit=all&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(sortKey)}&sort_dir=${encodeURIComponent(sortDir)}`, { headers: authHeaders() });
+      const effectiveSortKey = (searchTerm && !hasExplicitSortClick) ? 'relevance' : sortKey;
+      const res = await fetch(`${API_BASE}/inventory?action=products${compParam}&limit=all&search=${encodeURIComponent(searchTerm)}&sort_key=${encodeURIComponent(effectiveSortKey)}&sort_dir=${encodeURIComponent(sortDir)}`, { headers: authHeaders() });
       const data = await res.json();
       const filteredProductsList = data.products || [];
       if (!filteredProductsList.length) {
@@ -6171,51 +6176,14 @@ function determineGstTaxType(supplierObj, compId = 1) {
 // SHARED PURCHASE SEARCH, SKU PICKER & DISCOUNT HELPERS
 // ═══════════════════════════════════════════════════
 function matchPurchaseProductSearch(p, rawQuery) {
+  if (window.ErpProductSearch && typeof window.ErpProductSearch.match === "function") {
+    return window.ErpProductSearch.match(p, rawQuery);
+  }
   if (!rawQuery) return true;
   const q = String(rawQuery).toLowerCase().trim();
   if (!q) return true;
-
-  const name = String(p.name || '').toLowerCase();
-  const brand = String(p.brand || '').toLowerCase();
-  const model = String(p.model || '').toLowerCase();
-  const hsn = String(p.hsn_sac || p.hsn_code || '').toLowerCase();
-  const serialNo = String(p.serial_no || p.serial_number || '').toLowerCase();
-  const barcode = String(p.barcode || '').toLowerCase();
-  const sku = String(p.display_sku || p.sku || '').toLowerCase();
-
-  if (name.includes(q) || brand.includes(q) || model.includes(q) || hsn.includes(q) || serialNo.includes(q) || barcode.includes(q) || sku.includes(q)) {
-    return true;
-  }
-
-  if (sku) {
-    const cleanQ = q.replace(/[^a-z0-9]/g, '');
-    const cleanSku = sku.replace(/[^a-z0-9]/g, '');
-    if (cleanQ && cleanSku && (cleanSku.includes(cleanQ) || cleanQ.includes(cleanSku))) {
-      return true;
-    }
-
-    const skuNumMatch = sku.match(/(?:sku)?[-_\s]*(\d+)/i);
-    const qNumMatch = q.match(/(?:sku)?[-_\s]*(\d+)/i);
-    if (skuNumMatch && qNumMatch) {
-      const sNum = parseInt(skuNumMatch[1], 10);
-      const qNum = parseInt(qNumMatch[1], 10);
-      if (!isNaN(sNum) && !isNaN(qNum) && sNum === qNum) return true;
-    }
-
-    if (/^\d+$/.test(cleanQ) && skuNumMatch) {
-      const sNum = parseInt(skuNumMatch[1], 10);
-      const qNum = parseInt(cleanQ, 10);
-      if (!isNaN(sNum) && !isNaN(qNum) && sNum === qNum) return true;
-    }
-  }
-
-  const words = q.split(/\s+/).filter(w => w.length > 0);
-  if (words.length > 1) {
-    const combined = `${name} ${brand} ${model} ${sku} ${hsn} ${serialNo} ${barcode}`;
-    if (words.every(w => combined.includes(w))) return true;
-  }
-
-  return false;
+  const combined = `${p.display_sku || ""} ${p.sku || ""} ${p.name || ""} ${p.brand || ""} ${p.model || ""} ${p.hsn_sac || ""} ${p.barcode || ""}`.toLowerCase();
+  return combined.includes(q);
 }
 
 function roundPurchaseMoney(n) {
@@ -6502,7 +6470,9 @@ function openPurchaseProductFloatingPicker({
   let currentFiltered = [];
 
   function renderList(q = "") {
-    currentFiltered = (products || []).filter(p => matchPurchaseProductSearch(p, q));
+    currentFiltered = (window.ErpProductSearch && typeof window.ErpProductSearch.filterAndSort === "function")
+      ? window.ErpProductSearch.filterAndSort(products || [], q)
+      : (products || []).filter(p => matchPurchaseProductSearch(p, q));
     if (countEl) countEl.textContent = `${currentFiltered.length} product${currentFiltered.length === 1 ? '' : 's'}`;
 
     if (currentFiltered.length === 0) {
@@ -10008,7 +9978,7 @@ function openBarcodePrintModal(products) {
     if (!tbody) return;
 
     const q = (currentSearchQuery || '').toLowerCase().trim();
-    const visibleProducts = availableProducts.filter(p => {
+    const baseVisible = availableProducts.filter(p => {
       const state = productStates[p.id];
       const stk = state.stock;
 
@@ -10020,6 +9990,9 @@ function openBarcodePrintModal(products) {
 
       // Search Query logic
       if (q) {
+        if (window.ErpProductSearch && typeof window.ErpProductSearch.match === "function") {
+          return window.ErpProductSearch.match(p, q);
+        }
         const nameMatch = (p.name || '').toLowerCase().includes(q);
         const skuMatch = (p.sku || p.display_sku || ('SKU-' + p.id)).toLowerCase().includes(q);
         const modelMatch = (p.model || '').toLowerCase().includes(q);
@@ -10029,6 +10002,9 @@ function openBarcodePrintModal(products) {
 
       return true;
     });
+    const visibleProducts = (q && window.ErpProductSearch && typeof window.ErpProductSearch.filterAndSort === "function")
+      ? window.ErpProductSearch.filterAndSort(baseVisible, q)
+      : baseVisible;
 
     if (visibleProducts.length === 0) {
       tbody.innerHTML = `
@@ -11935,7 +11911,7 @@ function openDeletedProductsModal(companyId = "all", onRecovered = null) {
       <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap;">
           <div style="font-size:12px;color:var(--text2);">Recover deleted items with their original SKU codes so printed barcode stickers remain valid.</div>
-          <input type="text" id="deletedProdSearchInp" class="form-input" placeholder="🔍 Search deleted SKU, name, serial, brand..." style="width:270px;font-size:12.5px;padding:6px 10px;">
+          <input type="text" id="deletedProdSearchInp" class="form-input" placeholder="🔍 Search deleted SKU (sku-879, 879), name, serial, brand..." style="width:300px;font-size:12.5px;padding:6px 10px;">
         </div>
         <div class="table-container">
           <table class="data-table">

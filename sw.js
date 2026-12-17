@@ -50,13 +50,16 @@ self.addEventListener("push", (event) => {
     }
   }
 
+  const origin = (self.location && self.location.origin) ? self.location.origin : "";
   const title = payload.title || "Business ERP";
   const priority = String(payload.priority || "medium").toLowerCase();
   const options = {
     body: payload.body || payload.message || "",
-    icon: payload.icon || "/assets/favicon-192x192.png",
-    badge: "/assets/favicon-48x48.png",
+    icon: payload.icon || `${origin}/assets/favicon-192x192.png`,
+    badge: `${origin}/assets/favicon-48x48.png`,
     tag: payload.tag || (payload.id ? `erp-notif-${payload.id}` : "erp-notif-push"),
+    renotify: true,
+    silent: false,
     requireInteraction: priority === "critical",
     data: {
       notification_id: payload.id || null,

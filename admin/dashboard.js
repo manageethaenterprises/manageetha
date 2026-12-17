@@ -1746,7 +1746,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261217_v9";
+const ERP_MODULE_VERSION = "20261217_v10";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -1819,6 +1819,9 @@ function triggerAutoLogout(reason = "Your session has expired due to 10 minutes 
   localStorage.removeItem("currentRoute");
   localStorage.removeItem("erp_session_expires_at");
 
+  sessionStorage.removeItem("erp_notif_perm_prompted");
+  sessionStorage.removeItem("erp_just_logged_in");
+  sessionStorage.removeItem("erp_notif_digest_done");
   sessionStorage.setItem("erp_session_expired", reason);
   window.location.replace("/admin");
 }
@@ -2014,6 +2017,9 @@ function logout() {
   localStorage.removeItem("currentRoute");
   localStorage.removeItem("erp_session_expires_at");
   sessionStorage.removeItem("erp_session_expired");
+  sessionStorage.removeItem("erp_notif_perm_prompted");
+  sessionStorage.removeItem("erp_just_logged_in");
+  sessionStorage.removeItem("erp_notif_digest_done");
   window.location.replace("/admin");
 }
 
@@ -3468,20 +3474,39 @@ window.ErpNotifications = (function () {
     } catch (_) {}
   }
 
+  async function getReadySwRegistration(timeoutMs = 1500) {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+    if (swRegistration && swRegistration.active) return swRegistration;
+    try {
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(() => resolve(swRegistration || null), timeoutMs))
+      ]);
+      if (reg) swRegistration = reg;
+      return (reg && reg.active) ? reg : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function registerServiceWorkerAndSync() {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
     try {
       swRegistration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-      navigator.serviceWorker.addEventListener("message", (event) => {
-        if (event.data && event.data.type === "ERP_NOTIFICATION_CLICK") {
-          const d = event.data;
-          navigateToNotification({
-            id: d.notification_id,
-            target_route: d.target_route,
-            company_id: d.company_id
-          });
-        }
-      });
+      if (!navigator.serviceWorker._erpNotifMsgBound) {
+        navigator.serviceWorker._erpNotifMsgBound = true;
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          if (event.data && event.data.type === "ERP_NOTIFICATION_CLICK") {
+            const d = event.data;
+            navigateToNotification({
+              id: d.notification_id,
+              target_route: d.target_route,
+              company_id: d.company_id
+            });
+          }
+        });
+      }
+      await getReadySwRegistration(1500);
       if ("Notification" in window && Notification.permission === "granted" && getToken()) {
         fetch(`${API_BASE}/notifications?action=push-subscribe`, {
           method: "POST",
@@ -3497,50 +3522,149 @@ window.ErpNotifications = (function () {
     }
   }
 
-  async function showBrowserNotification(item) {
-    if (typeof window === "undefined" || !("Notification" in window)) return;
-    if (Notification.permission !== "granted") return;
-    if (!state.preferences?.web_push_enabled) return;
+  function getDesktopNotifLockKey(itemId) {
+    const uid = window.currentUser?.id || "user";
+    return `erp_webnotif_shown_${uid}_${itemId}`;
+  }
+
+  function isDesktopNotifAlreadyShown(itemId) {
+    if (!itemId) return false;
+    try {
+      return Boolean(localStorage.getItem(getDesktopNotifLockKey(itemId)));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markDesktopNotifShown(itemId) {
+    if (!itemId) return;
+    try {
+      localStorage.setItem(getDesktopNotifLockKey(itemId), String(Date.now()));
+    } catch (_) {}
+  }
+
+  async function showBrowserNotification(item, opts = {}) {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      return { delivered: false, reason: "unsupported" };
+    }
+    if (Notification.permission !== "granted") {
+      return { delivered: false, reason: `permission_${Notification.permission}` };
+    }
+
+    const force = Boolean(opts.force);
+    if (!force) {
+      if (state.preferences?.web_push_enabled === false) {
+        return { delivered: false, reason: "disabled_in_prefs" };
+      }
+      const prioChk = String(item.priority || "medium").toLowerCase();
+      if (!meetsThreshold(prioChk, state.preferences?.min_web_push_priority || "high")) {
+        return { delivered: false, reason: "below_threshold" };
+      }
+      if (!opts.skipLocalLock && item.id && isDesktopNotifAlreadyShown(item.id)) {
+        return { delivered: false, reason: "already_shown" };
+      }
+    }
 
     const prio = String(item.priority || "medium").toLowerCase();
-    if (!meetsThreshold(prio, state.preferences?.min_web_push_priority || "high")) return;
-
-    // Cross-tab deduplication using localStorage lock so only one open tab triggers OS notification
-    const lockKey = `erp_webnotif_shown_${item.id}`;
-    try {
-      if (localStorage.getItem(lockKey)) return;
-      localStorage.setItem(lockKey, String(Date.now()));
-    } catch (_) {}
-
+    const origin = (window.location && window.location.origin) ? window.location.origin : "";
     const title = `${item.icon || PRIO_ICON[prio] || "🔔"} [${PRIO_LABEL[prio] || "Notice"}] ${item.title || "Business ERP"}`;
-    const options = {
+    const tagVal = opts.skipLocalLock || !item.id
+      ? `erp-notif-instant-${Date.now()}`
+      : `erp-notif-${item.id}`;
+
+    const windowOptions = {
       body: item.message || "",
-      icon: "/assets/favicon-192x192.png",
-      badge: "/assets/favicon-48x48.png",
-      tag: `erp-notif-${item.id}`,
-      requireInteraction: prio === "critical",
+      icon: `${origin}/assets/favicon-192x192.png`,
+      tag: tagVal,
+      renotify: true,
+      silent: false,
+      requireInteraction: prio === "critical"
+    };
+
+    const swOptions = {
+      ...windowOptions,
+      badge: `${origin}/assets/favicon-48x48.png`,
       data: {
-        notification_id: item.id,
+        notification_id: item.id || null,
         target_route: item.target_route || "gen_notifications",
         company_id: item.company_id || null
       }
     };
 
-    try {
-      if (swRegistration && typeof swRegistration.showNotification === "function") {
-        await swRegistration.showNotification(title, options);
-        return;
+    const tryWindowNotif = () => new Promise((resolve) => {
+      try {
+        const n = new Notification(title, windowOptions);
+        let settled = false;
+        const done = (ok, errReason = null) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok ? { delivered: true, method: "window" } : { delivered: false, reason: errReason || "window_error" });
+        };
+        n.onerror = () => done(false, "window_onerror");
+        n.onshow = () => done(true);
+        n.onclick = () => {
+          try { window.focus(); } catch (_) {}
+          n.close();
+          if (item.target_route || item.id) navigateToNotification(item);
+        };
+        // Chrome/Edge on Windows may not fire onshow synchronously; treat non-errored handle as delivered
+        setTimeout(() => done(true), 120);
+      } catch (err) {
+        resolve({ delivered: false, reason: err?.message || "window_ctor_failed" });
       }
-    } catch (_) {}
+    });
 
-    try {
-      const n = new Notification(title, options);
-      n.onclick = () => {
-        try { window.focus(); } catch (_) {}
-        n.close();
-        navigateToNotification(item);
-      };
-    } catch (_) {}
+    const trySwNotif = async () => {
+      try {
+        const readyReg = await getReadySwRegistration(1500);
+        if (readyReg && typeof readyReg.showNotification === "function") {
+          await readyReg.showNotification(title, swOptions);
+          return { delivered: true, method: "service_worker" };
+        }
+      } catch (err) {
+        return { delivered: false, reason: err?.message || "sw_failed" };
+      }
+      return { delivered: false, reason: "no_active_sw" };
+    };
+
+    let result;
+    if (document.visibilityState === "hidden") {
+      result = await trySwNotif();
+      if (!result.delivered) result = await tryWindowNotif();
+    } else {
+      result = await tryWindowNotif();
+      if (!result.delivered) result = await trySwNotif();
+    }
+
+    if (result.delivered && !opts.skipLocalLock && item.id) {
+      markDesktopNotifShown(item.id);
+    }
+    return result;
+  }
+
+  async function replayRecentUnreadDesktopAlerts(maxCount = 2) {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    if (state.preferences?.web_push_enabled === false) return;
+    const cutoffMs = Date.now() - 30 * 60 * 1000;
+    const recentUnread = (state.items || []).filter((n) => {
+      if (n.is_read) return false;
+      const t = n.created_at ? new Date(n.created_at).getTime() : 0;
+      if (!t || t < cutoffMs) return false;
+      if (isDesktopNotifAlreadyShown(n.id)) return false;
+      return meetsThreshold(n.priority, state.preferences?.min_web_push_priority || "high");
+    });
+
+    let dispatched = 0;
+    for (const item of recentUnread.slice(0, maxCount)) {
+      const res = await showBrowserNotification(item);
+      if (res.delivered) {
+        dispatched++;
+        showLiveToastForItem(item);
+      }
+    }
+    if (dispatched > 0) {
+      playAlertTone(recentUnread[0]?.priority || "high");
+    }
   }
 
   function showLiveToastForItem(item) {
@@ -3656,7 +3780,8 @@ window.ErpNotifications = (function () {
         </div>
       ` : (perm === "denied" ? `
         <div class="notif-web-banner" style="background:rgba(239,68,68,0.08);border-color:rgba(239,68,68,0.25);">
-          <span>🔕 Browser notifications are blocked in site settings. Allow notifications in Chrome/Edge lock icon to receive desktop popups.</span>
+          <span>🔕 Browser notifications are blocked in site settings.</span>
+          <button type="button" class="btn btn-danger btn-xs" id="notifDrawerFixDeniedBtn" data-no-auto-loading="true" style="padding:4px 9px;font-size:11px;white-space:nowrap;">Unblock Guide</button>
         </div>
       ` : "")}
 
@@ -3721,7 +3846,8 @@ window.ErpNotifications = (function () {
         <button type="button" class="btn btn-primary btn-xs" id="notifOpenCenterBtn" data-no-auto-loading="true" style="padding:6px 12px;font-size:11.5px;">
           ${isSuper ? "📋 View All &amp; Preferences →" : "📋 View All Notifications →"}
         </button>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${perm === "granted" ? `<button type="button" class="notif-icon-action" id="notifDrawerTestDesktopBtn" data-no-auto-loading="true" title="Send a Windows / Desktop popup check">🖥️ Test Popup</button>` : ""}
           ${isSuper ? `<button type="button" class="notif-icon-action" id="notifQuickBroadcastBtn" data-no-auto-loading="true">📣 Broadcast</button>` : ""}
           <button type="button" class="notif-icon-action" id="notifClearReadBtn" data-no-auto-loading="true">🧹 Clear Read</button>
         </div>
@@ -3760,8 +3886,19 @@ window.ErpNotifications = (function () {
 
     drawer.querySelector("#notifEnableWebBtn")?.addEventListener("click", async (e) => {
       e.stopPropagation();
-      await requestBrowserPermission();
+      await requestBrowserPermission({ sendTestConfirmation: true });
       renderDrawer();
+    });
+
+    drawer.querySelector("#notifDrawerTestDesktopBtn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await testDesktopNotification();
+    });
+
+    drawer.querySelector("#notifDrawerFixDeniedBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleDrawer(false);
+      showPermissionPromptModal(true);
     });
 
     drawer.querySelector("#notifOpenCenterBtn")?.addEventListener("click", (e) => {
@@ -3862,24 +3999,215 @@ window.ErpNotifications = (function () {
     }
   }
 
-  async function requestBrowserPermission() {
+  function removePermissionPromptUI() {
+    document.getElementById("erpNotifPermModal")?.remove();
+    document.getElementById("erpNotifPermTopBar")?.remove();
+  }
+
+  function syncPermissionTopBanner() {
+    const existing = document.getElementById("erpNotifPermTopBar");
+    if (typeof Notification === "undefined" || Notification.permission === "granted") {
+      if (existing) existing.remove();
+      return;
+    }
+    const mainEl = document.getElementById("mainContent");
+    const contentEl = document.getElementById("contentArea");
+    if (!mainEl || !contentEl) return;
+
+    const perm = Notification.permission;
+    const isDenied = perm === "denied";
+    const bar = existing || document.createElement("div");
+    bar.id = "erpNotifPermTopBar";
+    bar.className = `erp-notif-perm-topbar${isDenied ? " is-denied" : ""}`;
+    bar.innerHTML = isDenied
+      ? `
+        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:220px;">
+          <span>🔕</span>
+          <span><strong>Desktop Notifications Blocked:</strong> Click the lock/tune icon beside <code>${esc(location.host)}</code>, set <strong>Notifications → Allow</strong>, then click Re-check.</span>
+        </div>
+        <button type="button" class="btn btn-danger btn-xs" id="erpTopBarFixNotifBtn" data-no-auto-loading="true" style="white-space:nowrap;font-weight:700;">🔄 Unblock Guide / Re-check</button>
+      `
+      : `
+        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:220px;">
+          <span>🔔</span>
+          <span><strong>Enable Desktop Notifications:</strong> Allow browser &amp; Windows alerts so urgent ERP notices appear on your screen immediately.</span>
+        </div>
+        <button type="button" class="btn btn-primary btn-xs" id="erpTopBarAllowNotifBtn" data-no-auto-loading="true" style="white-space:nowrap;font-weight:700;">🔔 Allow Notifications</button>
+      `;
+
+    if (!existing) {
+      mainEl.insertBefore(bar, contentEl);
+    }
+
+    bar.querySelector("#erpTopBarAllowNotifBtn")?.addEventListener("click", async () => {
+      await requestBrowserPermission({ sendTestConfirmation: true });
+    });
+    bar.querySelector("#erpTopBarFixNotifBtn")?.addEventListener("click", () => {
+      showPermissionPromptModal(true);
+    });
+  }
+
+  function showPermissionPromptModal(forceOpen = false) {
+    if (typeof Notification === "undefined") return;
+    if (Notification.permission === "granted") {
+      removePermissionPromptUI();
+      return;
+    }
+    syncPermissionTopBanner();
+
+    if (!forceOpen && sessionStorage.getItem("erp_notif_perm_prompted") === "1") {
+      return;
+    }
+    if (document.getElementById("erpNotifPermModal")) return;
+
+    const perm = Notification.permission;
+    const isDenied = perm === "denied";
+    const u = window.currentUser || {};
+    const displayName = u.full_name || u.username || "Team Member";
+
+    const backdrop = document.createElement("div");
+    backdrop.id = "erpNotifPermModal";
+    backdrop.className = "erp-notif-perm-modal-backdrop";
+    backdrop.innerHTML = `
+      <div class="erp-notif-perm-modal-card" role="dialog" aria-modal="true" aria-labelledby="erpPermModalTitle">
+        <div style="background:${isDenied ? "linear-gradient(135deg,#991b1b,#dc2626)" : "linear-gradient(135deg,#312e81,#4f46e5)"};color:#fff;padding:18px 22px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:0.9px;text-transform:uppercase;opacity:0.85;">System Alert Setup • ${esc(displayName)}</div>
+          <h3 id="erpPermModalTitle" style="margin:5px 0 0;font-size:18px;font-weight:800;color:#fff;">
+            ${isDenied ? "🔕 Desktop Notifications Are Blocked" : "🔔 Allow Desktop & Windows Notifications"}
+          </h3>
+        </div>
+        <div style="padding:20px 22px;">
+          ${isDenied ? `
+            <p style="margin:0 0 12px;font-size:13px;color:var(--text2);line-height:1.55;">
+              Your browser has currently blocked notifications for <strong>${esc(location.host)}</strong>. To receive Windows &amp; browser desktop alerts automatically after login:
+            </p>
+            <ol style="margin:0 0 14px;padding-left:18px;font-size:12.5px;color:var(--text1);line-height:1.65;">
+              <li>Click the <strong>Tune / Lock icon</strong> to the left of the address bar.</li>
+              <li>Turn <strong>Notifications</strong> ON (<strong>Allow</strong>).</li>
+              <li>Click <strong>Re-check &amp; Test Desktop Alert</strong> below.</li>
+            </ol>
+            <div style="padding:9px 12px;border-radius:8px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);font-size:11.5px;color:var(--text2);margin-bottom:16px;">
+              💡 On Windows 11, also verify <strong>Settings → System → Notifications</strong> has Chrome/Edge enabled and <strong>Do Not Disturb</strong> is off.
+            </div>
+          ` : `
+            <p style="margin:0 0 12px;font-size:13.5px;color:var(--text2);line-height:1.55;">
+              Please allow desktop notifications so critical security alerts, invoice edits, stockouts, leave approvals, and announcements appear immediately on your screen — even when this tab is minimized.
+            </p>
+            <div style="padding:10px 12px;border-radius:8px;background:var(--bg-secondary);border:1px solid var(--border);font-size:12px;color:var(--text2);line-height:1.5;margin-bottom:16px;">
+              ✅ Click <strong>Allow Notifications</strong> below, then select <strong>Allow</strong> in your browser popup at the top-left of the window.
+            </div>
+          `}
+          <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="erpModalLaterNotifBtn" data-no-auto-loading="true">Ask Again Next Login</button>
+            ${isDenied
+              ? `<button type="button" class="btn btn-primary btn-sm" id="erpModalRecheckNotifBtn" data-no-auto-loading="true" style="font-weight:700;">🔄 Re-check &amp; Test Desktop Alert</button>`
+              : `<button type="button" class="btn btn-primary btn-sm" id="erpModalAllowNotifBtn" data-no-auto-loading="true" style="font-weight:700;">🔔 Allow Notifications</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+
+    backdrop.querySelector("#erpModalAllowNotifBtn")?.addEventListener("click", async () => {
+      const permRes = await requestBrowserPermission({ sendTestConfirmation: true });
+      if (permRes === "granted") {
+        backdrop.remove();
+      } else if (permRes === "denied") {
+        backdrop.remove();
+        showPermissionPromptModal(true);
+      }
+    });
+
+    backdrop.querySelector("#erpModalRecheckNotifBtn")?.addEventListener("click", async () => {
+      if (Notification.permission === "granted") {
+        backdrop.remove();
+        syncPermissionTopBanner();
+        await registerServiceWorkerAndSync();
+        await testDesktopNotification();
+        await replayRecentUnreadDesktopAlerts(2);
+      } else if (Notification.permission === "default") {
+        const permRes = await requestBrowserPermission({ sendTestConfirmation: true });
+        if (permRes === "granted") backdrop.remove();
+      } else {
+        showToast("Still blocked in browser site settings. Click the tune/lock icon left of the URL bar and set Notifications to Allow.", "warning");
+      }
+    });
+
+    backdrop.querySelector("#erpModalLaterNotifBtn")?.addEventListener("click", () => {
+      try { sessionStorage.setItem("erp_notif_perm_prompted", "1"); } catch (_) {}
+      backdrop.remove();
+      syncPermissionTopBanner();
+    });
+  }
+
+  async function requestBrowserPermission(opts = {}) {
     if (typeof Notification === "undefined") {
       showToast("This browser does not support Web Notifications.", "error");
       return "unsupported";
     }
     try {
       const perm = await Notification.requestPermission();
+      syncPermissionTopBanner();
       if (perm === "granted") {
+        removePermissionPromptUI();
+        try { sessionStorage.removeItem("erp_notif_perm_prompted"); } catch (_) {}
         await registerServiceWorkerAndSync();
-        showToast("Browser Web Notifications enabled!", "success");
+        showToast("Desktop Web Notifications enabled!", "success");
+        if (opts.sendTestConfirmation !== false) {
+          await showBrowserNotification({
+            id: `welcome-${Date.now()}`,
+            priority: "high",
+            icon: "✅",
+            title: "Desktop Notifications Enabled",
+            message: "Manageetha ERP desktop notifications are active on this device.",
+            target_route: "gen_notifications"
+          }, { force: true, skipLocalLock: true });
+        }
+        await replayRecentUnreadDesktopAlerts(2);
+        renderDrawer();
+        notifySubscribers();
       } else if (perm === "denied") {
-        showToast("Browser Web Notifications were blocked. You can re-enable them in browser site permissions.", "warning");
+        showToast("Browser Web Notifications were blocked. Re-enable them in site permissions.", "warning");
+        renderDrawer();
+        notifySubscribers();
       }
       return perm;
     } catch (err) {
       showToast("Could not request notification permission: " + err.message, "error");
       return "default";
     }
+  }
+
+  async function testDesktopNotification() {
+    if (typeof Notification === "undefined") {
+      showToast("Desktop notifications are not supported in this browser.", "error");
+      return false;
+    }
+    if (Notification.permission === "default") {
+      const perm = await requestBrowserPermission({ sendTestConfirmation: true });
+      return perm === "granted";
+    }
+    if (Notification.permission === "denied") {
+      showPermissionPromptModal(true);
+      return false;
+    }
+    const res = await showBrowserNotification({
+      id: `desktop-test-${Date.now()}`,
+      priority: "high",
+      icon: "🖥️",
+      title: "Windows & Desktop Alert Check",
+      message: "If you see this popup banner on your desktop, Windows/Browser alerts are working properly!",
+      target_route: "gen_notifications"
+    }, { force: true, skipLocalLock: true });
+
+    if (res.delivered) {
+      playAlertTone("high");
+      showToast("Desktop popup dispatched! If hidden, check Windows Settings → Notifications → Chrome/Edge & Focus Assist (Do Not Disturb).", "success");
+      return true;
+    }
+    showToast("Desktop alert failed (" + (res.reason || "unknown") + "). Check browser/Windows notification settings.", "warning");
+    return false;
   }
 
   function notifySubscribers() {
@@ -3933,11 +4261,14 @@ window.ErpNotifications = (function () {
             topPriority = String(item.priority || "medium").toLowerCase();
           }
           showLiveToastForItem(item);
-          showBrowserNotification(item);
+          await showBrowserNotification(item);
         }
         if (highestPrioRank <= 2) {
           playAlertTone(topPriority);
         }
+      } else if (!initialBaselineSet) {
+        // Surface very recent unread Critical/High notifications on initial login/load if not already shown
+        replayRecentUnreadDesktopAlerts(2).catch(() => {});
       }
       initialBaselineSet = true;
 
@@ -4072,6 +4403,18 @@ window.ErpNotifications = (function () {
 
     registerServiceWorkerAndSync();
 
+    // Ask every user on login until browser notification permission is granted
+    if (typeof Notification !== "undefined" && Notification.permission !== "granted") {
+      syncPermissionTopBanner();
+      setTimeout(() => {
+        if (getToken() && typeof Notification !== "undefined" && Notification.permission !== "granted") {
+          showPermissionPromptModal(false);
+        }
+      }, 450);
+    } else {
+      removePermissionPromptUI();
+    }
+
     let runDigest = false;
     try {
       if (!sessionStorage.getItem("erp_notif_digest_done")) {
@@ -4095,6 +4438,8 @@ window.ErpNotifications = (function () {
     clearRead,
     savePreferences,
     requestBrowserPermission,
+    testDesktopNotification,
+    showPermissionPromptModal,
     navigateToNotification,
     getState: () => state,
     subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },

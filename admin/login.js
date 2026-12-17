@@ -182,6 +182,11 @@ document.getElementById("loginForm").addEventListener("submit", async function (
       localStorage.removeItem("erp_session_expires_at");
     }
     sessionStorage.removeItem("erp_session_expired");
+    try {
+      sessionStorage.removeItem("erp_notif_perm_prompted");
+      sessionStorage.removeItem("erp_notif_digest_done");
+      sessionStorage.setItem("erp_just_logged_in", "1");
+    } catch (_) {}
 
     // Redirect to dashboard
     window.location.replace("/admin/dashboard.html");

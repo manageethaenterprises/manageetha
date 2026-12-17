@@ -60,10 +60,11 @@
 
     const perm = (typeof Notification !== "undefined") ? Notification.permission : "unsupported";
     const permBadge = perm === "granted"
-      ? `<span class="badge badge-success" style="font-size:11.5px;padding:4px 10px;">🖥️ Web Push: ON</span>`
+      ? `<span class="badge badge-success" style="font-size:11.5px;padding:4px 10px;">🖥️ Desktop Alerts: ON</span>
+         <button type="button" class="btn btn-xs" id="notifHdrTestDesktopBtn" style="background:rgba(255,255,255,0.22);color:#fff;border:1px solid rgba(255,255,255,0.35);font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🖥️ Test Popup</button>`
       : (perm === "denied"
-          ? `<span class="badge badge-danger" style="font-size:11.5px;padding:4px 10px;">🔕 Web Push: Blocked</span>`
-          : `<button type="button" class="btn btn-xs" id="notifHdrEnableWebBtn" style="background:#ffffff;color:#1e293b;font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🖥️ Enable Browser Alerts</button>`);
+          ? `<button type="button" class="btn btn-xs" id="notifHdrFixDeniedBtn" style="background:#fee2e2;color:#991b1b;font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🔕 Desktop Blocked (Fix Guide)</button>`
+          : `<button type="button" class="btn btn-xs" id="notifHdrEnableWebBtn" style="background:#ffffff;color:#1e293b;font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🔔 Allow Desktop Alerts</button>`);
 
     container.innerHTML = `
       <div class="card" style="padding:0;overflow:hidden;margin-bottom:20px;">
@@ -109,8 +110,20 @@
 
     document.getElementById("notifHdrEnableWebBtn")?.addEventListener("click", async () => {
       if (window.ErpNotifications) {
-        await window.ErpNotifications.requestBrowserPermission();
+        await window.ErpNotifications.requestBrowserPermission({ sendTestConfirmation: true });
         renderNotificationsModule(tabKey, container);
+      }
+    });
+
+    document.getElementById("notifHdrFixDeniedBtn")?.addEventListener("click", () => {
+      if (window.ErpNotifications && typeof window.ErpNotifications.showPermissionPromptModal === "function") {
+        window.ErpNotifications.showPermissionPromptModal(true);
+      }
+    });
+
+    document.getElementById("notifHdrTestDesktopBtn")?.addEventListener("click", async () => {
+      if (window.ErpNotifications && typeof window.ErpNotifications.testDesktopNotification === "function") {
+        await window.ErpNotifications.testDesktopNotification();
       }
     });
 
@@ -417,6 +430,17 @@
     }
   }
 
+  function buildSmtpProfileOptionsHtml(profiles = [], selectedId = null, autoLabel = "⚡ Auto (Company Default SMTP / System Fallback)") {
+    const opts = [`<option value="auto" ${!selectedId ? "selected" : ""}>${esc(autoLabel)}</option>`];
+    for (const p of (profiles || [])) {
+      const pid = parseInt(p.id, 10);
+      const scopeTag = p.company_name ? p.company_name : (p.user_name ? `User: ${p.user_name}` : "Global");
+      const defTag = p.is_default ? " [DEFAULT]" : "";
+      opts.push(`<option value="${pid}" ${Number(selectedId) === pid ? "selected" : ""}>${esc(p.profile_name || "SMTP")} — ${esc(p.from_email)} (${esc(scopeTag)})${defTag}</option>`);
+    }
+    return opts.join("");
+  }
+
   async function loadPrefsSubTab(host) {
     if (!host) return;
     host.innerHTML = `<div style="text-align:center;padding:30px;"><div class="spinner"></div> Loading preferences...</div>`;
@@ -428,13 +452,22 @@
       sound_enabled: true,
       default_sort: "priority",
       muted_modules: [],
-      muted_priorities: []
+      muted_priorities: [],
+      email_enabled: false,
+      min_email_priority: "critical",
+      email_smtp_id: null,
+      email_to_user_account: true,
+      email_cc_addresses: ""
     };
+    let smtpProfiles = [];
+    let fallbackAvailable = false;
 
     try {
       const res = await fetch(`${API_BASE}/notifications?action=get-preferences`, { headers: authHeaders() });
       const data = await res.json();
-      if (data.success && data.preferences) prefs = data.preferences;
+      if (data.success && data.preferences) prefs = { ...prefs, ...data.preferences };
+      if (Array.isArray(data.smtp_profiles)) smtpProfiles = data.smtp_profiles;
+      if (data.fallback_available !== undefined) fallbackAvailable = Boolean(data.fallback_available);
     } catch (_) {}
 
     const perm = (typeof Notification !== "undefined") ? Notification.permission : "unsupported";
@@ -448,14 +481,15 @@
             <div>
               <h4 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">🖥️ Browser Web Desktop Notifications</h4>
               <div style="font-size:12px;color:var(--text3);margin-top:3px;">
-                Receive real browser notifications on desktop or mobile even when working in another browser tab.
+                Receive real browser &amp; Windows desktop notifications even when working in another tab or window.
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               ${perm === "granted"
-                ? `<span class="badge badge-success">✅ Allowed by Browser</span>`
+                ? `<span class="badge badge-success">✅ Allowed by Browser</span>
+                   <button type="button" class="btn btn-outline btn-xs" id="prefTestDesktopBtn">🖥️ Test Desktop</button>`
                 : (perm === "denied"
-                    ? `<span class="badge badge-danger">❌ Blocked in Browser Settings</span>`
+                    ? `<button type="button" class="btn btn-danger btn-xs" id="prefFixDeniedBtn">❌ Blocked (Fix Guide)</button>`
                     : `<button type="button" class="btn btn-primary btn-sm" id="prefEnableWebPushBtn">🔔 Allow Browser Notifications</button>`)}
             </div>
           </div>
@@ -499,6 +533,65 @@
             <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;">
               <input type="checkbox" id="prefSoundChk" ${prefs.sound_enabled !== false ? "checked" : ""}> Play Gentle Alert Sound for Critical/High
             </label>
+          </div>
+        </div>
+
+        <div class="card" style="padding:18px;margin-bottom:18px;background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+            <div>
+              <h4 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">📧 Email Notification Delivery (Configured SMTP)</h4>
+              <div style="font-size:12px;color:var(--text3);margin-top:2px;">
+                Forward ERP notifications automatically to Email via the SMTP server configured in Settings / Marketing.
+              </div>
+            </div>
+            <button type="button" class="btn btn-outline btn-xs" id="prefAddSmtpBtn">⚙️ Configure SMTP Profile</button>
+          </div>
+
+          ${smtpProfiles.length === 0 ? `
+            <div style="padding:9px 12px;border-radius:8px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);font-size:12px;color:var(--text2);margin-bottom:12px;">
+              ⚠️ No custom Company SMTP profile configured yet. ${fallbackAvailable ? "System fallback mailer (<strong>inspenox@gmail.com</strong>) is ready, or click <strong>⚙️ Configure SMTP Profile</strong> above." : "Click <strong>⚙️ Configure SMTP Profile</strong> to add SMTP credentials."}
+            </div>
+          ` : ""}
+
+          <div style="margin-bottom:12px;">
+            <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:700;color:var(--text1);">
+              <input type="checkbox" id="prefEmailEnabledChk" ${prefs.email_enabled ? "checked" : ""}> Send System Notifications to Email automatically
+            </label>
+          </div>
+
+          <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;">
+            <div class="form-group" style="margin:0;">
+              <label class="form-label">Email Notification Threshold</label>
+              <select id="prefMinEmailPrio" class="form-select">
+                <option value="critical" ${prefs.min_email_priority === "critical" ? "selected" : ""}>🚨 Critical Only (Recommended)</option>
+                <option value="high" ${prefs.min_email_priority === "high" ? "selected" : ""}>🟠 High &amp; Critical</option>
+                <option value="medium" ${prefs.min_email_priority === "medium" ? "selected" : ""}>🔵 Medium, High &amp; Critical</option>
+                <option value="low" ${prefs.min_email_priority === "low" ? "selected" : ""}>⚪ All Notifications (Incl. Low)</option>
+                <option value="off" ${prefs.min_email_priority === "off" ? "selected" : ""}>🔕 Off (Manual Announcements Only)</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin:0;">
+              <label class="form-label">Configured SMTP Server Profile</label>
+              <select id="prefEmailSmtpId" class="form-select">
+                ${buildSmtpProfileOptionsHtml(smtpProfiles, prefs.email_smtp_id)}
+              </select>
+            </div>
+          </div>
+
+          <div style="margin-top:12px;">
+            <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;font-weight:600;margin-bottom:10px;">
+              <input type="checkbox" id="prefEmailToUserChk" ${prefs.email_to_user_account !== false ? "checked" : ""}> Email matched ERP target users (using their registered account email)
+            </label>
+            <div class="form-group" style="margin:0;">
+              <label class="form-label">Additional / Fallback Email Recipients (comma-separated)</label>
+              <input type="text" id="prefEmailCcAddresses" class="form-input" value="${esc(prefs.email_cc_addresses || "")}" placeholder="e.g. alerts@manageetha.in, owner@manageetha.in">
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px dashed var(--border);">
+            <input type="text" id="prefTestEmailTarget" class="form-input" style="max-width:290px;font-size:12px;" placeholder="Optional test recipient email (defaults to yours)">
+            <button type="button" class="btn btn-secondary btn-sm" id="prefTestEmailBtn">📧 Test Email Notification</button>
           </div>
         </div>
 
@@ -547,8 +640,50 @@
 
     document.getElementById("prefEnableWebPushBtn")?.addEventListener("click", async () => {
       if (window.ErpNotifications) {
-        await window.ErpNotifications.requestBrowserPermission();
+        await window.ErpNotifications.requestBrowserPermission({ sendTestConfirmation: true });
         loadPrefsSubTab(host);
+      }
+    });
+
+    document.getElementById("prefTestDesktopBtn")?.addEventListener("click", async () => {
+      if (window.ErpNotifications && typeof window.ErpNotifications.testDesktopNotification === "function") {
+        await window.ErpNotifications.testDesktopNotification();
+      }
+    });
+
+    document.getElementById("prefFixDeniedBtn")?.addEventListener("click", () => {
+      if (window.ErpNotifications && typeof window.ErpNotifications.showPermissionPromptModal === "function") {
+        window.ErpNotifications.showPermissionPromptModal(true);
+      }
+    });
+
+    document.getElementById("prefAddSmtpBtn")?.addEventListener("click", () => {
+      if (typeof window.openErpSmtpModal === "function") {
+        window.openErpSmtpModal(null, () => loadPrefsSubTab(host));
+      } else if (window.switchTab) {
+        window.switchTab("mkt_smtp");
+      }
+    });
+
+    document.getElementById("prefTestEmailBtn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("prefTestEmailBtn");
+      const targetEmail = (document.getElementById("prefTestEmailTarget")?.value || "").trim()
+        || (document.getElementById("prefEmailCcAddresses")?.value || "").split(",")[0]?.trim();
+      const smtpVal = document.getElementById("prefEmailSmtpId")?.value || "auto";
+      if (typeof setButtonLoading === "function") setButtonLoading(btn, true, "Sending...");
+      try {
+        const res = await fetch(`${API_BASE}/notifications?action=test-email`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ smtp_id: smtpVal, target_email: targetEmail })
+        });
+        const data = await res.json();
+        if (data.success) showToast(data.message || "Test notification email sent!", "success");
+        else showToast(data.error || "Test email failed", "error");
+      } catch (err) {
+        showToast("Test email error: " + err.message, "error");
+      } finally {
+        if (typeof setButtonLoading === "function") setButtonLoading(btn, false);
       }
     });
 
@@ -560,6 +695,7 @@
       const mutedPriorities = Array.from(host.querySelectorAll(".pref-prio-enable"))
         .filter((chk) => !chk.checked)
         .map((chk) => chk.value);
+      const smtpSel = document.getElementById("prefEmailSmtpId")?.value || "auto";
 
       const payload = {
         min_web_push_priority: document.getElementById("prefMinWebPush")?.value || "high",
@@ -568,7 +704,12 @@
         web_push_enabled: Boolean(document.getElementById("prefWebPushChk")?.checked),
         sound_enabled: Boolean(document.getElementById("prefSoundChk")?.checked),
         muted_modules: mutedModules,
-        muted_priorities: mutedPriorities
+        muted_priorities: mutedPriorities,
+        email_enabled: Boolean(document.getElementById("prefEmailEnabledChk")?.checked),
+        min_email_priority: document.getElementById("prefMinEmailPrio")?.value || "critical",
+        email_smtp_id: smtpSel !== "auto" ? parseInt(smtpSel, 10) : null,
+        email_to_user_account: Boolean(document.getElementById("prefEmailToUserChk")?.checked),
+        email_cc_addresses: (document.getElementById("prefEmailCcAddresses")?.value || "").trim()
       };
 
       try {
@@ -576,7 +717,7 @@
           ? await window.ErpNotifications.savePreferences(payload)
           : await (await fetch(`${API_BASE}/notifications?action=save-preferences`, { method: "POST", headers: authHeaders(), body: JSON.stringify(payload) })).json();
         if (res && res.success) {
-          showToast("Notification preferences saved cleanly!", "success");
+          showToast("Notification & Email preferences saved cleanly!", "success");
         } else {
           showToast(res?.error || "Failed to save preferences", "error");
         }
@@ -589,13 +730,22 @@
   async function loadBroadcastSubTab(host) {
     if (!host) return;
     const isSuper = String(window.currentUser?.role || "").toLowerCase() === "superadmin";
-    const companiesHtml = isSuper ? await window.getCompaniesOptionsHtml("all") : "";
+    const [companiesHtml, smtpData] = await Promise.all([
+      isSuper ? window.getCompaniesOptionsHtml("all") : Promise.resolve(""),
+      isSuper
+        ? fetch(`${API_BASE}/notifications?action=smtp-profiles`, { headers: authHeaders() })
+            .then((r) => r.json())
+            .catch(() => ({ profiles: [], fallback_available: false }))
+        : Promise.resolve({ profiles: [], fallback_available: false })
+    ]);
+    const smtpProfiles = Array.isArray(smtpData?.profiles) ? smtpData.profiles : [];
+    const defaultEmailSmtpId = window.ErpNotifications?.getState?.()?.preferences?.email_smtp_id || null;
 
     host.innerHTML = `
-      <div class="card" style="max-width:740px;padding:20px;background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;">
+      <div class="card" style="max-width:760px;padding:20px;background:var(--bg-primary);border:1px solid var(--border);border-radius:10px;">
         <h4 style="margin:0 0 6px 0;font-size:15.5px;font-weight:800;color:var(--text1);">📣 Broadcast System Announcement</h4>
         <p style="font-size:12.5px;color:var(--text3);margin:0 0 18px 0;">
-          Push a targeted web &amp; in-app notification across branches, roles, or all active ERP users.
+          Push a targeted web, desktop &amp; optional Email announcement (via configured SMTP) across branches, roles, or all active ERP users.
         </p>
 
         <form id="notifBroadcastForm">
@@ -647,9 +797,45 @@
             <input type="text" id="bcTitle" class="form-input" required maxlength="180" placeholder="e.g. Monthly GST Audit Deadline Today at 6:00 PM">
           </div>
 
-          <div class="form-group" style="margin-bottom:16px;">
+          <div class="form-group" style="margin-bottom:14px;">
             <label class="form-label">Message Details *</label>
             <textarea id="bcMessage" class="form-textarea" rows="3" required maxlength="1000" placeholder="Enter clear instructions or announcement details..."></textarea>
+          </div>
+
+          <div style="padding:14px;border-radius:10px;background:var(--bg-secondary);border:1px solid var(--border);margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:700;color:var(--text1);">
+                <input type="checkbox" id="bcSendEmail"> 📧 Also Send Announcement via Email (Configured SMTP)
+              </label>
+              <button type="button" class="btn btn-outline btn-xs" id="bcAddSmtpBtn">⚙️ Configure SMTP</button>
+            </div>
+
+            <div id="bcEmailOptionsBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
+              ${smtpProfiles.length === 0 ? `
+                <div style="padding:8px 10px;border-radius:6px;background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);font-size:11.5px;color:var(--text2);margin-bottom:10px;">
+                  ⚠️ No custom SMTP profile saved yet. ${smtpData?.fallback_available ? "Fallback system mailer is available, or click <strong>⚙️ Configure SMTP</strong>." : "Click <strong>⚙️ Configure SMTP</strong> above to configure outgoing email."}
+                </div>
+              ` : ""}
+              <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:12px;margin-bottom:10px;">
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">SMTP Server Profile</label>
+                  <select id="bcSmtpId" class="form-select">
+                    ${buildSmtpProfileOptionsHtml(smtpProfiles, defaultEmailSmtpId, "⚡ Auto (Target Company Default SMTP)")}
+                  </select>
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">Custom Email Subject (optional)</label>
+                  <input type="text" id="bcEmailSubject" class="form-input" maxlength="200" placeholder="Auto: [Priority] Notification Title">
+                </div>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;font-weight:600;margin-bottom:8px;">
+                <input type="checkbox" id="bcIncludeMatchedUsers" checked> Send to all matched ERP target users who have registered email addresses
+              </label>
+              <div class="form-group" style="margin:0;">
+                <label class="form-label">Additional / Custom Recipient Email(s) (comma-separated)</label>
+                <input type="text" id="bcExtraEmails" class="form-input" placeholder="e.g. director@manageetha.in, office@manageetha.in">
+              </div>
+            </div>
           </div>
 
           <div style="display:flex;justify-content:flex-end;gap:10px;">
@@ -659,15 +845,36 @@
       </div>
     `;
 
+    const bcSendEmailChk = document.getElementById("bcSendEmail");
+    const bcEmailBox = document.getElementById("bcEmailOptionsBox");
+    bcSendEmailChk?.addEventListener("change", () => {
+      if (bcEmailBox) bcEmailBox.style.display = bcSendEmailChk.checked ? "block" : "none";
+    });
+
+    document.getElementById("bcAddSmtpBtn")?.addEventListener("click", () => {
+      if (typeof window.openErpSmtpModal === "function") {
+        window.openErpSmtpModal(null, () => loadBroadcastSubTab(host));
+      } else if (window.switchTab) {
+        window.switchTab("mkt_smtp");
+      }
+    });
+
     document.getElementById("notifBroadcastForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const sendEmail = Boolean(document.getElementById("bcSendEmail")?.checked);
+      const smtpVal = document.getElementById("bcSmtpId")?.value || "auto";
       const body = {
         priority: document.getElementById("bcPriority")?.value || "high",
         module: document.getElementById("bcModule")?.value || "superadmin",
         company_id: document.getElementById("bcCompany")?.value || "all",
         target_role: document.getElementById("bcRole")?.value || "all",
         title: document.getElementById("bcTitle")?.value?.trim(),
-        message: document.getElementById("bcMessage")?.value?.trim()
+        message: document.getElementById("bcMessage")?.value?.trim(),
+        send_email: sendEmail,
+        smtp_id: sendEmail && smtpVal !== "auto" ? parseInt(smtpVal, 10) : null,
+        email_include_matched_users: Boolean(document.getElementById("bcIncludeMatchedUsers")?.checked),
+        extra_emails: (document.getElementById("bcExtraEmails")?.value || "").trim(),
+        email_subject: (document.getElementById("bcEmailSubject")?.value || "").trim()
       };
 
       try {
@@ -678,8 +885,10 @@
         });
         const data = await res.json();
         if (data.success) {
-          showToast(data.message || "Announcement broadcasted!", "success");
+          const toastKind = (data.email_requested && !data.email_sent) ? "warning" : "success";
+          showToast(data.message || "Announcement broadcasted!", toastKind);
           document.getElementById("notifBroadcastForm")?.reset();
+          if (bcEmailBox) bcEmailBox.style.display = "none";
           if (window.ErpNotifications) window.ErpNotifications.pollNow(false);
         } else {
           showToast(data.error || "Broadcast failed", "error");

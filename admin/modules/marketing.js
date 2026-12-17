@@ -896,7 +896,7 @@ async function loadSMTPSettingsSubTab() {
 }
 
 // ── Modal: Create/Edit SMTP Profile ──
-async function openSmtpModal(editData = null) {
+async function openSmtpModal(editData = null, onSavedCallback = null) {
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
   overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:9999;display:flex;align-items:center;justify-content:center;padding:12px;overflow-y:auto;";
@@ -1223,7 +1223,11 @@ async function openSmtpModal(editData = null) {
       if (data.success) {
         showToast(data.message, "success");
         overlay.remove();
-        loadSMTPSettingsSubTab();
+        if (typeof onSavedCallback === "function") {
+          onSavedCallback(data);
+        } else if (document.getElementById("smtpTableBody")) {
+          loadSMTPSettingsSubTab();
+        }
       } else showToast(data.error, "error");
     } catch (err) {
       showToast("Error saving SMTP: " + err.message, "error");
@@ -1421,3 +1425,5 @@ async function loadSMSSubTab() {
 
   fetchSmsLogs();
 }
+
+window.openErpSmtpModal = openSmtpModal;

@@ -65,13 +65,25 @@ function hasUsableSmtpConfig(smtp) {
   return Boolean(host && fromEmail && authUser);
 }
 
-async function getSmtpConfigForCompany(sql, companyId, userId = null) {
+async function getSmtpConfigForCompany(sql, companyId, userId = null, preferredSmtpId = null) {
   try {
     let smtp = null;
     const cId = companyId ? parseInt(companyId, 10) : null;
     const uId = userId ? parseInt(userId, 10) : null;
+    const sId = preferredSmtpId ? parseInt(preferredSmtpId, 10) : null;
 
-    if (cId) {
+    if (sId && !isNaN(sId) && sId > 0) {
+      const explicitSmtp = await sql`
+        SELECT * FROM smtp_settings
+        WHERE id = ${sId}
+          AND NULLIF(TRIM(COALESCE(smtp_host, '')), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(from_email, '')), '') IS NOT NULL
+        LIMIT 1
+      `;
+      if (explicitSmtp.length > 0) smtp = explicitSmtp[0];
+    }
+
+    if (!smtp && cId) {
       const compSmtp = await sql`
         SELECT * FROM smtp_settings
         WHERE company_id = ${cId}
@@ -138,7 +150,7 @@ function createTransporter(smtp) {
     authUser = smtp.from_email.trim();
   }
 
-  return nodemailer.createTransport({
+  const transportOpts = {
     host: smtp.smtp_host ? smtp.smtp_host.trim() : '',
     port: port,
     secure: isSecure,
@@ -152,7 +164,11 @@ function createTransporter(smtp) {
     connectionTimeout: 10000,
     greetingTimeout: 10000,
     socketTimeout: 15000
-  });
+  };
+  if (port === 587 || sec === 'tls' || sec === 'starttls') {
+    transportOpts.requireTLS = true;
+  }
+  return nodemailer.createTransport(transportOpts);
 }
 
 function maskEmail(email) {
@@ -666,8 +682,10 @@ async function handleSettings(req, res) {
 async function sendErpMailWithFallback(sql, {
   companyId = null,
   userId = null,
+  smtpId: preferredSmtpId = null,
   fromLabel = "Business ERP",
   to,
+  bcc = null,
   subject,
   html,
   text,
@@ -675,13 +693,21 @@ async function sendErpMailWithFallback(sql, {
   logBodyText = null,
   fallbackWarnPrefix = "ERP SMTP send failed, falling back to inspenox@gmail.com:"
 }) {
-  const smtp = await getSmtpConfigForCompany(sql, companyId, userId);
+  const smtp = await getSmtpConfigForCompany(sql, companyId, userId, preferredSmtpId);
   const safeFromLabel = String(fromLabel || "Business ERP").replace(/["\r\n]+/g, "").trim() || "Business ERP";
-  const mailContent = { to, subject, html, text };
+  const bccList = Array.isArray(bcc) ? bcc.filter(Boolean) : (bcc ? [bcc] : []);
+  const mailContent = {
+    to,
+    ...(bccList.length > 0 ? { bcc: bccList } : {}),
+    subject,
+    html,
+    text
+  };
 
   let sentVia = null;
   let fromAddr = "";
   let smtpId = null;
+  let profileName = null;
 
   if (hasUsableSmtpConfig(smtp)) {
     const cleanFromName = String(smtp.from_name || "").replace(/["\r\n]+/g, "").trim();
@@ -693,6 +719,7 @@ async function sendErpMailWithFallback(sql, {
       sentVia = "erp_smtp";
       fromAddr = erpFromAddr;
       smtpId = smtp.id || null;
+      profileName = smtp.profile_name || cleanFromEmail;
     } catch (smtpErr) {
       console.warn(fallbackWarnPrefix, smtpErr.message);
     }
@@ -720,16 +747,18 @@ async function sendErpMailWithFallback(sql, {
     sentVia = "inspenox_gmail";
     fromAddr = gmailFromAddr;
     smtpId = null;
+    profileName = senderEmail;
   }
 
+  const allLoggedRecipients = [to, ...bccList].filter(Boolean).join(", ").slice(0, 250);
   try {
     await sql`
       INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status)
-      VALUES (${companyId || null}, ${userId || null}, ${smtpId}, ${fromAddr}, ${String(to || "").slice(0, 250)}, ${String(logSubject || subject || "").slice(0, 240)}, ${String(logBodyText || text || "").slice(0, 2000)}, 'sent')
+      VALUES (${companyId || null}, ${userId || null}, ${smtpId}, ${fromAddr}, ${allLoggedRecipients}, ${String(logSubject || subject || "").slice(0, 240)}, ${String(logBodyText || text || "").slice(0, 2000)}, 'sent')
     `;
   } catch (_) {}
 
-  return { mailer: sentVia, from_email: fromAddr, smtp_id: smtpId };
+  return { mailer: sentVia, from_email: fromAddr, smtp_id: smtpId, profile_name: profileName };
 }
 
 async function sendPasswordResetOtpMail(sql, { companyId, userId, username, fullName, companyName, targetEmail, otpCode }) {
@@ -808,6 +837,9 @@ module.exports = {
   ensureSettingsTables,
   maskEmail,
   escapeEmailHtml,
+  hasUsableSmtpConfig,
+  getSmtpConfigForCompany,
+  createTransporter,
   sendErpMailWithFallback,
   sendPasswordResetOtpMail
 };

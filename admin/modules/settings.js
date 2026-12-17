@@ -324,6 +324,29 @@ function loadSecuritySubTab() {
       </div>
       ` : ''}
 
+      <!-- CONFIGURED SMTP SERVERS & NOTIFICATION EMAILS CARD (Superadmin / SMTP Permitted) -->
+      ${(u.role === "superadmin" || (typeof window.hasMenuAccess === "function" && window.hasMenuAccess("mkt_smtp"))) ? `
+      <div class="card" id="settingsSmtpOverviewCard" style="background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:18px 22px;margin-bottom:20px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+          <div>
+            <h4 style="margin:0;font-size:14.5px;font-weight:700;color:var(--text1);">📧 Configured Email SMTP &amp; Notification Routing</h4>
+            <div style="font-size:12px;color:var(--text3);margin-top:2px;">Manage company SMTP servers used for password OTPs, notifications, and email announcements.</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${u.role === "superadmin" ? `
+              <button type="button" class="btn btn-primary btn-xs" id="btnSettingsQuickAddSmtp">➕ Configure SMTP Profile</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btnSettingsNotifEmailPrefs">🔔 Notification Email Settings</button>
+            ` : `
+              <button type="button" class="btn btn-outline btn-xs" id="btnSettingsOpenMktSmtp">⚙️ Manage SMTP Servers</button>
+            `}
+          </div>
+        </div>
+        <div id="settingsSmtpProfilesBody" style="font-size:12.5px;color:var(--text2);">
+          ${u.role === "superadmin" ? `<div class="spinner" style="display:inline-block;margin-right:6px;"></div> Loading configured SMTP profiles...` : `Outgoing Mail Server: ${hasSmtp ? `<strong>${esc(cfg.smtp_host)}</strong> (${esc(cfg.from_email || "Configured")})` : "Using fallback system mailer (configure custom SMTP in Marketing → SMTP Settings)."}`}
+        </div>
+      </div>
+      ` : ""}
+
       <!-- STEP 1: REQUEST OTP -->
       <div class="card" style="background:var(--bg-card);border:1px solid var(--border);border-radius:10px;padding:22px;margin-bottom:20px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
@@ -403,6 +426,60 @@ function loadSecuritySubTab() {
       if (profTab) profTab.click();
     }
   });
+
+  // SMTP Quick Add / Notification Email Preferences in Settings
+  document.getElementById("btnSettingsQuickAddSmtp")?.addEventListener("click", () => {
+    if (typeof window.openErpSmtpModal === "function") {
+      window.openErpSmtpModal(null, () => loadSecuritySubTab());
+    } else if (window.switchTab) {
+      window.switchTab("mkt_smtp");
+    }
+  });
+
+  document.getElementById("btnSettingsNotifEmailPrefs")?.addEventListener("click", () => {
+    window._openNotifSubtab = "prefs";
+    if (window.switchTab) window.switchTab("gen_notifications");
+  });
+
+  document.getElementById("btnSettingsOpenMktSmtp")?.addEventListener("click", () => {
+    if (window.switchTab) window.switchTab("mkt_smtp");
+  });
+
+  if (u.role === "superadmin") {
+    const smtpBody = document.getElementById("settingsSmtpProfilesBody");
+    if (smtpBody) {
+      fetch(`${API_BASE}/notifications?action=smtp-profiles`, { headers: authHeaders() })
+        .then((r) => r.json())
+        .then((d) => {
+          if (!d || !d.success) {
+            smtpBody.innerHTML = `<span style="color:var(--text3);">Unable to fetch SMTP profile list.</span>`;
+            return;
+          }
+          const list = d.profiles || [];
+          if (list.length === 0) {
+            smtpBody.innerHTML = `
+              <div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.28);color:var(--text2);">
+                ⚠️ No custom Company SMTP profile is configured yet. ${d.fallback_available ? "Fallback system mailer (<strong>inspenox@gmail.com</strong>) is available." : "Click <strong>+ Configure SMTP Profile</strong> above to set up SMTP."}
+              </div>`;
+            return;
+          }
+          smtpBody.innerHTML = `
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;">
+              ${list.map((s) => `
+                <div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <strong style="color:var(--text1);font-size:12.5px;">${esc(s.profile_name || "SMTP")}</strong>
+                    ${s.is_default ? `<span class="badge badge-success" style="font-size:10px;">DEFAULT</span>` : ""}
+                  </div>
+                  <div style="font-size:11.5px;color:var(--primary);font-family:monospace;margin-top:3px;">${esc(s.from_email)}</div>
+                  <div style="font-size:11px;color:var(--text3);margin-top:2px;">${esc(s.smtp_host)}:${esc(s.smtp_port)} &bull; ${esc(s.company_name || "All Companies")}</div>
+                </div>
+              `).join("")}
+            </div>`;
+        })
+        .catch(() => {});
+    }
+  }
 
   // Toggle password visibility
   container.querySelectorAll(".btnTogglePass").forEach(btn => {

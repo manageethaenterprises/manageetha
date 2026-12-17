@@ -49,8 +49,166 @@ const DEFAULT_PREFS = {
   sound_enabled: true,
   default_sort: "priority",
   muted_modules: [],
-  muted_priorities: []
+  muted_priorities: [],
+  email_enabled: false,
+  min_email_priority: "critical",
+  email_smtp_id: null,
+  email_to_user_account: true,
+  email_cc_addresses: ""
 };
+
+const EMAIL_ADDR_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function getSettingsMailHelpers() {
+  return require("./settingsHandler");
+}
+
+function getSecurityConfigHelper() {
+  return require("./securityMonitor");
+}
+
+function parseEmailList(raw) {
+  const parts = Array.isArray(raw)
+    ? raw
+    : String(raw || "").split(/[,;\s\n\r]+/);
+  const seen = new Set();
+  const out = [];
+  for (const p of parts) {
+    const em = String(p || "").trim();
+    const emLower = em.toLowerCase();
+    if (em && em.length <= 240 && EMAIL_ADDR_RE.test(em) && !seen.has(emLower)) {
+      seen.add(emLower);
+      out.push(em);
+      if (out.length >= 100) break;
+    }
+  }
+  return out;
+}
+
+function formatIstEmailTimestamp(dateObj = new Date()) {
+  try {
+    return dateObj.toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true
+    });
+  } catch (_) {
+    return dateObj.toISOString();
+  }
+}
+
+function renderNotificationEmailHtml({
+  title,
+  message,
+  priorityCode,
+  moduleCode,
+  companyName,
+  actorName,
+  kindLabel = "System Notification"
+}) {
+  const { escapeEmailHtml } = getSettingsMailHelpers();
+  const prioMeta = PRIORITY_META[priorityCode] || PRIORITY_META.medium;
+  const modLabel = MODULE_DEFAULTS[moduleCode]?.label || "General";
+  const compLabel = String(companyName || "Business ERP Suite").trim() || "Business ERP Suite";
+  const whenIst = formatIstEmailTimestamp();
+  const safeMsgHtml = escapeEmailHtml(message || "").replace(/\r?\n/g, "<br>");
+
+  return `
+    <!DOCTYPE html>
+    <html>
+    <head><meta charset="utf-8"></head>
+    <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f8fafc;padding:20px;margin:0;color:#1e293b;">
+      <div style="max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.06);">
+        <div style="background:linear-gradient(135deg,#1e293b,#312e81);color:#ffffff;padding:20px 24px;">
+          <div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;opacity:0.85;">${escapeEmailHtml(compLabel)} &bull; ${escapeEmailHtml(kindLabel)}</div>
+          <h2 style="margin:8px 0 0;font-size:19px;line-height:1.35;">${escapeEmailHtml(prioMeta.icon + " " + title)}</h2>
+        </div>
+        <div style="padding:22px 24px;">
+          <div style="margin-bottom:14px;">
+            <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;color:#ffffff;background:${prioMeta.color};margin-right:6px;">${escapeEmailHtml(prioMeta.label)} Priority</span>
+            <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;color:#334155;background:#f1f5f9;border:1px solid #cbd5e1;">${escapeEmailHtml(modLabel)}</span>
+          </div>
+          <div style="background:#f8fafc;border-left:4px solid ${prioMeta.color};border-radius:6px;padding:14px 16px;font-size:13.5px;line-height:1.6;color:#0f172a;margin-bottom:18px;">
+            ${safeMsgHtml}
+          </div>
+          <div style="font-size:12px;color:#475569;line-height:1.65;border-top:1px solid #e2e8f0;padding-top:12px;">
+            <div><strong>Sent / Triggered By:</strong> ${escapeEmailHtml(actorName || "System")}</div>
+            <div><strong>Time (IST):</strong> ${escapeEmailHtml(whenIst)}</div>
+          </div>
+        </div>
+        <div style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:12px 18px;text-align:center;font-size:11px;color:#64748b;">
+          Powered by <a href="https://inspenox.in/products/business-suite" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:700;text-decoration:none;">Inspenox Business Suite</a>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+}
+
+async function dispatchNotificationEmailBatch(sql, {
+  recipients,
+  companyId = null,
+  userId = null,
+  smtpId = null,
+  companyName = null,
+  title,
+  message,
+  priorityCode = "high",
+  moduleCode = "general",
+  actorName = "System",
+  customSubject = null,
+  kindLabel = "System Notification"
+}) {
+  const emailList = parseEmailList(recipients);
+  if (emailList.length === 0) {
+    return { sent: false, skipped: true, reason: "no_recipients", count: 0 };
+  }
+
+  const { sendErpMailWithFallback } = getSettingsMailHelpers();
+  const prioMeta = PRIORITY_META[priorityCode] || PRIORITY_META.high;
+  const compLabel = String(companyName || "Business ERP").trim() || "Business ERP";
+  const subject = String(customSubject || "").trim()
+    || `${prioMeta.icon} [${prioMeta.label}] ${String(title || "ERP Notification").trim()}`;
+  const html = renderNotificationEmailHtml({
+    title,
+    message,
+    priorityCode,
+    moduleCode,
+    companyName: compLabel,
+    actorName,
+    kindLabel
+  });
+  const text = `${title}\nPriority: ${prioMeta.label} | Module: ${MODULE_DEFAULTS[moduleCode]?.label || moduleCode}\n\n${message}\n\nSent By: ${actorName}\nTime (IST): ${formatIstEmailTimestamp()}`;
+
+  const mailRes = await sendErpMailWithFallback(sql, {
+    companyId: companyId || null,
+    userId: userId || null,
+    smtpId: smtpId || null,
+    fromLabel: `${compLabel} Notifications`,
+    to: emailList[0],
+    bcc: emailList.slice(1),
+    subject: subject.slice(0, 220),
+    html,
+    text,
+    logSubject: `${kindLabel}: ${String(title || "").slice(0, 180)}`,
+    logBodyText: String(message || "").slice(0, 1800),
+    fallbackWarnPrefix: "Notification SMTP send failed, falling back to inspenox@gmail.com:"
+  });
+
+  return {
+    sent: true,
+    count: emailList.length,
+    recipients: emailList,
+    mailer: mailRes.mailer,
+    from_email: mailRes.from_email,
+    smtp_id: mailRes.smtp_id,
+    profile_name: mailRes.profile_name || null
+  };
+}
 
 let notifSchemaEnsured = false;
 
@@ -104,7 +262,9 @@ function parseUserPrefsRow(row) {
   if (!row) return { ...DEFAULT_PREFS };
   const minPush = String(row.min_web_push_priority || "high").toLowerCase();
   const minToast = String(row.min_toast_priority || "high").toLowerCase();
+  const minEmail = String(row.min_email_priority || "critical").toLowerCase();
   const sortMode = String(row.default_sort || "priority").toLowerCase() === "latest" ? "latest" : "priority";
+  const smtpIdParsed = row.email_smtp_id ? parseInt(row.email_smtp_id, 10) : null;
   return {
     min_web_push_priority: ["critical", "high", "medium", "low", "off"].includes(minPush) ? minPush : "high",
     min_toast_priority: ["critical", "high", "medium", "low", "off"].includes(minToast) ? minToast : "high",
@@ -112,7 +272,12 @@ function parseUserPrefsRow(row) {
     sound_enabled: row.sound_enabled !== false,
     default_sort: sortMode,
     muted_modules: safeJsonArray(row.muted_modules_json),
-    muted_priorities: safeJsonArray(row.muted_priorities_json)
+    muted_priorities: safeJsonArray(row.muted_priorities_json),
+    email_enabled: row.email_enabled === true,
+    min_email_priority: ["critical", "high", "medium", "low", "off"].includes(minEmail) ? minEmail : "critical",
+    email_smtp_id: smtpIdParsed && !isNaN(smtpIdParsed) && smtpIdParsed > 0 ? smtpIdParsed : null,
+    email_to_user_account: row.email_to_user_account !== false,
+    email_cc_addresses: String(row.email_cc_addresses || "").trim()
   };
 }
 
@@ -159,9 +324,19 @@ async function ensureNotificationsSchema(sql) {
         default_sort VARCHAR(20) DEFAULT 'priority',
         muted_modules_json TEXT DEFAULT '[]',
         muted_priorities_json TEXT DEFAULT '[]',
+        email_enabled BOOLEAN DEFAULT false,
+        min_email_priority VARCHAR(20) DEFAULT 'critical',
+        email_smtp_id INT,
+        email_to_user_account BOOLEAN DEFAULT true,
+        email_cc_addresses TEXT,
         updated_at TIMESTAMP DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE user_notification_preferences ADD COLUMN IF NOT EXISTS email_enabled BOOLEAN DEFAULT false`;
+    await sql`ALTER TABLE user_notification_preferences ADD COLUMN IF NOT EXISTS min_email_priority VARCHAR(20) DEFAULT 'critical'`;
+    await sql`ALTER TABLE user_notification_preferences ADD COLUMN IF NOT EXISTS email_smtp_id INT`;
+    await sql`ALTER TABLE user_notification_preferences ADD COLUMN IF NOT EXISTS email_to_user_account BOOLEAN DEFAULT true`;
+    await sql`ALTER TABLE user_notification_preferences ADD COLUMN IF NOT EXISTS email_cc_addresses TEXT`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS web_push_subscriptions (
@@ -355,9 +530,75 @@ async function emitNotification(sql, opts = {}) {
     RETURNING id, user_id
   `;
 
+  const recipients = Array.isArray(inserted) ? inserted : [];
+
+  // Optional automatic Email forwarding via configured Settings/SMTP preferences
+  if (
+    !opts.skipEmail &&
+    !opts.suppressEmailForward &&
+    cleanCategory !== "broadcast_announcement" &&
+    cleanCategory !== "sales_document_modified" &&
+    cleanCategory !== "test_notification" &&
+    !String(cleanCategory || "").endsWith("_digest")
+  ) {
+    try {
+      const recipientIds = recipients.map((r) => parseInt(r.user_id, 10)).filter((x) => !isNaN(x) && x > 0);
+      const emailRuleRows = await sql`
+        WITH active_email_rule AS (
+          SELECT p.min_email_priority, p.email_smtp_id, p.email_to_user_account, p.email_cc_addresses
+          FROM user_notification_preferences p
+          JOIN users u ON u.id = p.user_id
+          WHERE COALESCE(u.is_active, true) = true
+            AND LOWER(COALESCE(u.role, '')) = 'superadmin'
+            AND COALESCE(p.email_enabled, false) = true
+            AND COALESCE(p.min_email_priority, 'off') != 'off'
+            AND NOT (COALESCE(p.muted_modules_json, '[]') ILIKE ${moduleMutePat})
+            AND NOT (COALESCE(p.muted_priorities_json, '[]') ILIKE ${priorityMutePat})
+          ORDER BY p.updated_at DESC NULLS LAST, u.id ASC
+          LIMIT 1
+        )
+        SELECT r.min_email_priority, r.email_smtp_id, r.email_to_user_account, r.email_cc_addresses,
+               ARRAY(
+                 SELECT DISTINCT TRIM(u2.email)
+                 FROM users u2
+                 WHERE ${recipientIds.length > 0}
+                   AND u2.id = ANY(${recipientIds}::int[])
+                   AND COALESCE(u2.is_active, true) = true
+                   AND NULLIF(TRIM(COALESCE(u2.email, '')), '') IS NOT NULL
+               ) AS user_emails
+        FROM active_email_rule r
+      `.catch(() => []);
+
+      if (Array.isArray(emailRuleRows) && emailRuleRows.length > 0) {
+        const rule = emailRuleRows[0];
+        if (priorityRank <= getPriorityRank(rule.min_email_priority || "off")) {
+          const targets = [
+            ...(rule.email_to_user_account !== false && Array.isArray(rule.user_emails) ? rule.user_emails : []),
+            ...parseEmailList(rule.email_cc_addresses || "")
+          ];
+          if (targets.length > 0) {
+            await dispatchNotificationEmailBatch(sql, {
+              recipients: targets,
+              companyId: compIdVal,
+              userId: actorId,
+              smtpId: rule.email_smtp_id ? parseInt(rule.email_smtp_id, 10) : null,
+              companyName: compNameVal || "Business ERP",
+              title: cleanTitle,
+              message: cleanMessage,
+              priorityCode,
+              moduleCode: cleanModule,
+              actorName: actorNameVal,
+              kindLabel: "System Notification"
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   return {
-    insertedCount: Array.isArray(inserted) ? inserted.length : 0,
-    recipients: Array.isArray(inserted) ? inserted : []
+    insertedCount: recipients.length,
+    recipients
   };
 }
 
@@ -829,14 +1070,57 @@ async function handleNotifications(req, res) {
       return res.status(200).json({ success: true, message: "Cleared read notifications" });
     }
 
-    // ═══════════════ 4. USER NOTIFICATION PREFERENCES ═══════════════
+    // ═══════════════ 4. USER NOTIFICATION PREFERENCES & SMTP LIST ═══════════════
+    else if (action === "smtp-profiles") {
+      if (String(user.role || "").toLowerCase() !== "superadmin") {
+        return res.status(403).json({ error: "Only Superadmin can view SMTP server profiles" });
+      }
+      const profiles = await sql`
+        SELECT s.id, s.company_id, s.user_id, s.profile_name, s.smtp_host, s.smtp_port,
+               s.smtp_secure, s.smtp_user, s.from_email, s.from_name, s.is_default, s.created_at,
+               c.name AS company_name, u.username AS user_name
+        FROM smtp_settings s
+        LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN users u ON s.user_id = u.id
+        WHERE NULLIF(TRIM(COALESCE(s.smtp_host, '')), '') IS NOT NULL
+          AND NULLIF(TRIM(COALESCE(s.from_email, '')), '') IS NOT NULL
+        ORDER BY s.is_default DESC, s.company_id ASC NULLS LAST, s.id ASC
+      `.catch(() => []);
+      const { getInspenoxGmailConfig } = getSecurityConfigHelper();
+      const fallbackCfg = await getInspenoxGmailConfig(sql).catch(() => null);
+      return res.status(200).json({
+        success: true,
+        profiles: profiles || [],
+        fallback_available: Boolean(fallbackCfg && fallbackCfg.pass)
+      });
+    }
+
     else if (action === "get-preferences") {
+      const isSuper = String(user.role || "").toLowerCase() === "superadmin";
       const rows = await sql`SELECT * FROM user_notification_preferences WHERE user_id = ${user.id} LIMIT 1`;
+      let smtpProfiles = [];
+      let fallbackAvailable = false;
+      if (isSuper) {
+        smtpProfiles = await sql`
+          SELECT s.id, s.company_id, s.user_id, s.profile_name, s.smtp_host, s.smtp_port,
+                 s.smtp_secure, s.from_email, s.from_name, s.is_default,
+                 c.name AS company_name
+          FROM smtp_settings s
+          LEFT JOIN companies c ON s.company_id = c.id
+          WHERE NULLIF(TRIM(COALESCE(s.smtp_host, '')), '') IS NOT NULL
+            AND NULLIF(TRIM(COALESCE(s.from_email, '')), '') IS NOT NULL
+          ORDER BY s.is_default DESC, s.company_id ASC NULLS LAST, s.id ASC
+        `.catch(() => []);
+        const { getInspenoxGmailConfig } = getSecurityConfigHelper();
+        const fallbackCfg = await getInspenoxGmailConfig(sql).catch(() => null);
+        fallbackAvailable = Boolean(fallbackCfg && fallbackCfg.pass);
+      }
       return res.status(200).json({
         success: true,
         preferences: parseUserPrefsRow(rows[0]),
         modules: Object.entries(MODULE_DEFAULTS).map(([k, v]) => ({ key: k, label: v.label, icon: v.icon })),
-        priorities: Object.values(PRIORITY_META)
+        priorities: Object.values(PRIORITY_META),
+        ...(isSuper ? { smtp_profiles: smtpProfiles || [], fallback_available: fallbackAvailable } : {})
       });
     }
 
@@ -874,13 +1158,27 @@ async function handleNotifications(req, res) {
       const mutedModules = safeJsonArray(b.muted_modules).filter((m) => VALID_MODULES.has(m));
       const mutedPriorities = safeJsonArray(b.muted_priorities).filter((p) => ["low", "medium", "high"].includes(p)); // critical cannot be permanently silenced
 
+      const emailEnabled = b.email_enabled === true;
+      const minEmailPriority = ["critical", "high", "medium", "low", "off"].includes(String(b.min_email_priority || "").toLowerCase())
+        ? String(b.min_email_priority).toLowerCase()
+        : "critical";
+      const emailSmtpId = (b.email_smtp_id && b.email_smtp_id !== "auto" && !isNaN(parseInt(b.email_smtp_id, 10)))
+        ? parseInt(b.email_smtp_id, 10)
+        : null;
+      const emailToUserAccount = b.email_to_user_account !== false;
+      const emailCcAddresses = parseEmailList(b.email_cc_addresses || "").join(", ");
+
       await sql`
         INSERT INTO user_notification_preferences (
           user_id, min_web_push_priority, min_toast_priority, web_push_enabled,
-          sound_enabled, default_sort, muted_modules_json, muted_priorities_json, updated_at
+          sound_enabled, default_sort, muted_modules_json, muted_priorities_json,
+          email_enabled, min_email_priority, email_smtp_id, email_to_user_account, email_cc_addresses,
+          updated_at
         ) VALUES (
           ${user.id}, ${minPush}, ${minToast}, ${webPushEnabled},
-          ${soundEnabled}, ${defaultSort}, ${JSON.stringify(mutedModules)}, ${JSON.stringify(mutedPriorities)}, NOW()
+          ${soundEnabled}, ${defaultSort}, ${JSON.stringify(mutedModules)}, ${JSON.stringify(mutedPriorities)},
+          ${emailEnabled}, ${minEmailPriority}, ${emailSmtpId}, ${emailToUserAccount}, ${emailCcAddresses || null},
+          NOW()
         )
         ON CONFLICT (user_id) DO UPDATE SET
           min_web_push_priority = EXCLUDED.min_web_push_priority,
@@ -890,6 +1188,11 @@ async function handleNotifications(req, res) {
           default_sort = EXCLUDED.default_sort,
           muted_modules_json = EXCLUDED.muted_modules_json,
           muted_priorities_json = EXCLUDED.muted_priorities_json,
+          email_enabled = EXCLUDED.email_enabled,
+          min_email_priority = EXCLUDED.min_email_priority,
+          email_smtp_id = EXCLUDED.email_smtp_id,
+          email_to_user_account = EXCLUDED.email_to_user_account,
+          email_cc_addresses = EXCLUDED.email_cc_addresses,
           updated_at = NOW()
       `;
 
@@ -903,8 +1206,57 @@ async function handleNotifications(req, res) {
           sound_enabled: soundEnabled,
           default_sort: defaultSort,
           muted_modules: mutedModules,
-          muted_priorities: mutedPriorities
+          muted_priorities: mutedPriorities,
+          email_enabled: emailEnabled,
+          min_email_priority: minEmailPriority,
+          email_smtp_id: emailSmtpId,
+          email_to_user_account: emailToUserAccount,
+          email_cc_addresses: emailCcAddresses
         }
+      });
+    }
+
+    else if (action === "test-email") {
+      if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+      if (String(user.role || "").toLowerCase() !== "superadmin") {
+        return res.status(403).json({ error: "Only Superadmin can test notification email dispatch" });
+      }
+      const b = req.body || {};
+      const prefRows = await sql`SELECT email_smtp_id, email_cc_addresses FROM user_notification_preferences WHERE user_id = ${user.id} LIMIT 1`.catch(() => []);
+      const chosenSmtpId = (b.smtp_id && b.smtp_id !== "auto" && !isNaN(parseInt(b.smtp_id, 10)))
+        ? parseInt(b.smtp_id, 10)
+        : (prefRows[0]?.email_smtp_id ? parseInt(prefRows[0].email_smtp_id, 10) : null);
+
+      const candidates = parseEmailList([
+        ...(b.target_email ? parseEmailList(b.target_email) : []),
+        ...(user.email ? [user.email] : []),
+        ...(prefRows[0]?.email_cc_addresses ? parseEmailList(prefRows[0].email_cc_addresses) : [])
+      ]);
+      if (candidates.length === 0) {
+        return res.status(400).json({ error: "Please enter a recipient email address (or configure your account email) to test email notifications." });
+      }
+
+      const mailOut = await dispatchNotificationEmailBatch(sql, {
+        recipients: candidates,
+        companyId: user.company_id || null,
+        userId: user.id,
+        smtpId: chosenSmtpId,
+        companyName: user.company_name || "Business ERP Suite",
+        title: "Test Email Notification Delivery",
+        message: "Your configured ERP SMTP notification delivery is working cleanly. Critical/High alerts and announcements sent via Email will use this setup.",
+        priorityCode: normalizePriority(b.priority || "high"),
+        moduleCode: "superadmin",
+        actorName: formatActorLabel(user),
+        kindLabel: "Notification Email Test"
+      });
+
+      return res.status(200).json({
+        success: true,
+        sent_to: mailOut.recipients,
+        mailer: mailOut.mailer,
+        from_email: mailOut.from_email,
+        profile_name: mailOut.profile_name,
+        message: `Test notification email delivered to ${mailOut.recipients.join(", ")} via ${mailOut.profile_name || mailOut.from_email}!`
       });
     }
 
@@ -996,6 +1348,7 @@ async function handleNotifications(req, res) {
         includeParentCompanyRoles: false,
         excludeActor: false,
         matchMenuAccess: false,
+        skipEmail: true,
         actorUser: user,
         priority,
         module: mod,
@@ -1006,10 +1359,97 @@ async function handleNotifications(req, res) {
         targetRoute
       });
 
+      const sendEmailRequested = Boolean(b.send_email);
+      let emailSent = false;
+      let emailRecipientCount = 0;
+      let emailSkippedNoEmailCount = 0;
+      let emailMailer = null;
+      let emailFrom = null;
+      let emailProfileName = null;
+      let emailError = null;
+
+      if (sendEmailRequested) {
+        try {
+          const includeMatchedUsers = b.email_include_matched_users !== false;
+          const matchedIds = (out.recipients || [])
+            .map((r) => parseInt(r.user_id, 10))
+            .filter((x) => !isNaN(x) && x > 0);
+          let matchedEmails = [];
+          if (includeMatchedUsers && matchedIds.length > 0) {
+            const uEmailRows = await sql`
+              SELECT id, email
+              FROM users
+              WHERE id = ANY(${matchedIds}::int[])
+                AND COALESCE(is_active, true) = true
+            `.catch(() => []);
+            for (const ur of uEmailRows || []) {
+              const valid = parseEmailList(ur.email);
+              if (valid.length > 0) matchedEmails.push(...valid);
+              else emailSkippedNoEmailCount++;
+            }
+          }
+          const extraEmails = parseEmailList(b.extra_emails || b.email_recipients || "");
+          const allEmailTargets = parseEmailList([...matchedEmails, ...extraEmails]);
+          emailRecipientCount = allEmailTargets.length;
+
+          if (allEmailTargets.length > 0) {
+            let compNameLabel = user.company_name || "All Companies & Branches";
+            if (targetCompanyId) {
+              const cRows = await sql`SELECT name FROM companies WHERE id = ${targetCompanyId} LIMIT 1`.catch(() => []);
+              if (cRows.length > 0 && cRows[0].name) compNameLabel = cRows[0].name;
+            }
+            const chosenSmtpId = (b.smtp_id && b.smtp_id !== "auto" && !isNaN(parseInt(b.smtp_id, 10)))
+              ? parseInt(b.smtp_id, 10)
+              : null;
+            const customSubject = b.email_subject ? String(b.email_subject).trim() : null;
+
+            const mailOut = await dispatchNotificationEmailBatch(sql, {
+              recipients: allEmailTargets,
+              companyId: targetCompanyId,
+              userId: user.id,
+              smtpId: chosenSmtpId,
+              companyName: compNameLabel,
+              title,
+              message,
+              priorityCode: priority,
+              moduleCode: mod,
+              actorName: formatActorLabel(user),
+              customSubject,
+              kindLabel: "Official ERP Announcement"
+            });
+            emailSent = Boolean(mailOut.sent);
+            emailMailer = mailOut.mailer || null;
+            emailFrom = mailOut.from_email || null;
+            emailProfileName = mailOut.profile_name || null;
+          } else {
+            emailError = "No valid email addresses found among target users or custom recipients.";
+          }
+        } catch (mailErr) {
+          emailError = mailErr.message || "Email dispatch failed";
+        }
+      }
+
+      let summaryMsg = `Announcement dispatched to ${out.insertedCount} user${out.insertedCount === 1 ? "" : "s"}`;
+      if (sendEmailRequested) {
+        if (emailSent) {
+          summaryMsg += ` and emailed to ${emailRecipientCount} recipient${emailRecipientCount === 1 ? "" : "s"}${emailProfileName ? ` via ${emailProfileName}` : ""}`;
+        } else {
+          summaryMsg += ` (Email skipped/failed: ${emailError || "no recipients"})`;
+        }
+      }
+
       return res.status(200).json({
         success: true,
         recipient_count: out.insertedCount,
-        message: `Announcement dispatched to ${out.insertedCount} user${out.insertedCount === 1 ? "" : "s"}`
+        email_requested: sendEmailRequested,
+        email_sent: emailSent,
+        email_recipient_count: emailRecipientCount,
+        email_skipped_no_email_count: emailSkippedNoEmailCount,
+        email_mailer: emailMailer,
+        email_from: emailFrom,
+        email_profile_name: emailProfileName,
+        email_error: emailError,
+        message: summaryMsg
       });
     }
 

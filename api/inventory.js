@@ -972,15 +972,32 @@ async function trackAndValidateHsn(sql, hsnCode, gstRate, description = null, op
   }
 }
 
+function normalizeProductMatchText(val) {
+  if (val === undefined || val === null) return null;
+  const cleaned = String(val).trim().replace(/\s+/g, ' ');
+  return cleaned !== "" ? cleaned : null;
+}
+
+function resolveSafeSerialForUpdate(incomingSerial, existingSerial) {
+  const inc = (incomingSerial !== undefined && incomingSerial !== null) ? String(incomingSerial).trim() : "";
+  if (!inc) return null;
+  const isScientific = /^\d+(?:\.\d+)?e[+-]?\d+$/i.test(inc);
+  const prev = (existingSerial !== undefined && existingSerial !== null) ? String(existingSerial).trim() : "";
+  if (isScientific && prev && !/^\d+(?:\.\d+)?e[+-]?\d+$/i.test(prev)) {
+    return null;
+  }
+  return inc;
+}
+
 // ── Helper 2: Smart Product Upsert (Prevents Duplicates in Bulk Import) ──
 async function upsertProduct(sql, compId, itemData, options = {}) {
-  const pName = (itemData.name || itemData.product_name || '').toString().trim();
+  const pName = normalizeProductMatchText(itemData.name || itemData.product_name);
   if (!pName) return null;
 
   const skuClean = (itemData.sku && itemData.sku.toString().trim() !== "") ? itemData.sku.toString().trim() : null;
   const barcodeClean = (itemData.barcode && itemData.barcode.toString().trim() !== "") ? itemData.barcode.toString().trim() : null;
-  const modelClean = (itemData.model && itemData.model.toString().trim() !== "") ? itemData.model.toString().trim() : null;
-  const brandClean = (itemData.brand && itemData.brand.toString().trim() !== "") ? itemData.brand.toString().trim() : null;
+  const modelClean = normalizeProductMatchText(itemData.model);
+  const brandClean = normalizeProductMatchText(itemData.brand);
   const supId = safeInt(itemData.supplier_id);
   const hsnClean = (itemData.hsn_sac || itemData.hsn || itemData.hsn_code || '').toString().trim() || null;
   const hasExplicitGst = itemData.gst_rate !== undefined && itemData.gst_rate !== null && String(itemData.gst_rate).trim() !== "";
@@ -1000,20 +1017,92 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
 
   if (!existingProd) {
     if (modelClean && brandClean) {
-      const rows = await sql`SELECT * FROM products WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(name)) = LOWER(TRIM(${pName})) AND LOWER(TRIM(model)) = LOWER(TRIM(${modelClean})) AND LOWER(TRIM(brand)) = LOWER(TRIM(${brandClean})) LIMIT 1`;
+      const rows = await sql`
+        SELECT * FROM products
+        WHERE company_id = ${compId} AND is_active = true
+          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+          AND REGEXP_REPLACE(LOWER(TRIM(model)), '\s+', ' ', 'g') = LOWER(${modelClean})
+          AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
+        LIMIT 1
+      `;
       if (rows.length > 0) existingProd = rows[0];
     }
     if (!existingProd && modelClean) {
-      const rows = await sql`SELECT * FROM products WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(name)) = LOWER(TRIM(${pName})) AND LOWER(TRIM(model)) = LOWER(TRIM(${modelClean})) LIMIT 1`;
+      const rows = await sql`
+        SELECT * FROM products
+        WHERE company_id = ${compId} AND is_active = true
+          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+          AND REGEXP_REPLACE(LOWER(TRIM(model)), '\s+', ' ', 'g') = LOWER(${modelClean})
+        LIMIT 1
+      `;
+      if (rows.length > 0) existingProd = rows[0];
+    }
+    // Fallback when trailing inch quotes differed across CSV vs Excel (e.g. B-DIN-447_1/2 vs B-DIN-447_1/2")
+    if (!existingProd && modelClean) {
+      const modelNoTrailingQuote = modelClean.replace(/["']+$/g, "").trim();
+      if (modelNoTrailingQuote) {
+        const rows = await sql`
+          SELECT * FROM products
+          WHERE company_id = ${compId} AND is_active = true
+            AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+            AND RTRIM(REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '\s+', ' ', 'g'), '"') = LOWER(${modelNoTrailingQuote})
+          LIMIT 2
+        `;
+        if (rows.length === 1) existingProd = rows[0];
+      }
+    }
+    // Fallback when DB product has empty model while CSV/Excel filled model for the same name & brand
+    if (!existingProd && modelClean && brandClean) {
+      const rows = await sql`
+        SELECT * FROM products
+        WHERE company_id = ${compId} AND is_active = true
+          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+          AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
+          AND (model IS NULL OR TRIM(model) = '')
+        LIMIT 1
+      `;
       if (rows.length > 0) existingProd = rows[0];
     }
     if (!existingProd && !modelClean && brandClean) {
-      const rows = await sql`SELECT * FROM products WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(name)) = LOWER(TRIM(${pName})) AND LOWER(TRIM(brand)) = LOWER(TRIM(${brandClean})) AND (model IS NULL OR TRIM(model) = '') LIMIT 1`;
+      const rows = await sql`
+        SELECT * FROM products
+        WHERE company_id = ${compId} AND is_active = true
+          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+          AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
+          AND (model IS NULL OR TRIM(model) = '')
+        LIMIT 1
+      `;
       if (rows.length > 0) existingProd = rows[0];
+      if (!existingProd) {
+        const anyModelRows = await sql`
+          SELECT * FROM products
+          WHERE company_id = ${compId} AND is_active = true
+            AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+            AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
+          LIMIT 2
+        `;
+        if (anyModelRows.length === 1) existingProd = anyModelRows[0];
+      }
     }
     if (!existingProd && !modelClean && !brandClean) {
-      const rows = await sql`SELECT * FROM products WHERE company_id = ${compId} AND is_active = true AND LOWER(TRIM(name)) = LOWER(TRIM(${pName})) AND (brand IS NULL OR TRIM(brand) = '') AND (model IS NULL OR TRIM(model) = '') LIMIT 1`;
+      const rows = await sql`
+        SELECT * FROM products
+        WHERE company_id = ${compId} AND is_active = true
+          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+          AND (brand IS NULL OR TRIM(brand) = '')
+          AND (model IS NULL OR TRIM(model) = '')
+        LIMIT 1
+      `;
       if (rows.length > 0) existingProd = rows[0];
+      if (!existingProd) {
+        const uniqueNameRows = await sql`
+          SELECT * FROM products
+          WHERE company_id = ${compId} AND is_active = true
+            AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
+          LIMIT 2
+        `;
+        if (uniqueNameRows.length === 1) existingProd = uniqueNameRows[0];
+      }
     }
   }
 
@@ -1078,7 +1167,7 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
         min_stock = COALESCE(${itemData.min_stock !== undefined && itemData.min_stock !== null && itemData.min_stock !== '' ? parseInt(itemData.min_stock, 10) : null}, min_stock),
         rack_no = COALESCE(${itemData.rack_no || itemData.rack || null}, rack_no),
         weight = COALESCE(${weightClean > 0 ? weightClean : null}, weight),
-        serial_no = COALESCE(${serialNoClean}, serial_no),
+        serial_no = COALESCE(${resolveSafeSerialForUpdate(serialNoClean, existingProd.serial_no)}, serial_no),
         supplier_id = COALESCE(${supId}, supplier_id),
         is_active = true
       WHERE id = ${existingProd.id}
@@ -3224,17 +3313,18 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
       const compList = await sql`SELECT id, LOWER(name) as lower_name FROM companies WHERE is_active = true`;
       const compMap = new Map();
-      compList.forEach(c => { compMap.set(c.lower_name.trim(), c.id); });
+      compList.forEach(c => { compMap.set((c.lower_name || "").replace(/\s+/g, ' ').trim(), c.id); });
 
       let createdCount = 0;
       let updatedCount = 0;
+      const createdNames = [];
       const warnings = [];
       const touchedCompIds = new Set();
 
       for (const p of products) {
         if (!p.name) continue;
         let pCompId = compId;
-        const rawCompName = (p.company || p.company_name || "").toString().trim().toLowerCase();
+        const rawCompName = (p.company || p.company_name || "").toString().replace(/\s+/g, ' ').trim().toLowerCase();
         if (rawCompName && compMap.has(rawCompName)) {
           pCompId = compMap.get(rawCompName);
         }
@@ -3273,7 +3363,10 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
         const resObj = await upsertProduct(sql, pCompId, p, { mode: 'inventory_upload', allowNewRate: Boolean(allow_new_hsn_rates) });
         if (resObj) {
-          if (resObj.isCreated) createdCount++;
+          if (resObj.isCreated) {
+            createdCount++;
+            createdNames.push(resObj.product?.name || p.name);
+          }
           if (resObj.isUpdated) updatedCount++;
           if (resObj.warning) warnings.push(`[${p.name}] ${resObj.warning}`);
         }
@@ -3284,6 +3377,10 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       }
 
       let msg = `Bulk inventory import completed! ${createdCount} new product(s) created, ${updatedCount} existing product(s) updated.`;
+      if (createdNames.length > 0) {
+        const previewCreated = createdNames.slice(0, 5).join(', ');
+        msg += ` New item(s): ${previewCreated}${createdNames.length > 5 ? ` (+${createdNames.length - 5} more)` : ''}.`;
+      }
       if (warnings.length > 0) {
         msg += ` (${warnings.length} GST rate mismatch warning(s) flagged).`;
       }
@@ -3292,6 +3389,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         success: true,
         createdCount,
         updatedCount,
+        created_names: createdNames,
         count: createdCount + updatedCount,
         warnings,
         message: msg

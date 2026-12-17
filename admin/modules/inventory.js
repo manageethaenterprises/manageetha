@@ -2076,6 +2076,79 @@ function computeImportProductPricing(rowObj) {
   };
 }
 
+function parseCsvLineRaw(str, closeStrayDoubleQuote = false) {
+  const result = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (c === '"') {
+      if (inQuotes && str[i + 1] === '"') {
+        const nextAfterPair = str[i + 2];
+        if (closeStrayDoubleQuote && cur.length > 0 && (nextAfterPair === ',' || nextAfterPair === undefined)) {
+          cur += '"';
+          inQuotes = false;
+          i++;
+          continue;
+        }
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (c === ',' && !inQuotes) {
+      result.push(cur.trim());
+      cur = '';
+    } else {
+      cur += c;
+    }
+  }
+  result.push(cur.trim());
+  return { cols: result, inQuotes };
+}
+
+function parseCsvLineSmart(str, expectedColCount = 0) {
+  const strict = parseCsvLineRaw(str, false);
+  if (strict.inQuotes) {
+    const recovered = parseCsvLineRaw(str, true);
+    if (!recovered.inQuotes || recovered.cols.length > strict.cols.length) {
+      if (!expectedColCount || recovered.cols.length >= Math.min(expectedColCount, strict.cols.length + 1)) {
+        return recovered;
+      }
+    }
+  }
+  return strict;
+}
+
+function parseCsvTextToRows(rawText) {
+  const cleanedText = String(rawText || "").replace(/^\uFEFF/, "");
+  const lines = cleanedText.split(/\r?\n/).filter(l => l.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error("CSV file contains no data rows.");
+  }
+
+  const headers = parseCsvLineSmart(lines[0]).cols.map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const rows = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    let parsed = parseCsvLineSmart(lines[i], headers.length);
+    let continuations = 0;
+    while (parsed.inQuotes && parsed.cols.length < headers.length && (i + 1) < lines.length && continuations < 5) {
+      lines[i + 1] = lines[i] + "\n" + lines[i + 1];
+      i++;
+      continuations++;
+      parsed = parseCsvLineSmart(lines[i], headers.length);
+    }
+    const cols = parsed.cols;
+    if (cols.length === 0 || !cols.some(c => c.trim().length > 0)) continue;
+    const rowObj = {};
+    headers.forEach((h, idx) => { rowObj[h] = cols[idx] !== undefined ? cols[idx] : ""; });
+    rows.push({ rowObj, rawCols: cols });
+  }
+
+  return { headers, rows };
+}
+
 // ── Universal Spreadsheet (Excel .xlsx/.xls & CSV) Parser Helper ──
 async function parseSpreadsheetFile(file) {
   if (typeof window.validateSafeUploadFile === "function") {
@@ -2145,41 +2218,7 @@ async function parseSpreadsheetFile(file) {
   } else {
     // CSV / Plain text
     const text = await file.text();
-    const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-    if (lines.length < 2) {
-      throw new Error("CSV file contains no data rows.");
-    }
-
-    function parseCsvLine(str) {
-      const result = [];
-      let cur = '';
-      let inQuotes = false;
-      for (let i = 0; i < str.length; i++) {
-        const c = str[i];
-        if (c === '"') {
-          if (inQuotes && str[i + 1] === '"') { cur += '"'; i++; }
-          else { inQuotes = !inQuotes; }
-        } else if (c === ',' && !inQuotes) {
-          result.push(cur.trim());
-          cur = '';
-        } else { cur += c; }
-      }
-      result.push(cur.trim());
-      return result;
-    }
-
-    const headers = parseCsvLine(lines[0]).map(h => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
-    const rows = [];
-
-    for (let i = 1; i < lines.length; i++) {
-      const cols = parseCsvLine(lines[i]).map(c => c.replace(/^["']|["']$/g, ""));
-      if (cols.length === 0 || !cols.some(c => c.trim().length > 0)) continue;
-      const rowObj = {};
-      headers.forEach((h, idx) => { rowObj[h] = cols[idx] || ""; });
-      rows.push({ rowObj, rawCols: cols });
-    }
-
-    return { headers, rows };
+    return parseCsvTextToRows(text);
   }
 }
 
@@ -2396,14 +2435,14 @@ function openProductImportModal(onSuccessCallback) {
         }
 
         parsedProducts.push({
-          company: rowObj["company"] || rowObj["companyname"] || null,
+          company: rowObj["company"] || rowObj["companyname"] || rowObj["companybranch"] || null,
           sku: (rowObj["sku"] || rowObj["skucode"] || rowObj["code"] || rowObj["itemcode"] || "").trim() || null,
           name: prodName.trim(),
           brand: brand ? brand.trim() : null,
           model: model ? model.trim() : null,
           serial_no: (rowObj["productserialno"] || rowObj["serialno"] || rowObj["serial"] || rowObj["serialnumber"] || "").trim() || null,
           supplier_name: supName ? supName.trim() : null,
-          hsn_sac: (rowObj["hsnsac"] || rowObj["hsn"] || rowObj["hsncode"] || rowObj["sac"] || "").trim() || null,
+          hsn_sac: (rowObj["hsnsac"] || rowObj["hsnsaccode"] || rowObj["hsn"] || rowObj["hsncode"] || rowObj["sac"] || "").trim() || null,
           gst_rate: pricing.gst_rate,
           weight: parseSpreadsheetNumber(rowObj["weight"] || rowObj["weightkg"], 0) || 0,
           purchase_rate: pricing.purchase_rate,
@@ -2412,9 +2451,9 @@ function openProductImportModal(onSuccessCallback) {
           selling_percentage: pricing.selling_percentage,
           selling_rate: pricing.selling_rate,
           mrp: pricing.mrp,
-          current_stock: parseInt(getSpreadsheetRowValue(rowObj, ["initialstock", "currentstock", "stock", "quantity", "qty"]) || 0, 10) || 0,
-          min_stock: parseInt(getSpreadsheetRowValue(rowObj, ["minstock", "minreorderstock"]) || 5, 10) || 5,
-          rack_no: (rowObj["rackno"] || rowObj["rack"] || rowObj["location"] || rowObj["bin"] || "").trim() || null
+          current_stock: parseInt(getSpreadsheetRowValue(rowObj, ["initialstock", "currentstock", "currentstockqty", "stock", "quantity", "qty"]) || 0, 10) || 0,
+          min_stock: parseInt(getSpreadsheetRowValue(rowObj, ["minstock", "minreorderstock", "minreorderlevel"]) || 5, 10) || 5,
+          rack_no: (rowObj["rackno"] || rowObj["rack"] || rowObj["racklocation"] || rowObj["location"] || rowObj["bin"] || "").trim() || null
         });
       }
 

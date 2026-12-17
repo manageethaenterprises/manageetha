@@ -2296,6 +2296,32 @@ async function loadControlsSubTab() {
           <div class="spinner"></div> Loading payment terms editor...
         </div>
       </div>
+
+      <!-- SECTION 4: INVOICE & DC MODIFICATION ALERT EMAIL CONFIG -->
+      <div class="card" style="background:var(--bg-primary);margin-bottom:24px;border-radius:12px;padding:22px;border:1px solid rgba(245,158,11,0.3);">
+        <div style="font-weight:700;color:var(--primary-light);font-size:15px;margin-bottom:6px;">🔔 Invoice &amp; Delivery Challan Modification Email Alerts</div>
+        <p style="font-size:12.5px;color:var(--text3);margin-bottom:14px;">
+          When any user edits Tax Invoice or Delivery Challan details, an audit entry is stored in <strong>System-Wide Action &amp; Audit Logs</strong> and an alert email is sent to active Superadmin accounts (or the fallback alert email below when Superadmin users do not have an email configured).
+        </p>
+        <div id="ctrlModAlertActiveSaBox" style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--text2);margin-bottom:14px;">
+          Loading active Superadmin email recipients...
+        </div>
+        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+          <div style="flex:1;min-width:260px;">
+            <label style="font-size:12px;font-weight:700;color:var(--text1);display:block;margin-bottom:4px;">📧 Fallback / Modification Alert Email Address</label>
+            <input type="email" id="ctrlModAlertEmailInp" class="form-control" value="info@manageetha.in" placeholder="info@manageetha.in" style="width:100%;padding:8px 12px;border-radius:8px;">
+          </div>
+          <div style="padding-bottom:6px;">
+            <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text2);cursor:pointer;">
+              <input type="checkbox" id="ctrlModAlertAlwaysCcChk" style="width:16px;height:16px;accent-color:#f59e0b;">
+              <span>Always CC this email even if Superadmin accounts have emails</span>
+            </label>
+          </div>
+          <div>
+            <button type="button" id="ctrlSaveModAlertBtn" class="btn btn-warning" style="font-weight:700;padding:8px 18px;border-radius:8px;">💾 Save Alert Email</button>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -2336,6 +2362,71 @@ async function loadControlsSubTab() {
       });
     });
   }
+
+  // Load & Wire Modification Alert Email Config
+  (async function loadModAlertCfg() {
+    try {
+      const r = await fetch(`${API_BASE}/super?action=get-modification-alert-config`, { headers: authHeaders() });
+      const cfg = await r.json();
+      if (!cfg || !cfg.success) return;
+      const emInp = document.getElementById("ctrlModAlertEmailInp");
+      const ccChk = document.getElementById("ctrlModAlertAlwaysCcChk");
+      const saBox = document.getElementById("ctrlModAlertActiveSaBox");
+      if (emInp && cfg.alert_email) emInp.value = cfg.alert_email;
+      if (ccChk) ccChk.checked = cfg.always_cc_alert_email === true;
+      if (saBox) {
+        const saList = (cfg.active_superadmins || []).map(sa =>
+          sa.email
+            ? `<span class="badge badge-success" style="font-size:11px;margin-right:4px;">${esc(sa.username)}: ${esc(sa.email)}</span>`
+            : `<span class="badge badge-warning" style="font-size:11px;margin-right:4px;">${esc(sa.username)}: (no email)</span>`
+        ).join("");
+        saBox.innerHTML = `
+          <div><strong>Detected Superadmin Accounts:</strong> ${saList || '<span style="color:var(--text3);">None</span>'}</div>
+          <div style="margin-top:4px;font-size:11.5px;color:var(--text3);">Current effective recipients: <strong>${esc((cfg.recipients || []).join(", ") || cfg.alert_email)}</strong></div>
+        `;
+      }
+    } catch (_) {}
+  })();
+
+  document.getElementById("ctrlSaveModAlertBtn")?.addEventListener("click", async function () {
+    const btn = this;
+    const alertEmail = (document.getElementById("ctrlModAlertEmailInp")?.value || "").trim();
+    const alwaysCc = document.getElementById("ctrlModAlertAlwaysCcChk")?.checked === true;
+    if (!alertEmail || !alertEmail.includes("@")) {
+      showToast("Please enter a valid notification email address.", "error");
+      return;
+    }
+    setButtonLoading(btn, true, "Saving...");
+    try {
+      const res = await fetch(`${API_BASE}/super?action=save-modification-alert-config`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ alert_email: alertEmail, always_cc_alert_email: alwaysCc })
+      });
+      const d = await res.json();
+      if (d.success) {
+        showToast(d.message || "Modification alert email saved!", "success");
+        const saBox = document.getElementById("ctrlModAlertActiveSaBox");
+        if (saBox && d.recipients) {
+          const saList = (d.active_superadmins || []).map(sa =>
+            sa.email
+              ? `<span class="badge badge-success" style="font-size:11px;margin-right:4px;">${esc(sa.username)}: ${esc(sa.email)}</span>`
+              : `<span class="badge badge-warning" style="font-size:11px;margin-right:4px;">${esc(sa.username)}: (no email)</span>`
+          ).join("");
+          saBox.innerHTML = `
+            <div><strong>Detected Superadmin Accounts:</strong> ${saList || '<span style="color:var(--text3);">None</span>'}</div>
+            <div style="margin-top:4px;font-size:11.5px;color:var(--text3);">Current effective recipients: <strong>${esc((d.recipients || []).join(", ") || d.alert_email)}</strong></div>
+          `;
+        }
+      } else {
+        showToast(d.error || "Failed to save alert email", "error");
+      }
+    } catch (err) {
+      showToast("Error: " + err.message, "error");
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  });
 
   // ═══════════════════════════════════════════════════════
   // CLIENT-SIDE INVOICE FORMAT LOGIC & LIVE PREVIEW ENGINE
@@ -4889,15 +4980,30 @@ async function renderAuditLogsPage(container) {
   `;
 
   function openAuditPayloadModal(logItem) {
-    let prettyJson = logItem.new_value_json || "{}";
+    let prettyNewJson = logItem.new_value_json || "{}";
+    let parsedNew = null;
     try {
-      prettyJson = JSON.stringify(JSON.parse(logItem.new_value_json || "{}"), null, 2);
+      parsedNew = JSON.parse(logItem.new_value_json || "{}");
+      prettyNewJson = JSON.stringify(parsedNew, null, 2);
     } catch (_) {}
+
+    let prettyOldJson = "";
+    if (logItem.old_value_json) {
+      try {
+        prettyOldJson = JSON.stringify(JSON.parse(logItem.old_value_json), null, 2);
+      } catch (_) {
+        prettyOldJson = String(logItem.old_value_json);
+      }
+    }
+
+    const diffList = parsedNew && Array.isArray(parsedNew.changes) ? parsedNew.changes : [];
+    const emailMeta = parsedNew && parsedNew.email_alert ? parsedNew.email_alert : null;
+
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay";
     overlay.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.65);z-index:10050;display:flex;align-items:center;justify-content:center;padding:20px;";
     overlay.innerHTML = `
-      <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:680px;width:100%;max-height:86vh;overflow-y:auto;padding:20px;border:1px solid var(--border);">
+      <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:740px;width:100%;max-height:88vh;overflow-y:auto;padding:20px;border:1px solid var(--border);">
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:12px;">
           <h3 style="margin:0;font-size:15.5px;color:var(--text1);">📜 Audit Entry #${esc(logItem.id)} — ${esc(logItem.action)}</h3>
           <button type="button" class="btn btn-xs btn-outline closeSaAuditModal">&times;</button>
@@ -4909,8 +5015,41 @@ async function renderAuditLogsPage(container) {
           <div><strong>Company:</strong> ${esc(logItem.company_name || "Global / Super")}</div>
           <div><strong>IP Address:</strong> <span style="font-family:monospace;">${esc(logItem.ip_address || "—")}</span></div>
         </div>
-        <label class="form-label" style="font-size:11.5px;font-weight:700;">Sanitized Action &amp; Record Payload</label>
-        <pre style="background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;font-size:11.5px;overflow:auto;max-height:340px;margin:4px 0 0;">${esc(prettyJson)}</pre>
+        ${emailMeta ? `
+          <div style="padding:8px 12px;border-radius:8px;margin-bottom:12px;font-size:12px;border:1px solid ${emailMeta.sent ? 'rgba(16,185,129,0.35)' : 'rgba(245,158,11,0.35)'};background:${emailMeta.sent ? 'rgba(16,185,129,0.08)' : 'rgba(245,158,11,0.08)'};">
+            <strong>📧 Email Alert:</strong>
+            ${emailMeta.sent
+              ? `Sent to <strong>${esc((emailMeta.recipients || []).join(", "))}</strong> (${esc(emailMeta.mailer || "smtp")})`
+              : (emailMeta.skipped ? `Skipped (${esc(emailMeta.reason || "No changes")})` : `Failed (${esc(emailMeta.error || "Unknown error")})`)}
+          </div>
+        ` : ""}
+        ${diffList.length > 0 ? `
+          <div style="margin-bottom:14px;">
+            <label class="form-label" style="font-size:11.5px;font-weight:700;">Modified Fields (Before &rarr; After)</label>
+            <div class="table-container" style="border:1px solid var(--border);border-radius:8px;overflow:auto;">
+              <table class="data-table" style="font-size:11.5px;width:100%;">
+                <thead><tr><th>Field</th><th>Previous Value</th><th>Updated Value</th></tr></thead>
+                <tbody>
+                  ${diffList.map(c => `
+                    <tr>
+                      <td style="font-weight:700;">${esc(c.label || c.field)}</td>
+                      <td style="color:var(--danger);">${esc(c.oldValue)}</td>
+                      <td style="color:var(--success);font-weight:600;">${esc(c.newValue)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ""}
+        ${prettyOldJson ? `
+          <div style="margin-bottom:12px;">
+            <label class="form-label" style="font-size:11.5px;font-weight:700;">Previous Snapshot (old_value_json)</label>
+            <pre style="background:#0f172a;color:#fca5a5;padding:10px;border-radius:8px;font-size:11px;overflow:auto;max-height:180px;margin:4px 0 0;">${esc(prettyOldJson)}</pre>
+          </div>
+        ` : ""}
+        <label class="form-label" style="font-size:11.5px;font-weight:700;">Sanitized Action &amp; New Payload</label>
+        <pre style="background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;font-size:11.5px;overflow:auto;max-height:300px;margin:4px 0 0;">${esc(prettyNewJson)}</pre>
       </div>
     `;
     document.body.appendChild(overlay);

@@ -21,6 +21,7 @@ const { toSafeInt, toSafeDateStr } = require('../shared/sqlSafety');
 const { handleSecurityAdminAction } = require('../shared/securityAdminHandler');
 const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMonitor } = require('../shared/securityMonitor');
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, hydrateActorUsernames } = require('../shared/auditTrail');
+const { getModificationAlertConfig, saveModificationAlertConfig } = require('../shared/modificationAlert');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
@@ -569,6 +570,36 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         success: true,
         message: `Capital editing ${capital_editable ? 'enabled' : 'disabled'} for company`
       });
+    }
+
+    else if (action === 'get-modification-alert-config') {
+      if (user.role !== 'superadmin' && String(user.username || '').toLowerCase().trim() !== 'superadmin') {
+        return res.status(403).json({ error: 'Superadmin access required' });
+      }
+      const cfg = await getModificationAlertConfig(sql);
+      return res.status(200).json({ success: true, ...cfg });
+    }
+
+    else if (action === 'save-modification-alert-config') {
+      if (user.role !== 'superadmin' && String(user.username || '').toLowerCase().trim() !== 'superadmin') {
+        return res.status(403).json({ error: 'Superadmin access required' });
+      }
+      const alertEmail = req.body?.alert_email ?? req.body?.modification_alert_email;
+      const alwaysCc = req.body?.always_cc_alert_email ?? req.body?.always_notify_alert_email;
+      try {
+        const cfg = await saveModificationAlertConfig(sql, {
+          alertEmail,
+          alwaysCcAlertEmail: alwaysCc === true || alwaysCc === 'true',
+          actorUser: user
+        });
+        return res.status(200).json({
+          success: true,
+          message: `Modification notification email saved (${cfg.alert_email})`,
+          ...cfg
+        });
+      } catch (cfgErr) {
+        return res.status(cfgErr.statusCode || 400).json({ error: cfgErr.message });
+      }
     }
 
     else if (action === 'get-payment-terms') {
@@ -1990,7 +2021,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
                  a.user_id, COALESCE(NULLIF(a.username, ''), u.username, 'system') as username,
                  COALESCE(NULLIF(a.user_full_name, ''), NULLIF(u.full_name, ''), NULLIF(a.username, ''), u.username, 'system') as modified_by_name,
                  a.action, a.module, a.entity, a.record_id, a.record_ids_json,
-                 a.new_value_json, a.reason, a.ip_address,
+                 a.old_value_json, a.new_value_json, a.reason, a.ip_address,
                  COALESCE(a.created_at, a.timestamp) as created_at,
                  COALESCE(a.created_at, a.timestamp) as modified_at
           FROM audit_logs a

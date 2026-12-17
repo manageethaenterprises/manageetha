@@ -190,7 +190,7 @@ async function recordSalePaymentSafely(sql, payRow) {
   }
 }
 
-const { getSQL } = require("../shared/db");
+const { getSQL, requestMetricsStorage } = require("../shared/db");
 const {
   ensureInvoiceSeriesSchema,
   normalizePartyType,
@@ -218,9 +218,77 @@ const {
 const { toSafeInt, toSafeDateStr } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames, formatActorDisplayName } = require("../shared/auditTrail");
+const { computeFieldChanges, recordSalesDocumentModification } = require("../shared/modificationAlert");
 
 let salesBootSchemaDone = false;
+let invoiceExtraColsEnsured = false;
+
+async function ensureInvoiceDispatchColumns(sql) {
+  if (invoiceExtraColsEnsured) return;
+  try {
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS motor_vehicle_no VARCHAR(50);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS dispatched_through VARCHAR(255);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS destination VARCHAR(255);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note VARCHAR(255);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note_date DATE;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS transporter_name VARCHAR(255);`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS transporter_vehicle_no VARCHAR(100);`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS dc_grand_total NUMERIC(15,2);`;
+    invoiceExtraColsEnsured = true;
+  } catch (_) {}
+}
+
+function syncDispatchFieldsOnRow(row) {
+  if (!row || typeof row !== "object") return row;
+  const pick = (...vals) => {
+    for (const v of vals) {
+      const s = v !== null && v !== undefined ? String(v).trim() : "";
+      if (s && s.toLowerCase() !== "null") return s;
+    }
+    return "";
+  };
+  const veh = pick(row.inv_motor_vehicle_no, row.motor_vehicle_no, row.s_transporter_vehicle_no, row.transporter_vehicle_no);
+  const disp = pick(row.inv_dispatched_through, row.dispatched_through, row.s_transporter_name, row.transporter_name);
+  const fallbackLoc = [pick(row.village), pick(row.mandal)].filter(Boolean).join(", ");
+  const dest = pick(row.inv_destination, row.destination, fallbackLoc);
+  const dcNo = pick(row.challan_number);
+  const delivNote = pick(row.inv_delivery_note, row.delivery_note, dcNo ? `DC #${dcNo}` : "");
+  const delivDate = row.inv_delivery_note_date || row.delivery_note_date || row.sale_date || null;
+
+  row.motor_vehicle_no = veh;
+  row.transporter_vehicle_no = pick(row.transporter_vehicle_no, row.s_transporter_vehicle_no, veh);
+  row.dispatched_through = disp;
+  row.transporter_name = pick(row.transporter_name, row.s_transporter_name, disp);
+  row.destination = dest;
+  row.delivery_note = delivNote;
+  row.delivery_note_date = delivDate;
+
+  delete row.inv_motor_vehicle_no;
+  delete row.inv_dispatched_through;
+  delete row.inv_destination;
+  delete row.inv_delivery_note;
+  delete row.inv_delivery_note_date;
+  delete row.s_transporter_vehicle_no;
+  delete row.s_transporter_name;
+  return row;
+}
+
+async function canUserEditCompanyRecord(sql, user, recordCompId) {
+  if (!user) return false;
+  if (user.role === "superadmin" || user.username === "superadmin") return true;
+  const targetId = parseInt(recordCompId, 10);
+  const userCompId = parseInt(user.company_id, 10);
+  if (!targetId || !userCompId) return true;
+  if (targetId === userCompId) return true;
+  try {
+    const fam = await getCompanyFamilyInfo(sql, userCompId);
+    if (fam && Array.isArray(fam.familyCompIds) && fam.familyCompIds.includes(targetId)) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -756,17 +824,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                cust.name as cust_name, cust.phone as cust_phone,
                fin.name as financer_name,
+               inv.motor_vehicle_no as inv_motor_vehicle_no,
+               inv.dispatched_through as inv_dispatched_through,
+               inv.destination as inv_destination,
+               inv.delivery_note as inv_delivery_note,
+               inv.delivery_note_date as inv_delivery_note_date,
                u_mod.username as modified_by_username
         FROM sales s
         LEFT JOIN companies c ON s.company_id = c.id
         LEFT JOIN customers cust ON s.customer_id = cust.id
         LEFT JOIN financers fin ON s.financer_id = fin.id
+        LEFT JOIN invoices inv ON inv.sale_id = s.id
         LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
         WHERE s.id = ${parseInt(saleId)}
       `;
 
       if (sale.length === 0) return res.status(404).json({ error: "Sale not found" });
       hydrateActorUsernames(sale);
+      syncDispatchFieldsOnRow(sale[0]);
 
       const items = await sql`
         SELECT si.*, p.name as product_name, p.brand, p.model, p.hsn_sac
@@ -2268,19 +2343,26 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         }
       }
 
-      // Insert into invoices
+      // Insert into invoices (inheriting Dispatch & Vehicle details from linked sale/DC)
+      await ensureInvoiceDispatchColumns(sql);
+      const saleDelivNote = (sale.challan_number && String(sale.challan_number).trim() && String(sale.challan_number).toLowerCase() !== "null")
+        ? `DC #${String(sale.challan_number).trim()}`
+        : null;
+      const saleDest = [sale.village, sale.mandal].map((x) => (x ? String(x).trim() : "")).filter(Boolean).join(", ") || null;
       await sql`
         INSERT INTO invoices (
           company_id, invoice_number, invoice_date, sale_id, customer_id, taxable_total,
           cgst_total, sgst_total, igst_total, tax_total, grand_total, is_finalized,
           discount_amount, discount_type, discount_value,
-          series_key, party_type, billing_type, is_manual_number
+          series_key, party_type, billing_type, is_manual_number,
+          motor_vehicle_no, dispatched_through, destination, delivery_note, delivery_note_date
         ) VALUES (
           ${compId}, ${invNo}, ${invDate}, ${sale.id},
           ${sale.customer_id ? parseInt(sale.customer_id) : null}, ${taxableTotal}, ${cgstTotal}, ${sgstTotal},
           ${igstTotal}, ${taxTotal}, ${grandTotal}, true,
           ${parseFloat(sale.discount_amount || 0)}, ${sale.discount_type || 'flat'}, ${parseFloat(sale.discount_value || 0)},
-          ${resolvedSeriesKey}, ${effPartyType}, ${effBillingType}, ${isManualNum}
+          ${resolvedSeriesKey}, ${effPartyType}, ${effBillingType}, ${isManualNum},
+          ${sale.transporter_vehicle_no || null}, ${sale.transporter_name || null}, ${saleDest}, ${saleDelivNote}, ${sale.sale_date || null}
         )
         RETURNING id
       `;
@@ -2391,6 +2473,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
       const dcDateVal = dc_date || sale.sale_date || new Date().toISOString().split('T')[0];
 
+      await ensureInvoiceDispatchColumns(sql);
       await sql`
         UPDATE sales SET
           challan_number = ${dcNo},
@@ -2400,6 +2483,14 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         WHERE id = ${sale.id}
         RETURNING id
       `;
+      await sql`
+        UPDATE invoices SET
+          motor_vehicle_no = COALESCE(NULLIF(TRIM(motor_vehicle_no), ''), ${transporter_vehicle_no || sale.transporter_vehicle_no || null}),
+          dispatched_through = COALESCE(NULLIF(TRIM(dispatched_through), ''), ${transporter_name || sale.transporter_name || null}),
+          delivery_note = COALESCE(NULLIF(TRIM(delivery_note), ''), ${`DC #${dcNo}`}),
+          delivery_note_date = COALESCE(delivery_note_date, ${dcDateVal})
+        WHERE sale_id = ${sale.id}
+      `.catch(() => {});
 
       // Update item serial / chassis numbers in sale_items if provided
       if (item_serials && Array.isArray(item_serials)) {
@@ -2745,26 +2836,19 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       return res.status(200).json({ success: true, message: "Invoices re-sequenced successfully across branch families!" });
     }
 
-    // ═══════════════ GET INVOICE EDIT DETAILS (SUPERADMIN ONLY) ═══════════════
+    // ═══════════════ GET INVOICE EDIT DETAILS (ALL USERS; INVOICE # LOCKED FOR NON-SUPERADMIN) ═══════════════
     else if (action === "get-invoice-edit-details") {
-      if (user.role !== "superadmin") {
-        return res.status(403).json({ error: "Access Restricted: Only Superadmin can edit Tax Invoices." });
-      }
       const invId = parseInt(req.query.id || req.body?.id || req.query.invoice_id, 10);
       if (!invId) return res.status(400).json({ error: "Invoice ID required" });
 
-      try {
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS motor_vehicle_no VARCHAR(50);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS dispatched_through VARCHAR(255);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS destination VARCHAR(255);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note VARCHAR(255);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note_date DATE;`;
-      } catch (_) {}
+      await ensureInvoiceDispatchColumns(sql);
 
       const invRows = await sql`
         SELECT i.*, 
                s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode,
-               s.supply_type, s.terms_conditions, s.is_custom, s.custom_type,
+               s.supply_type, s.terms_conditions, s.is_custom, s.custom_type, s.sale_date,
+               s.transporter_name as s_transporter_name,
+               s.transporter_vehicle_no as s_transporter_vehicle_no,
                COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
                COALESCE(s.customer_gstin, cust.gstin, '') as customer_gstin,
@@ -2780,7 +2864,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         WHERE i.id = ${invId}
       `;
       if (invRows.length === 0) return res.status(404).json({ error: "Invoice not found" });
+      if (!(await canUserEditCompanyRecord(sql, user, invRows[0].company_id))) {
+        return res.status(403).json({ error: "Access denied for this company's invoice." });
+      }
       hydrateActorUsernames(invRows);
+      syncDispatchFieldsOnRow(invRows[0]);
 
       const invoice = invRows[0];
       const saleId = invoice.sale_id;
@@ -2803,11 +2891,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       });
     }
 
-    // ═══════════════ UPDATE INVOICE (SUPERADMIN ONLY) ═══════════════
+    // ═══════════════ UPDATE INVOICE (ALL USERS EXCEPT INVOICE # CHANGE REQUIRES SUPERADMIN) ═══════════════
     else if (action === "update-invoice") {
-      if (user.role !== "superadmin") {
-        return res.status(403).json({ error: "Access Restricted: Only Superadmin can edit Tax Invoices." });
-      }
+      const isSuper = (user.role === "superadmin" || user.username === "superadmin");
 
       const {
         id, invoice_id,
@@ -2823,16 +2909,27 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const invId = parseInt(invoice_id || id, 10);
       if (!invId) return res.status(400).json({ error: "Invoice ID is required" });
 
+      await ensureInvoiceDispatchColumns(sql);
+
       const invRows = await sql`SELECT * FROM invoices WHERE id = ${invId}`;
       if (invRows.length === 0) return res.status(404).json({ error: "Invoice not found" });
       const currentInv = invRows[0];
       const compId = currentInv.company_id;
       const saleId = currentInv.sale_id;
 
-      const newInvNo = (invoice_number !== undefined && invoice_number !== null) ? String(invoice_number).trim() : currentInv.invoice_number;
+      if (!(await canUserEditCompanyRecord(sql, user, compId))) {
+        return res.status(403).json({ error: "Access denied: you cannot edit invoices from another company." });
+      }
+
+      const requestedInvNo = (invoice_number !== undefined && invoice_number !== null) ? String(invoice_number).trim() : String(currentInv.invoice_number || "").trim();
+      const origInvNo = String(currentInv.invoice_number || "").trim();
+      if (!isSuper && invoice_number !== undefined && invoice_number !== null && requestedInvNo !== origInvNo) {
+        return res.status(403).json({ error: "Access Restricted: Generated Tax Invoice number cannot be modified. Only Superadmin can change Invoice numbers." });
+      }
+
+      const newInvNo = isSuper ? requestedInvNo : origInvNo;
       if (!newInvNo) return res.status(400).json({ error: "Invoice number cannot be empty" });
 
-      // Uniqueness check for invoice number in this company
       const dupCheck = await sql`
         SELECT id FROM invoices 
         WHERE company_id = ${compId} AND invoice_number = ${newInvNo} AND id != ${invId}
@@ -2842,38 +2939,70 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         return res.status(400).json({ error: `Invoice number '${newInvNo}' already exists in this company (Invoice #${dupCheck[0].id}). Please choose a unique number.` });
       }
 
-      const newInvDate = invoice_date ? new Date(invoice_date).toISOString().split('T')[0] : currentInv.invoice_date;
-      const newDelivDate = delivery_note_date ? new Date(delivery_note_date).toISOString().split('T')[0] : null;
-
+      let currentSale = {};
+      if (saleId) {
+        const sRows = await sql`SELECT * FROM sales WHERE id = ${saleId} LIMIT 1`;
+        if (sRows.length > 0) currentSale = sRows[0];
+      }
+      const beforeItems = saleId
+        ? await sql`
+            SELECT si.id, si.serial_number, si.rate, si.quantity, si.total, si.description, p.name as product_name
+            FROM sale_items si LEFT JOIN products p ON si.product_id = p.id
+            WHERE si.sale_id = ${saleId} ORDER BY si.id ASC
+          `.catch(() => [])
+        : [];
+      let companyName = "";
       try {
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS motor_vehicle_no VARCHAR(50);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS dispatched_through VARCHAR(255);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS destination VARCHAR(255);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note VARCHAR(255);`;
-        await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS delivery_note_date DATE;`;
+        const cRows = await sql`SELECT name FROM companies WHERE id = ${compId} LIMIT 1`;
+        companyName = cRows[0]?.name || "";
       } catch (_) {}
 
-      const invNoChanged = newInvNo !== currentInv.invoice_number;
+      const effectiveBefore = syncDispatchFieldsOnRow({
+        ...currentSale,
+        ...currentInv,
+        customer_name: currentSale.customer_name || "",
+        customer_phone: currentSale.cell_phone || "",
+        customer_gstin: currentSale.customer_gstin || "",
+        village: currentSale.village || "",
+        mandal: currentSale.mandal || "",
+        terms_conditions: currentSale.terms_conditions || "",
+        s_transporter_name: currentSale.transporter_name || "",
+        s_transporter_vehicle_no: currentSale.transporter_vehicle_no || ""
+      });
 
-      // Update invoices table
+      const newInvDate = invoice_date ? new Date(invoice_date).toISOString().split('T')[0] : currentInv.invoice_date;
+      const newDelivDate = delivery_note_date ? new Date(delivery_note_date).toISOString().split('T')[0] : (currentInv.delivery_note_date || currentSale.sale_date || null);
+      const nextVehNo = motor_vehicle_no !== undefined ? (String(motor_vehicle_no).trim() || null) : (effectiveBefore.motor_vehicle_no || null);
+      const nextTransporter = dispatched_through !== undefined ? (String(dispatched_through).trim() || null) : (effectiveBefore.dispatched_through || null);
+      const nextDestination = destination !== undefined ? (String(destination).trim() || null) : (effectiveBefore.destination || null);
+      const nextDelivNote = delivery_note !== undefined ? (String(delivery_note).trim() || null) : (effectiveBefore.delivery_note || null);
+
+      const invNoChanged = newInvNo !== currentInv.invoice_number;
+      const actorDisplay = formatActorDisplayName(user);
+      const actorId = user?.id ? parseInt(user.id, 10) || null : null;
+
       await sql`
         UPDATE invoices SET
           invoice_number = ${newInvNo},
           invoice_date = ${newInvDate},
           is_manual_number = CASE WHEN ${invNoChanged} THEN true ELSE COALESCE(is_manual_number, false) END,
-          delivery_note = COALESCE(${delivery_note !== undefined ? delivery_note : null}, delivery_note),
-          delivery_note_date = COALESCE(${newDelivDate}, delivery_note_date),
-          motor_vehicle_no = COALESCE(${motor_vehicle_no !== undefined ? motor_vehicle_no : null}, motor_vehicle_no),
-          dispatched_through = COALESCE(${dispatched_through !== undefined ? dispatched_through : null}, dispatched_through),
-          destination = COALESCE(${destination !== undefined ? destination : null}, destination),
+          delivery_note = ${nextDelivNote},
+          delivery_note_date = ${newDelivDate},
+          motor_vehicle_no = ${nextVehNo},
+          dispatched_through = ${nextTransporter},
+          destination = ${nextDestination},
           taxable_total = COALESCE(${taxable_total !== undefined && !isNaN(parseFloat(taxable_total)) ? parseFloat(taxable_total) : null}, taxable_total),
           tax_total = COALESCE(${tax_total !== undefined && !isNaN(parseFloat(tax_total)) ? parseFloat(tax_total) : null}, tax_total),
-          grand_total = COALESCE(${grand_total !== undefined && !isNaN(parseFloat(grand_total)) ? parseFloat(grand_total) : null}, grand_total)
+          grand_total = COALESCE(${grand_total !== undefined && !isNaN(parseFloat(grand_total)) ? parseFloat(grand_total) : null}, grand_total),
+          modified_by = ${actorId},
+          modified_by_name = ${actorDisplay},
+          modified_at = NOW()
         WHERE id = ${invId}
         RETURNING id
       `;
 
-      // Update linked sales table if present
+      const itemChanges = [];
+      const afterItemSerials = [];
       if (saleId) {
         const grandNum = grand_total !== undefined && !isNaN(parseFloat(grand_total)) ? parseFloat(grand_total) : null;
         const taxableNum = taxable_total !== undefined && !isNaN(parseFloat(taxable_total)) ? parseFloat(taxable_total) : null;
@@ -2888,15 +3017,28 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
             customer_gstin = COALESCE(${customer_gstin !== undefined ? String(customer_gstin).trim() : null}, customer_gstin),
             village = COALESCE(${village !== undefined ? String(village).trim() : null}, village),
             mandal = COALESCE(${mandal !== undefined ? String(mandal).trim() : null}, mandal),
+            transporter_vehicle_no = CASE WHEN ${motor_vehicle_no !== undefined} THEN ${nextVehNo} ELSE transporter_vehicle_no END,
+            transporter_name = CASE WHEN ${dispatched_through !== undefined} THEN ${nextTransporter} ELSE transporter_name END,
             terms_conditions = COALESCE(${terms_conditions !== undefined ? String(terms_conditions).trim() : null}, terms_conditions),
             taxable_amount = COALESCE(${taxableNum}, taxable_amount),
             tax_amount = COALESCE(${taxNum}, tax_amount),
-            grand_total = COALESCE(${grandNum}, grand_total)
+            grand_total = COALESCE(${grandNum}, grand_total),
+            modified_by = ${actorId},
+            modified_by_name = ${actorDisplay},
+            modified_at = NOW()
           WHERE id = ${saleId}
           RETURNING id
         `;
 
-        // If grand_total changed, adjust pending balance
+        if (motor_vehicle_no !== undefined || dispatched_through !== undefined) {
+          await sql`
+            UPDATE delivery_challans SET
+              transporter_name = CASE WHEN ${dispatched_through !== undefined} THEN ${nextTransporter} ELSE transporter_name END,
+              vehicle_number = CASE WHEN ${motor_vehicle_no !== undefined} THEN ${nextVehNo} ELSE vehicle_number END
+            WHERE sale_id = ${saleId}
+          `.catch(() => {});
+        }
+
         if (grandNum !== null) {
           try {
             const paySum = await sql`
@@ -2918,8 +3060,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           } catch (_) {}
         }
 
-        // Update items if supplied (serial numbers, rate, etc.)
         if (Array.isArray(items) && items.length > 0) {
+          const beforeItemMap = new Map(beforeItems.map((bi) => [String(bi.id), bi]));
           for (const itm of items) {
             if (itm && itm.id) {
               const itmId = parseInt(itm.id, 10);
@@ -2929,9 +3071,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
               const totVal = itm.total !== undefined && !isNaN(parseFloat(itm.total)) ? parseFloat(itm.total) : null;
               const descVal = itm.description !== undefined ? String(itm.description).trim() : null;
 
+              const prevItem = beforeItemMap.get(String(itmId));
+              if (prevItem) {
+                const itmLabel = prevItem.product_name || prevItem.description || `Item #${itmId}`;
+                const oldSn = String(prevItem.serial_number || "").trim();
+                if (sn !== null && sn !== oldSn) {
+                  itemChanges.push({
+                    field: `item_${itmId}_serial`,
+                    label: `Serial / Chassis (${itmLabel})`,
+                    oldValue: oldSn || "—",
+                    newValue: sn || "—"
+                  });
+                }
+                afterItemSerials.push({ id: itmId, name: itmLabel, serial_number: sn ?? oldSn });
+              }
+
               await sql`
                 UPDATE sale_items SET
-                  serial_number = COALESCE(${sn}, serial_number),
+                  serial_number = ${sn !== null ? (sn || null) : prevItem?.serial_number || null},
                   rate = COALESCE(${rateVal}, rate),
                   quantity = COALESCE(${qtyVal}, quantity),
                   total = COALESCE(${totVal}, total),
@@ -2943,19 +3100,103 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         }
       }
 
+      const afterSnapshot = {
+        invoice_number: newInvNo,
+        invoice_date: newInvDate,
+        customer_name: customer_name !== undefined ? String(customer_name).trim() : effectiveBefore.customer_name,
+        customer_phone: customer_phone !== undefined ? String(customer_phone).trim() : effectiveBefore.customer_phone,
+        customer_gstin: customer_gstin !== undefined ? String(customer_gstin).trim() : effectiveBefore.customer_gstin,
+        village: village !== undefined ? String(village).trim() : effectiveBefore.village,
+        mandal: mandal !== undefined ? String(mandal).trim() : effectiveBefore.mandal,
+        motor_vehicle_no: nextVehNo || "",
+        dispatched_through: nextTransporter || "",
+        destination: nextDestination || "",
+        delivery_note: nextDelivNote || "",
+        taxable_total: taxable_total !== undefined && !isNaN(parseFloat(taxable_total)) ? parseFloat(taxable_total) : currentInv.taxable_total,
+        tax_total: tax_total !== undefined && !isNaN(parseFloat(tax_total)) ? parseFloat(tax_total) : currentInv.tax_total,
+        grand_total: grand_total !== undefined && !isNaN(parseFloat(grand_total)) ? parseFloat(grand_total) : currentInv.grand_total,
+        terms_conditions: terms_conditions !== undefined ? String(terms_conditions).trim() : effectiveBefore.terms_conditions,
+        items: afterItemSerials
+      };
+
+      const oldSnapshot = {
+        invoice_number: effectiveBefore.invoice_number || "",
+        invoice_date: currentInv.invoice_date,
+        customer_name: effectiveBefore.customer_name || "",
+        customer_phone: effectiveBefore.customer_phone || "",
+        customer_gstin: effectiveBefore.customer_gstin || "",
+        village: effectiveBefore.village || "",
+        mandal: effectiveBefore.mandal || "",
+        motor_vehicle_no: effectiveBefore.motor_vehicle_no || "",
+        dispatched_through: effectiveBefore.dispatched_through || "",
+        destination: effectiveBefore.destination || "",
+        delivery_note: effectiveBefore.delivery_note || "",
+        taxable_total: currentInv.taxable_total,
+        tax_total: currentInv.tax_total,
+        grand_total: currentInv.grand_total,
+        terms_conditions: effectiveBefore.terms_conditions || "",
+        items: beforeItems.map((bi) => ({
+          id: bi.id,
+          name: bi.product_name || bi.description || `Item #${bi.id}`,
+          serial_number: bi.serial_number || ""
+        }))
+      };
+
+      const changes = [
+        ...computeFieldChanges([
+          { key: "invoice_number", label: "Tax Invoice Number" },
+          { key: "invoice_date", label: "Invoice Date", type: "date" },
+          { key: "customer_name", label: "Customer Name" },
+          { key: "customer_phone", label: "Contact Phone" },
+          { key: "customer_gstin", label: "Customer GSTIN" },
+          { key: "village", label: "Village / Town" },
+          { key: "mandal", label: "Mandal / District" },
+          { key: "motor_vehicle_no", label: "Motor Vehicle No" },
+          { key: "dispatched_through", label: "Dispatched Through / Transporter" },
+          { key: "destination", label: "Destination" },
+          { key: "delivery_note", label: "Delivery Note / Ref" },
+          { key: "taxable_total", label: "Taxable Total (₹)", type: "number" },
+          { key: "tax_total", label: "Tax Total (₹)", type: "number" },
+          { key: "grand_total", label: "Grand Total (₹)", type: "number" },
+          { key: "terms_conditions", label: "Company Terms / Notes" }
+        ], oldSnapshot, afterSnapshot),
+        ...itemChanges
+      ];
+
+      const store = (requestMetricsStorage && typeof requestMetricsStorage.getStore === "function")
+        ? requestMetricsStorage.getStore()
+        : null;
+      const { emailAlert } = await recordSalesDocumentModification(sql, store, {
+        docType: "Tax Invoice",
+        actionName: "update-invoice",
+        docNumber: newInvNo,
+        recordId: invId,
+        saleId,
+        entityTable: "invoices",
+        companyId: compId,
+        companyName,
+        user,
+        req,
+        changes,
+        oldSnapshot,
+        newSnapshot: afterSnapshot
+      });
+
       return res.status(200).json({
         success: true,
-        message: `Tax Invoice #${newInvNo} updated successfully by Superadmin!`,
+        message: isSuper
+          ? `Tax Invoice #${newInvNo} updated successfully!`
+          : `Tax Invoice #${newInvNo} updated successfully (logged & Superadmin notified)!`,
         invoice_number: newInvNo,
-        invoice_id: invId
+        invoice_id: invId,
+        changes_count: changes.length,
+        email_alert: emailAlert
       });
     }
 
-    // ═══════════════ UPDATE DELIVERY CHALLAN (SUPERADMIN ONLY) ═══════════════
+    // ═══════════════ UPDATE DELIVERY CHALLAN (ALL USERS EXCEPT DC # CHANGE REQUIRES SUPERADMIN) ═══════════════
     else if (action === "update-dc") {
-      if (user.role !== "superadmin") {
-        return res.status(403).json({ error: "Access Restricted: Only Superadmin can edit Delivery Challans." });
-      }
+      const isSuper = (user.role === "superadmin" || user.username === "superadmin");
 
       const {
         sale_id, id,
@@ -2970,15 +3211,26 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const targetSaleId = parseInt(sale_id || id, 10);
       if (!targetSaleId) return res.status(400).json({ error: "Sale / Delivery Challan ID required" });
 
+      await ensureInvoiceDispatchColumns(sql);
+
       const sRows = await sql`SELECT * FROM sales WHERE id = ${targetSaleId}`;
       if (sRows.length === 0) return res.status(404).json({ error: "Delivery Challan not found" });
       const currentSale = sRows[0];
       const compId = currentSale.company_id;
 
-      const newDcNo = (challan_number !== undefined && challan_number !== null) ? String(challan_number).trim() : currentSale.challan_number;
+      if (!(await canUserEditCompanyRecord(sql, user, compId))) {
+        return res.status(403).json({ error: "Access denied: you cannot edit Delivery Challans from another company." });
+      }
+
+      const requestedDcNo = (challan_number !== undefined && challan_number !== null) ? String(challan_number).trim() : String(currentSale.challan_number || "").trim();
+      const origDcNo = String(currentSale.challan_number || "").trim();
+      if (!isSuper && challan_number !== undefined && challan_number !== null && requestedDcNo !== origDcNo) {
+        return res.status(403).json({ error: "Access Restricted: Generated Delivery Challan number cannot be modified. Only Superadmin can change DC numbers." });
+      }
+
+      const newDcNo = isSuper ? requestedDcNo : origDcNo;
       if (!newDcNo) return res.status(400).json({ error: "Delivery Challan number cannot be empty" });
 
-      // Uniqueness check for DC number in this company
       const dupCheck = await sql`
         SELECT id FROM sales 
         WHERE company_id = ${compId} AND challan_number = ${newDcNo} AND id != ${targetSaleId}
@@ -2988,15 +3240,28 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         return res.status(400).json({ error: `Delivery Challan number '${newDcNo}' already exists in this company (Sale #${dupCheck[0].id}). Please choose a unique number.` });
       }
 
-      const newDcDate = dc_date ? new Date(dc_date).toISOString().split('T')[0] : currentSale.sale_date;
-
+      const beforeItems = await sql`
+        SELECT si.id, si.serial_number, si.description, p.name as product_name
+        FROM sale_items si LEFT JOIN products p ON si.product_id = p.id
+        WHERE si.sale_id = ${targetSaleId} ORDER BY si.id ASC
+      `.catch(() => []);
+      let companyName = "";
       try {
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS transporter_name VARCHAR(255);`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS transporter_vehicle_no VARCHAR(100);`;
-        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS dc_grand_total NUMERIC(15,2);`;
+        const cRows = await sql`SELECT name FROM companies WHERE id = ${compId} LIMIT 1`;
+        companyName = cRows[0]?.name || "";
       } catch (_) {}
 
-      // Update sales table
+      const newDcDate = dc_date ? new Date(dc_date).toISOString().split('T')[0] : currentSale.sale_date;
+      const nextTransporter = transporter_name !== undefined ? (String(transporter_name).trim() || null) : (currentSale.transporter_name || null);
+      const nextVehNo = transporter_vehicle_no !== undefined ? (String(transporter_vehicle_no).trim() || null) : (currentSale.transporter_vehicle_no || null);
+      const nextVillage = village !== undefined ? String(village).trim() : (currentSale.village || "");
+      const nextMandal = mandal !== undefined ? String(mandal).trim() : (currentSale.mandal || "");
+      const syncedDest = [nextVillage, nextMandal].filter(Boolean).join(", ") || null;
+      const syncedDelivNote = `DC #${newDcNo}`;
+
+      const actorDisplay = formatActorDisplayName(user);
+      const actorId = user?.id ? parseInt(user.id, 10) || null : null;
+
       await sql`
         UPDATE sales SET
           challan_number = ${newDcNo},
@@ -3005,47 +3270,152 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           cell_phone = COALESCE(${customer_phone !== undefined ? String(customer_phone).trim() : null}, cell_phone),
           village = COALESCE(${village !== undefined ? String(village).trim() : null}, village),
           mandal = COALESCE(${mandal !== undefined ? String(mandal).trim() : null}, mandal),
-          transporter_name = COALESCE(${transporter_name !== undefined ? String(transporter_name).trim() : null}, transporter_name),
-          transporter_vehicle_no = COALESCE(${transporter_vehicle_no !== undefined ? String(transporter_vehicle_no).trim() : null}, transporter_vehicle_no),
+          transporter_name = ${nextTransporter},
+          transporter_vehicle_no = ${nextVehNo},
           supply_type = COALESCE(${supply_type !== undefined ? String(supply_type).trim() : null}, supply_type),
-          dc_grand_total = COALESCE(${dc_grand_total !== undefined && !isNaN(parseFloat(dc_grand_total)) ? parseFloat(dc_grand_total) : null}, dc_grand_total)
+          dc_grand_total = COALESCE(${dc_grand_total !== undefined && !isNaN(parseFloat(dc_grand_total)) ? parseFloat(dc_grand_total) : null}, dc_grand_total),
+          modified_by = ${actorId},
+          modified_by_name = ${actorDisplay},
+          modified_at = NOW()
         WHERE id = ${targetSaleId}
         RETURNING id
       `;
 
-      // Update delivery_challans table if record exists
+      // Sync Delivery & Vehicle Details to linked Tax Invoice & delivery_challans table
+      try {
+        await sql`
+          UPDATE invoices SET
+            motor_vehicle_no = CASE WHEN ${transporter_vehicle_no !== undefined} THEN ${nextVehNo} ELSE motor_vehicle_no END,
+            dispatched_through = CASE WHEN ${transporter_name !== undefined} THEN ${nextTransporter} ELSE dispatched_through END,
+            destination = COALESCE(${syncedDest}, destination),
+            delivery_note = COALESCE(NULLIF(TRIM(delivery_note), ''), ${syncedDelivNote}),
+            delivery_note_date = COALESCE(${newDcDate}, delivery_note_date),
+            modified_by = ${actorId},
+            modified_by_name = ${actorDisplay},
+            modified_at = NOW()
+          WHERE sale_id = ${targetSaleId}
+        `;
+      } catch (_) {}
+
       try {
         await sql`
           UPDATE delivery_challans SET
             dc_number = ${newDcNo},
             dc_date = ${newDcDate},
-            transporter_name = COALESCE(${transporter_name !== undefined ? String(transporter_name).trim() : null}, transporter_name),
-            vehicle_number = COALESCE(${transporter_vehicle_no !== undefined ? String(transporter_vehicle_no).trim() : null}, vehicle_number),
+            transporter_name = ${nextTransporter},
+            vehicle_number = ${nextVehNo},
             supply_type = COALESCE(${supply_type !== undefined ? String(supply_type).trim() : null}, supply_type)
           WHERE sale_id = ${targetSaleId}
         `;
       } catch (_) {}
 
-      // Update item serial numbers if provided
+      const itemChanges = [];
+      const afterItemSerials = [];
       if (Array.isArray(items) && items.length > 0) {
+        const beforeItemMap = new Map(beforeItems.map((bi) => [String(bi.id), bi]));
         for (const itm of items) {
           if (itm && itm.id) {
             const itmId = parseInt(itm.id, 10);
             const sn = itm.serial_number !== undefined ? String(itm.serial_number).trim() : null;
+            const prevItem = beforeItemMap.get(String(itmId));
+            if (prevItem) {
+              const itmLabel = prevItem.product_name || prevItem.description || `Item #${itmId}`;
+              const oldSn = String(prevItem.serial_number || "").trim();
+              if (sn !== null && sn !== oldSn) {
+                itemChanges.push({
+                  field: `item_${itmId}_serial`,
+                  label: `Serial / Chassis (${itmLabel})`,
+                  oldValue: oldSn || "—",
+                  newValue: sn || "—"
+                });
+              }
+              afterItemSerials.push({ id: itmId, name: itmLabel, serial_number: sn ?? oldSn });
+            }
             await sql`
               UPDATE sale_items SET
-                serial_number = COALESCE(${sn}, serial_number)
+                serial_number = ${sn !== null ? (sn || null) : prevItem?.serial_number || null}
               WHERE id = ${itmId} AND sale_id = ${targetSaleId}
             `;
           }
         }
       }
 
+      const oldSnapshot = {
+        challan_number: currentSale.challan_number || "",
+        dc_date: currentSale.sale_date,
+        customer_name: currentSale.customer_name || "",
+        customer_phone: currentSale.cell_phone || "",
+        village: currentSale.village || "",
+        mandal: currentSale.mandal || "",
+        transporter_name: currentSale.transporter_name || "",
+        transporter_vehicle_no: currentSale.transporter_vehicle_no || "",
+        supply_type: currentSale.supply_type || "Direct Sale",
+        dc_grand_total: currentSale.dc_grand_total || currentSale.grand_total,
+        items: beforeItems.map((bi) => ({
+          id: bi.id,
+          name: bi.product_name || bi.description || `Item #${bi.id}`,
+          serial_number: bi.serial_number || ""
+        }))
+      };
+
+      const afterSnapshot = {
+        challan_number: newDcNo,
+        dc_date: newDcDate,
+        customer_name: customer_name !== undefined ? String(customer_name).trim() : (currentSale.customer_name || ""),
+        customer_phone: customer_phone !== undefined ? String(customer_phone).trim() : (currentSale.cell_phone || ""),
+        village: nextVillage,
+        mandal: nextMandal,
+        transporter_name: nextTransporter || "",
+        transporter_vehicle_no: nextVehNo || "",
+        supply_type: supply_type !== undefined ? String(supply_type).trim() : (currentSale.supply_type || "Direct Sale"),
+        dc_grand_total: dc_grand_total !== undefined && !isNaN(parseFloat(dc_grand_total)) ? parseFloat(dc_grand_total) : (currentSale.dc_grand_total || currentSale.grand_total),
+        items: afterItemSerials
+      };
+
+      const changes = [
+        ...computeFieldChanges([
+          { key: "challan_number", label: "Delivery Challan Number" },
+          { key: "dc_date", label: "Delivery Challan Date", type: "date" },
+          { key: "customer_name", label: "Customer Name" },
+          { key: "customer_phone", label: "Contact Phone" },
+          { key: "village", label: "Village / Town" },
+          { key: "mandal", label: "Mandal / District" },
+          { key: "transporter_name", label: "Transporter Name" },
+          { key: "transporter_vehicle_no", label: "Vehicle Number" },
+          { key: "supply_type", label: "Supply Type" },
+          { key: "dc_grand_total", label: "Delivery Challan Value (₹)", type: "number" }
+        ], oldSnapshot, afterSnapshot),
+        ...itemChanges
+      ];
+
+      const store = (requestMetricsStorage && typeof requestMetricsStorage.getStore === "function")
+        ? requestMetricsStorage.getStore()
+        : null;
+      const { emailAlert } = await recordSalesDocumentModification(sql, store, {
+        docType: "Delivery Challan",
+        actionName: "update-dc",
+        docNumber: newDcNo,
+        recordId: targetSaleId,
+        saleId: targetSaleId,
+        entityTable: "sales",
+        companyId: compId,
+        companyName,
+        user,
+        req,
+        changes,
+        oldSnapshot,
+        newSnapshot: afterSnapshot
+      });
+
       return res.status(200).json({
         success: true,
-        message: `Delivery Challan #${newDcNo} updated successfully by Superadmin!`,
+        message: isSuper
+          ? `Delivery Challan #${newDcNo} updated successfully!`
+          : `Delivery Challan #${newDcNo} updated successfully (logged & Superadmin notified)!`,
         challan_number: newDcNo,
-        sale_id: targetSaleId
+        sale_id: targetSaleId,
+        changes_count: changes.length,
+        email_alert: emailAlert
       });
     }
 

@@ -235,15 +235,19 @@ async function ensureSecurityMonitorSchema(sql) {
           max_wrong_attempts INT DEFAULT 5,
           lockout_scope VARCHAR(30) DEFAULT 'ip_only',
           auto_unlock_minutes INT DEFAULT 0,
+          modification_alert_email VARCHAR(255) DEFAULT 'info@manageetha.in',
+          always_notify_alert_email BOOLEAN DEFAULT false,
           updated_by INT,
           updated_at TIMESTAMP DEFAULT NOW()
         )
       `;
       await sql`
-        INSERT INTO security_settings (id, login_protection_enabled, max_wrong_attempts, lockout_scope, auto_unlock_minutes)
-        VALUES (1, true, 5, 'ip_only', 0)
+        INSERT INTO security_settings (id, login_protection_enabled, max_wrong_attempts, lockout_scope, auto_unlock_minutes, modification_alert_email, always_notify_alert_email)
+        VALUES (1, true, 5, 'ip_only', 0, 'info@manageetha.in', false)
         ON CONFLICT (id) DO NOTHING
       `;
+      await sql`ALTER TABLE security_settings ADD COLUMN IF NOT EXISTS modification_alert_email VARCHAR(255) DEFAULT 'info@manageetha.in';`.catch(() => {});
+      await sql`ALTER TABLE security_settings ADD COLUMN IF NOT EXISTS always_notify_alert_email BOOLEAN DEFAULT false;`.catch(() => {});
 
       await sql`
         CREATE TABLE IF NOT EXISTS login_audit_logs (

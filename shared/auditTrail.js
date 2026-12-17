@@ -464,6 +464,7 @@ function buildSanitizedRequestSummary(req) {
 
 async function flushRequestAuditLog(baseSql, store, trackedStatus) {
   if (!baseSql || !store || !store.audit || !store.audit.shouldAudit) return;
+  if (store.audit.explicitAuditLogged) return;
   if (Number(trackedStatus) >= 400) return;
   const mutations = Array.isArray(store.audit.mutations) ? store.audit.mutations : [];
   if (mutations.length === 0) return;
@@ -565,6 +566,7 @@ async function backfillAuditActorUsernames(sql) {
 module.exports = {
   MODULE_AUDIT_TABLES,
   AUDITED_TABLES,
+  safeRawExec,
   formatActorDisplayName,
   isSyntheticUserLabel,
   hydrateActorUsernames,

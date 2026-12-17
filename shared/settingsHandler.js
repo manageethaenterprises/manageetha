@@ -616,6 +616,75 @@ async function handleSettings(req, res) {
   }
 }
 
+async function sendErpMailWithFallback(sql, {
+  companyId = null,
+  userId = null,
+  fromLabel = "Business ERP",
+  to,
+  subject,
+  html,
+  text,
+  logSubject = null,
+  logBodyText = null,
+  fallbackWarnPrefix = "ERP SMTP send failed, falling back to inspenox@gmail.com:"
+}) {
+  const smtp = await getSmtpConfigForCompany(sql, companyId, userId);
+  const safeFromLabel = String(fromLabel || "Business ERP").replace(/["\r\n]+/g, "").trim() || "Business ERP";
+  const mailContent = { to, subject, html, text };
+
+  let sentVia = null;
+  let fromAddr = "";
+  let smtpId = null;
+
+  if (hasUsableSmtpConfig(smtp)) {
+    const cleanFromName = String(smtp.from_name || "").replace(/["\r\n]+/g, "").trim();
+    const cleanFromEmail = String(smtp.from_email).trim();
+    const erpFromAddr = cleanFromName ? `"${cleanFromName}" <${cleanFromEmail}>` : cleanFromEmail;
+    try {
+      const erpTransporter = createTransporter(smtp);
+      await erpTransporter.sendMail({ from: erpFromAddr, ...mailContent });
+      sentVia = "erp_smtp";
+      fromAddr = erpFromAddr;
+      smtpId = smtp.id || null;
+    } catch (smtpErr) {
+      console.warn(fallbackWarnPrefix, smtpErr.message);
+    }
+  }
+
+  if (!sentVia) {
+    const gmailCfg = await getInspenoxGmailConfig(sql);
+    if (!gmailCfg || !gmailCfg.pass) {
+      const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP or INSPENOX_GMAIL_APP_PASSWORD.");
+      err.code = "SMTP_NOT_CONFIGURED";
+      throw err;
+    }
+    const senderEmail = String(gmailCfg.user || "inspenox@gmail.com").trim() || "inspenox@gmail.com";
+    const gmailFromAddr = `"${safeFromLabel}" <${senderEmail}>`;
+    const gmailTransporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: { user: senderEmail, pass: gmailCfg.pass },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
+    });
+    await gmailTransporter.sendMail({ from: gmailFromAddr, ...mailContent });
+    sentVia = "inspenox_gmail";
+    fromAddr = gmailFromAddr;
+    smtpId = null;
+  }
+
+  try {
+    await sql`
+      INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status)
+      VALUES (${companyId || null}, ${userId || null}, ${smtpId}, ${fromAddr}, ${String(to || "").slice(0, 250)}, ${String(logSubject || subject || "").slice(0, 240)}, ${String(logBodyText || text || "").slice(0, 2000)}, 'sent')
+    `;
+  } catch (_) {}
+
+  return { mailer: sentVia, from_email: fromAddr, smtp_id: smtpId };
+}
+
 async function sendPasswordResetOtpMail(sql, { companyId, userId, username, fullName, companyName, targetEmail, otpCode }) {
   const safeCompNameRaw = String(companyName || "").replace(/["\r\n]+/g, "").trim();
   const smtp = await getSmtpConfigForCompany(sql, companyId, userId);
@@ -673,71 +742,25 @@ async function sendPasswordResetOtpMail(sql, { companyId, userId, username, full
     </html>
   `;
 
-  const mailContent = {
+  return sendErpMailWithFallback(sql, {
+    companyId,
+    userId,
+    fromLabel: `${compName} Security`,
     to: targetEmail,
     subject: `🔐 Your Password Reset OTP: ${otpCode} — ${compName}`,
     html: htmlBody,
-    text: `Your password reset OTP for ${username} is ${otpCode}. Valid for 10 minutes.`
-  };
-
-  let sentVia = null;
-  let fromAddr = "";
-  let smtpId = null;
-
-  // 1. Try ERP SMTP configuration first if present
-  if (hasUsableSmtpConfig(smtp)) {
-    const cleanFromName = String(smtp.from_name || "").replace(/["\r\n]+/g, "").trim();
-    const cleanFromEmail = String(smtp.from_email).trim();
-    const erpFromAddr = cleanFromName ? `"${cleanFromName}" <${cleanFromEmail}>` : cleanFromEmail;
-    try {
-      const erpTransporter = createTransporter(smtp);
-      await erpTransporter.sendMail({ from: erpFromAddr, ...mailContent });
-      sentVia = "erp_smtp";
-      fromAddr = erpFromAddr;
-      smtpId = smtp.id || null;
-    } catch (smtpErr) {
-      console.warn("ERP SMTP OTP send failed, falling back to inspenox@gmail.com:", smtpErr.message);
-    }
-  }
-
-  // 2. Fallback to inspenox@gmail.com when ERP SMTP is absent or unavailable
-  if (!sentVia) {
-    const gmailCfg = await getInspenoxGmailConfig(sql);
-    if (!gmailCfg || !gmailCfg.pass) {
-      const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP or INSPENOX_GMAIL_APP_PASSWORD.");
-      err.code = "SMTP_NOT_CONFIGURED";
-      throw err;
-    }
-    const senderEmail = String(gmailCfg.user || "inspenox@gmail.com").trim() || "inspenox@gmail.com";
-    const gmailFromAddr = `"${compName} Security" <${senderEmail}>`;
-    const gmailTransporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: { user: senderEmail, pass: gmailCfg.pass },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000
-    });
-    await gmailTransporter.sendMail({ from: gmailFromAddr, ...mailContent });
-    sentVia = "inspenox_gmail";
-    fromAddr = gmailFromAddr;
-    smtpId = null;
-  }
-
-  try {
-    await sql`
-      INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status)
-      VALUES (${companyId || null}, ${userId || null}, ${smtpId}, ${fromAddr}, ${targetEmail}, 'Password Reset OTP', 'OTP Code Sent', 'sent')
-    `;
-  } catch (_) {}
-
-  return { mailer: sentVia, from_email: fromAddr, smtp_id: smtpId };
+    text: `Your password reset OTP for ${username} is ${otpCode}. Valid for 10 minutes.`,
+    logSubject: "Password Reset OTP",
+    logBodyText: "OTP Code Sent",
+    fallbackWarnPrefix: "ERP SMTP OTP send failed, falling back to inspenox@gmail.com:"
+  });
 }
 
 module.exports = {
   handleSettings,
   ensureSettingsTables,
   maskEmail,
+  escapeEmailHtml,
+  sendErpMailWithFallback,
   sendPasswordResetOtpMail
 };

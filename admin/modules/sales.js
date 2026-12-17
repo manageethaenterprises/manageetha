@@ -1590,14 +1590,10 @@ async function openRaiseDcModal(sale, onSuccess) {
 }
 window.openRaiseDcModal = openRaiseDcModal;
 
-// ── Helper Modal: Edit Tax Invoice (Superadmin Only) ──
+// ── Helper Modal: Edit Tax Invoice (All Users; Generated Invoice # Locked for Non-Superadmin) ──
 async function openEditInvoiceModal(invId, saleId, onSuccess) {
-  const userObj = window.currentUser || (typeof getUserRole === 'function' ? { role: getUserRole() } : null);
+  const userObj = (typeof getUser === 'function' ? getUser() : null) || window.currentUser || JSON.parse(localStorage.getItem("erp_user") || "{}");
   const isSuper = Boolean(userObj && (userObj.role === "superadmin" || userObj.username === "superadmin"));
-  if (!isSuper) {
-    showToast("Access Restricted: Only Superadmin can edit Tax Invoices.", "error");
-    return;
-  }
 
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
@@ -1621,36 +1617,44 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
     const inv = data.invoice;
     const items = data.items || [];
     const invDateYmd = inv.invoice_date ? new Date(inv.invoice_date).toISOString().split('T')[0] : '';
+    const delivNoteDateYmd = inv.delivery_note_date ? new Date(inv.delivery_note_date).toISOString().split('T')[0] : '';
     const grandTotalVal = parseFloat(inv.grand_total || 0);
     const taxableVal = parseFloat(inv.taxable_total || 0);
     const taxVal = parseFloat(inv.tax_total || (grandTotalVal - taxableVal) || 0);
 
     overlay.querySelector(".modal-content").innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;">
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h3 style="font-size:17px;font-weight:700;color:var(--text1);margin:0;">
             ✏️ Edit Tax Invoice #${esc(inv.invoice_number)}
           </h3>
-          <span class="badge badge-warning" style="font-size:11px;font-weight:800;background:#f59e0b;color:#000;">
-            👑 Superadmin Only
-          </span>
+          ${isSuper
+            ? `<span class="badge badge-warning" style="font-size:11px;font-weight:800;background:#f59e0b;color:#000;">👑 Superadmin Full Edit</span>`
+            : `<span class="badge badge-info" style="font-size:11px;font-weight:700;">🔒 Invoice # Locked • Logged</span>`}
         </div>
         <button class="btn btn-sm btn-outline closeEditModal">&times;</button>
       </div>
 
-      <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);padding:10px 14px;border-radius:8px;margin-bottom:16px;font-size:12px;color:var(--text1);line-height:1.5;">
-        ⚠️ <strong>Superadmin Privileges:</strong> You can correct invoice numbering sequences, dates for ITR/GSTR-1 alignment, customer billing info, line item serials, and override totals. Changes reflect across all ledgers immediately.
-      </div>
+      ${isSuper ? `
+        <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:12px;color:var(--text1);line-height:1.5;">
+          ⚠️ <strong>Superadmin Privileges:</strong> You can modify invoice numbers, dates for ITR/GSTR-1 alignment, customer info, dispatch/vehicle details, serials, and totals. Changes are logged in System Audit Logs and emailed automatically.
+        </div>
+      ` : `
+        <div style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:12px;color:var(--text1);line-height:1.5;">
+          🔒 <strong>Generated Invoice Number Protected:</strong> You can update dispatch/vehicle details, customer info, serials, dates, notes, and amounts. The generated <strong>Tax Invoice Number</strong> cannot be changed. All modifications are audited and emailed to Superadmins.
+        </div>
+      `}
+      ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(inv, "Invoice Audit") : ''}
 
       <form id="editInvoiceForm">
         <!-- Section 1: Core Invoice Number & Date -->
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;">
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-weight:700;color:var(--text1);">
-              🧾 Tax Invoice Number *
+              🧾 Tax Invoice Number * ${!isSuper ? '<span style="font-size:10.5px;color:var(--warning);font-weight:700;">(Locked)</span>' : ''}
             </label>
-            <input type="text" id="editInvNumber" class="form-input" value="${esc(inv.invoice_number)}" required style="font-weight:700;font-family:'Fira Code',Courier,monospace;color:var(--primary);">
-            <div style="font-size:11px;color:var(--text3);margin-top:3px;">e.g. 101, INV/26-27/0001, or custom sequence.</div>
+            <input type="text" id="editInvNumber" class="form-input" value="${esc(inv.invoice_number)}" required ${!isSuper ? 'readonly disabled' : ''} style="font-weight:700;font-family:'Fira Code',Courier,monospace;color:var(--primary);${!isSuper ? 'background:var(--bg-secondary);cursor:not-allowed;opacity:0.85;' : ''}">
+            <div style="font-size:11px;color:var(--text3);margin-top:3px;">${isSuper ? 'e.g. 101, INV/26-27/0001, or custom sequence.' : '🔒 Generated Invoice Number can only be changed by Superadmin.'}</div>
           </div>
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-weight:700;color:var(--text1);">
@@ -1692,19 +1696,19 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
           </div>
         </div>
 
-        <!-- Section 3: Transport & Dispatch (E-Way Bill Compliance) -->
+        <!-- Section 3: Transport & Dispatch (Synced with DC & E-Way Bill Compliance) -->
         <div style="background:var(--bg-secondary);padding:14px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;">
           <div style="font-size:12.5px;font-weight:700;color:var(--text1);margin-bottom:10px;">
-            🚚 Dispatch &amp; Vehicle Details
+            🚚 Dispatch &amp; Vehicle Details <span style="font-weight:500;font-size:11px;color:var(--text3);">(Synced with Delivery Challan)</span>
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:12px;">
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Motor Vehicle No</label>
-              <input type="text" id="editInvVehicleNo" class="form-input" value="${esc(inv.motor_vehicle_no || '')}" placeholder="AP 05 XX 1234">
+              <input type="text" id="editInvVehicleNo" class="form-input" value="${esc(inv.motor_vehicle_no || inv.transporter_vehicle_no || '')}" placeholder="AP 05 XX 1234">
             </div>
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Dispatched Through / Transporter</label>
-              <input type="text" id="editInvTransporter" class="form-input" value="${esc(inv.dispatched_through || '')}">
+              <input type="text" id="editInvTransporter" class="form-input" value="${esc(inv.dispatched_through || inv.transporter_name || '')}">
             </div>
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Destination</label>
@@ -1712,7 +1716,11 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
             </div>
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Delivery Note / Ref</label>
-              <input type="text" id="editInvDeliveryNote" class="form-input" value="${esc(inv.delivery_note || '')}">
+              <input type="text" id="editInvDeliveryNote" class="form-input" value="${esc(inv.delivery_note || (inv.challan_number && String(inv.challan_number).toLowerCase() !== 'null' ? 'DC #' + inv.challan_number : ''))}">
+            </div>
+            <div>
+              <label class="form-label" style="font-size:11.5px;font-weight:600;">Delivery Note Date</label>
+              <input type="date" id="editInvDeliveryNoteDate" class="form-input" value="${delivNoteDateYmd}">
             </div>
           </div>
         </div>
@@ -1770,7 +1778,7 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
         <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--border);padding-top:14px;">
           <button type="button" class="btn btn-secondary closeEditModal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btnSubmitEditInv" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:800;border:none;">
-            💾 Save Invoice Changes (Superadmin)
+            ${isSuper ? '💾 Save Invoice Changes (Superadmin)' : '💾 Save Invoice Changes'}
           </button>
         </div>
       </form>
@@ -1781,7 +1789,7 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
     overlay.querySelector("#editInvoiceForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const saveBtn = overlay.querySelector("#btnSubmitEditInv");
-      const newInvNum = overlay.querySelector("#editInvNumber")?.value.trim();
+      const newInvNum = isSuper ? overlay.querySelector("#editInvNumber")?.value.trim() : String(inv.invoice_number || "").trim();
       const newInvDate = overlay.querySelector("#editInvDate")?.value;
 
       if (!newInvNum) {
@@ -1803,7 +1811,6 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
 
       const payload = {
         invoice_id: invId,
-        invoice_number: newInvNum,
         invoice_date: newInvDate,
         customer_name: overlay.querySelector("#editInvCustName")?.value.trim(),
         customer_phone: overlay.querySelector("#editInvCustPhone")?.value.trim(),
@@ -1814,12 +1821,16 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
         dispatched_through: overlay.querySelector("#editInvTransporter")?.value.trim(),
         destination: overlay.querySelector("#editInvDestination")?.value.trim(),
         delivery_note: overlay.querySelector("#editInvDeliveryNote")?.value.trim(),
+        delivery_note_date: overlay.querySelector("#editInvDeliveryNoteDate")?.value || null,
         terms_conditions: overlay.querySelector("#editInvTerms")?.value.trim(),
         taxable_total: parseFloat(overlay.querySelector("#editInvTaxableTotal")?.value || 0),
         tax_total: parseFloat(overlay.querySelector("#editInvTaxTotal")?.value || 0),
         grand_total: parseFloat(overlay.querySelector("#editInvGrandTotal")?.value || 0),
         items: itemUpdates
       };
+      if (isSuper) {
+        payload.invoice_number = newInvNum;
+      }
 
       setButtonLoading(saveBtn, true, "Saving Changes...");
       try {
@@ -1850,14 +1861,10 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
 }
 window.openEditInvoiceModal = openEditInvoiceModal;
 
-// ── Helper Modal: Edit Delivery Challan (Superadmin Only) ──
+// ── Helper Modal: Edit Delivery Challan (All Users; Generated DC # Locked for Non-Superadmin) ──
 async function openEditDcModal(saleId, onSuccess) {
-  const userObj = window.currentUser || (typeof getUserRole === 'function' ? { role: getUserRole() } : null);
+  const userObj = (typeof getUser === 'function' ? getUser() : null) || window.currentUser || JSON.parse(localStorage.getItem("erp_user") || "{}");
   const isSuper = Boolean(userObj && (userObj.role === "superadmin" || userObj.username === "superadmin"));
-  if (!isSuper) {
-    showToast("Access Restricted: Only Superadmin can edit Delivery Challans.", "error");
-    return;
-  }
 
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
@@ -1885,20 +1892,26 @@ async function openEditDcModal(saleId, onSuccess) {
 
     overlay.querySelector(".modal-content").innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;">
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h3 style="font-size:17px;font-weight:700;color:var(--text1);margin:0;">
             ✏️ Edit Delivery Challan #${esc(s.challan_number || s.id)}
           </h3>
-          <span class="badge badge-warning" style="font-size:11px;font-weight:800;background:#f59e0b;color:#000;">
-            👑 Superadmin Only
-          </span>
+          ${isSuper
+            ? `<span class="badge badge-warning" style="font-size:11px;font-weight:800;background:#f59e0b;color:#000;">👑 Superadmin Full Edit</span>`
+            : `<span class="badge badge-info" style="font-size:11px;font-weight:700;">🔒 DC # Locked • Logged</span>`}
         </div>
         <button class="btn btn-sm btn-outline closeEditModal">&times;</button>
       </div>
 
-      <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);padding:10px 14px;border-radius:8px;margin-bottom:16px;font-size:12px;color:var(--text1);line-height:1.5;">
-        ⚠️ <strong>Superadmin Privileges:</strong> You can edit Delivery Challan numbers, dispatch dates, customer information, machinery serial / chassis numbers, vehicle details, and valuation.
-      </div>
+      ${isSuper ? `
+        <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:12px;color:var(--text1);line-height:1.5;">
+          ⚠️ <strong>Superadmin Privileges:</strong> You can edit Delivery Challan numbers, dispatch dates, customer information, machinery serial / chassis numbers, vehicle details, and valuation. All changes are audited and emailed.
+        </div>
+      ` : `
+        <div style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:12px;color:var(--text1);line-height:1.5;">
+          🔒 <strong>Generated DC Number Protected:</strong> You can update dispatch dates, customer information, transporter/vehicle details, serials, and valuation. The generated <strong>Delivery Challan Number</strong> cannot be changed. All modifications are audited and emailed to Superadmins.
+        </div>
+      `}
       ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(s, "Delivery Challan Audit") : ''}
 
       <form id="editDcForm">
@@ -1906,10 +1919,10 @@ async function openEditDcModal(saleId, onSuccess) {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;">
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-weight:700;color:var(--text1);">
-              🚚 Delivery Challan Number *
+              🚚 Delivery Challan Number * ${!isSuper ? '<span style="font-size:10.5px;color:var(--warning);font-weight:700;">(Locked)</span>' : ''}
             </label>
-            <input type="text" id="editDcNumber" class="form-input" value="${esc(s.challan_number || '')}" required style="font-weight:700;font-family:'Fira Code',Courier,monospace;color:var(--primary);">
-            <div style="font-size:11px;color:var(--text3);margin-top:3px;">Official DC identifier printed on dispatch bills.</div>
+            <input type="text" id="editDcNumber" class="form-input" value="${esc(s.challan_number || '')}" required ${!isSuper ? 'readonly disabled' : ''} style="font-weight:700;font-family:'Fira Code',Courier,monospace;color:var(--primary);${!isSuper ? 'background:var(--bg-secondary);cursor:not-allowed;opacity:0.85;' : ''}">
+            <div style="font-size:11px;color:var(--text3);margin-top:3px;">${isSuper ? 'Official DC identifier printed on dispatch bills.' : '🔒 Generated DC Number can only be changed by Superadmin.'}</div>
           </div>
           <div class="form-group" style="margin:0;">
             <label class="form-label" style="font-weight:700;color:var(--text1);">
@@ -1950,16 +1963,16 @@ async function openEditDcModal(saleId, onSuccess) {
         <!-- Section 3: Transporter & Vehicle -->
         <div style="background:var(--bg-secondary);padding:14px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;">
           <div style="font-size:12.5px;font-weight:700;color:var(--text1);margin-bottom:10px;">
-            🚛 Transporter &amp; Vehicle Details
+            🚛 Transporter &amp; Vehicle Details <span style="font-weight:500;font-size:11px;color:var(--text3);">(Synced with Tax Invoice)</span>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;">
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Transporter Name</label>
-              <input type="text" id="editDcTransporter" class="form-input" value="${esc(s.transporter_name || '')}">
+              <input type="text" id="editDcTransporter" class="form-input" value="${esc(s.transporter_name || s.dispatched_through || '')}">
             </div>
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Vehicle Number</label>
-              <input type="text" id="editDcVehicleNo" class="form-input" value="${esc(s.transporter_vehicle_no || '')}" placeholder="AP 05 XX 1234">
+              <input type="text" id="editDcVehicleNo" class="form-input" value="${esc(s.transporter_vehicle_no || s.motor_vehicle_no || '')}" placeholder="AP 05 XX 1234">
             </div>
             <div>
               <label class="form-label" style="font-size:11.5px;font-weight:600;">Supply Type</label>
@@ -2002,7 +2015,7 @@ async function openEditDcModal(saleId, onSuccess) {
         <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--border);padding-top:14px;">
           <button type="button" class="btn btn-secondary closeEditModal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="btnSubmitEditDc" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:800;border:none;">
-            💾 Save DC Changes (Superadmin)
+            ${isSuper ? '💾 Save DC Changes (Superadmin)' : '💾 Save DC Changes'}
           </button>
         </div>
       </form>
@@ -2013,7 +2026,7 @@ async function openEditDcModal(saleId, onSuccess) {
     overlay.querySelector("#editDcForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const saveBtn = overlay.querySelector("#btnSubmitEditDc");
-      const newDcNum = overlay.querySelector("#editDcNumber")?.value.trim();
+      const newDcNum = isSuper ? overlay.querySelector("#editDcNumber")?.value.trim() : String(s.challan_number || "").trim();
       const newDcDate = overlay.querySelector("#editDcDate")?.value;
 
       if (!newDcNum) {
@@ -2035,7 +2048,6 @@ async function openEditDcModal(saleId, onSuccess) {
 
       const payload = {
         sale_id: saleId,
-        challan_number: newDcNum,
         dc_date: newDcDate,
         customer_name: overlay.querySelector("#editDcCustName")?.value.trim(),
         customer_phone: overlay.querySelector("#editDcCustPhone")?.value.trim(),
@@ -2047,6 +2059,9 @@ async function openEditDcModal(saleId, onSuccess) {
         dc_grand_total: parseFloat(overlay.querySelector("#editDcGrandTotal")?.value || 0),
         items: itemUpdates
       };
+      if (isSuper) {
+        payload.challan_number = newDcNum;
+      }
 
       setButtonLoading(saveBtn, true, "Saving Changes...");
       try {
@@ -3023,9 +3038,10 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
             <td style="width:50%;">
               <table style="width:100%;font-size:10px;border-collapse:collapse;" cellPadding="1">
                 <tr><td>Invoice No.<br><b>${esc(invRefStr)}</b></td><td>Dated<br><b>${invDateDisplay}</b></td></tr>
-                <tr><td>Delivery Note<br><b>—</b></td><td>Mode/Terms of Payment<br><b>${esc(sale.payment_mode.toUpperCase())}</b></td></tr>
+                <tr><td>Delivery Note<br><b>${esc(sale.delivery_note || (sale.challan_number && String(sale.challan_number).toLowerCase() !== 'null' ? 'DC #' + sale.challan_number : '—'))}</b></td><td>Mode/Terms of Payment<br><b>${esc(String(sale.payment_mode || 'CASH').toUpperCase())}</b></td></tr>
                 <tr><td>Reference No. & Date<br><b>${esc(sale.utr_number || sale.cheque_dd_no || '—')}</b></td><td>Lead Generated By<br><b>${esc(sale.lead_generated_by || '—')}</b></td></tr>
-                <tr><td>Transport Vehicle No.<br><b>${esc(sale.transporter_vehicle_no || '—')}</b></td><td>Dispatched By/Through<br><b>${esc(sale.transporter_name || 'Direct')}</b></td></tr>
+                <tr><td>Transport Vehicle No.<br><b>${esc(sale.motor_vehicle_no || sale.transporter_vehicle_no || '—')}</b></td><td>Dispatched By/Through<br><b>${esc(sale.dispatched_through || sale.transporter_name || 'Direct')}</b></td></tr>
+                <tr><td>Destination<br><b>${esc(sale.destination || [village, mandal].filter(v => v && v !== '—').join(', ') || '—')}</b></td><td>Delivery Note Date<br><b>${sale.delivery_note_date ? formatDate(sale.delivery_note_date) : (sale.challan_number ? formatDate(sale.sale_date) : '—')}</b></td></tr>
               </table>
             </td>
           </tr>
@@ -9871,7 +9887,7 @@ async function loadHistorySubTab() {
                 ${showDcBtn ? `<button class="btn btn-sm btn-primary printDcBtn" data-id="${s.id}">🚚 Print DC</button>` : ''}
                 <button class="btn btn-sm btn-info printInvBtn" data-id="${s.id}">🧾 Tax Invoice</button>
                 ${pending > 0 ? `<button class="btn btn-sm btn-success recordPayBtn" data-id="${s.id}">💳 Record Payment</button>` : ''}
-                ${isSuper ? `<button class="btn btn-sm btn-warning editDcHistoryBtn" data-id="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
+                ${(showDcBtn || isSuper) ? `<button class="btn btn-sm btn-warning editDcHistoryBtn" data-id="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
               </div>
             </td>
           </tr>
@@ -10010,6 +10026,22 @@ async function loadInvoicesSubTab() {
       </div>
       <div id="invBuyerMatchSummary" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(99,102,241,0.25);font-size:12px;"></div>
     </div>
+
+    ${isSuper ? `
+      <div id="invModAlertConfigBar" class="card" style="background:rgba(245,158,11,0.06);border:1px solid rgba(245,158,11,0.35);padding:10px 14px;margin-bottom:18px;border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div style="font-size:12px;color:var(--text1);">
+          🔔 <strong>Invoice / DC Edit Alert Email:</strong>
+          <span id="invModAlertStatusText" style="color:var(--text2);">Loading notification settings...</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <input type="email" id="invModAlertEmailInp" class="form-input" value="info@manageetha.in" placeholder="info@manageetha.in" style="padding:5px 10px;font-size:12px;min-width:220px;">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text2);cursor:pointer;">
+            <input type="checkbox" id="invModAlertAlwaysCcChk" style="width:14px;height:14px;"> Always CC
+          </label>
+          <button type="button" id="btnSaveInvModAlertEmail" class="btn btn-sm btn-warning" style="font-weight:700;padding:5px 12px;font-size:11.5px;">💾 Save Alert Email</button>
+        </div>
+      </div>
+    ` : ''}
 
     <!-- SECTION 1: PENDING DELIVERY CHALLANS & ORDERS (WAITING FOR DC OR TAX INVOICE) -->
     <div class="card mb-24" style="background:var(--bg-secondary);border:1px solid var(--border);padding:16px;margin-bottom:24px;">
@@ -10323,7 +10355,7 @@ async function loadInvoicesSubTab() {
               <button class="btn btn-sm btn-info raiseTaxInvBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;border:none;font-weight:700;">
                 🧾 Raise Tax Invoice
               </button>
-              ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-warning editPendingDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
+              ${hasDc ? `<button class="btn btn-sm btn-warning editPendingDcBtn" data-saleid="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
               ${isSuper ? `<button class="btn btn-sm btn-danger deleteSaleDcBtn" data-saleid="${s.id}" data-dcno="${esc(s.challan_number || ('Order #' + s.id))}">🗑️ Delete</button>` : ''}
             </div>
           </td>
@@ -10524,8 +10556,8 @@ async function loadInvoicesSubTab() {
                 `
               ) : ''}
               ${pending > 0 ? `<button class="btn btn-sm btn-success recordPayInvBtn" data-saleid="${i.sale_id}">💳 Record Payment</button>` : ''}
-              ${isSuper ? `<button class="btn btn-sm btn-warning editInvBtn" data-invid="${i.id}" data-saleid="${i.sale_id || ''}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="Edit Tax Invoice (Superadmin Only)">✏️ Edit Invoice</button>` : ''}
-              ${(isSuper && hasDc) ? `<button class="btn btn-sm btn-outline-warning editDcFromInvBtn" data-saleid="${i.sale_id}" style="font-weight:700;" title="Edit Delivery Challan (Superadmin Only)">✏️ Edit DC</button>` : ''}
+              <button class="btn btn-sm btn-warning editInvBtn" data-invid="${i.id}" data-saleid="${i.sale_id || ''}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Tax Invoice' : 'Edit Tax Invoice (Invoice # locked)'}">✏️ Edit Invoice</button>
+              ${hasDc ? `<button class="btn btn-sm btn-outline-warning editDcFromInvBtn" data-saleid="${i.sale_id}" style="font-weight:700;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
               ${isSuper ? `<button class="btn btn-sm btn-danger deleteInvBtn" data-invid="${i.id}" data-invno="${esc(i.invoice_number)}">🗑️ Delete</button>` : ''}
             </div>
           </td>
@@ -10716,6 +10748,59 @@ async function loadInvoicesSubTab() {
       }
     }, 50);
   });
+
+  if (isSuper) {
+    fetch(`${API_BASE}/super?action=get-modification-alert-config`, { headers: authHeaders() })
+      .then(r => r.json())
+      .then(cfg => {
+        if (!cfg || !cfg.success) return;
+        const emailInp = document.getElementById("invModAlertEmailInp");
+        const ccChk = document.getElementById("invModAlertAlwaysCcChk");
+        const statusEl = document.getElementById("invModAlertStatusText");
+        if (emailInp && cfg.alert_email) emailInp.value = cfg.alert_email;
+        if (ccChk) ccChk.checked = cfg.always_cc_alert_email === true;
+        if (statusEl) {
+          statusEl.textContent = cfg.superadmin_emails && cfg.superadmin_emails.length > 0
+            ? `Active Superadmins: ${cfg.superadmin_emails.join(", ")} (Fallback: ${cfg.alert_email})`
+            : `No Superadmin email set — alerts go to ${cfg.alert_email}`;
+        }
+      })
+      .catch(() => {});
+
+    document.getElementById("btnSaveInvModAlertEmail")?.addEventListener("click", async function () {
+      const btn = this;
+      const alertEmail = (document.getElementById("invModAlertEmailInp")?.value || "").trim();
+      const alwaysCc = document.getElementById("invModAlertAlwaysCcChk")?.checked === true;
+      if (!alertEmail || !alertEmail.includes("@")) {
+        showToast("Please enter a valid alert email address.", "error");
+        return;
+      }
+      setButtonLoading(btn, true, "Saving...");
+      try {
+        const res = await fetch(`${API_BASE}/super?action=save-modification-alert-config`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ alert_email: alertEmail, always_cc_alert_email: alwaysCc })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(d.message || "Modification alert email updated!", "success");
+          const statusEl = document.getElementById("invModAlertStatusText");
+          if (statusEl) {
+            statusEl.textContent = d.superadmin_emails && d.superadmin_emails.length > 0
+              ? `Active Superadmins: ${d.superadmin_emails.join(", ")} (Fallback: ${d.alert_email})`
+              : `No Superadmin email set — alerts go to ${d.alert_email}`;
+          }
+        } else {
+          showToast(d.error || "Failed to save alert email", "error");
+        }
+      } catch (err) {
+        showToast("Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+  }
 
   try {
     await Promise.allSettled([

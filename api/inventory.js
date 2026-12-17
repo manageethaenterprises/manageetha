@@ -231,7 +231,7 @@ async function resolveFamilyCompIds(sql, compId) {
 
 async function findOrCreateCompanySupplier(sql, compId, supplierName, options = {}) {
   const cleanName = (supplierName || '').toString().trim();
-  if (!cleanName) return null;
+  if (!cleanName || /^(unassigned|supplier\s*name|n\/a|none|-)$/i.test(cleanName)) return null;
   const cid = safeInt(compId) || 1;
   const familyIds = await resolveFamilyCompIds(sql, cid);
 
@@ -1025,7 +1025,137 @@ function resolveSafeSerialForUpdate(incomingSerial, existingSerial) {
   return inc;
 }
 
-// ── Helper 2: Smart Product Upsert (Prevents Duplicates in Bulk Import) ──
+// ── Helper 2: Exact Product Matcher & Upsert (Matches Company + Name + Model + Brand cleanly) ──
+async function findMatchingProductForUpsert(sql, compId, { pName, skuClean, barcodeClean, brandClean, modelClean }) {
+  const normNameLower = pName.toLowerCase();
+  const normModelLower = modelClean ? modelClean.toLowerCase() : "";
+  const normBrandLower = brandClean ? brandClean.toLowerCase() : "";
+
+  if (skuClean) {
+    const rows = await sql`
+      SELECT * FROM products
+      WHERE company_id = ${compId} AND LOWER(TRIM(sku)) = LOWER(TRIM(${skuClean})) AND is_active = true
+      LIMIT 1
+    `;
+    if (rows.length > 0) {
+      const skuName = normalizeProductMatchText(rows[0].name);
+      // Only trust incoming SKU when product name matches (and non-empty model/brand don't contradict),
+      // so All Companies cross-branch / truncated export SKUs cannot overwrite a different product.
+      if (skuName && skuName.toLowerCase() === normNameLower) {
+        const skuModel = (normalizeProductMatchText(rows[0].model) || "").toLowerCase();
+        const skuBrand = (normalizeProductMatchText(rows[0].brand) || "").toLowerCase();
+        if ((!modelClean || skuModel === normModelLower) && (!brandClean || skuBrand === normBrandLower)) {
+          return rows[0];
+        }
+      }
+    }
+  }
+
+  if (barcodeClean) {
+    const rows = await sql`
+      SELECT * FROM products
+      WHERE company_id = ${compId} AND barcode = ${barcodeClean} AND is_active = true
+      LIMIT 1
+    `;
+    if (rows.length > 0) {
+      const barName = normalizeProductMatchText(rows[0].name);
+      if (!barName || barName.toLowerCase() === normNameLower) {
+        return rows[0];
+      }
+    }
+  }
+
+  // Primary exact match: (company_id, normalized name, normalized model, normalized brand)
+  // NOTE: Uses POSIX '[[:space:]]+' (no backslashes) so JS template literals cannot unescape \s into 's'.
+  const exactRows = await sql`
+    SELECT * FROM products
+    WHERE company_id = ${compId} AND is_active = true
+      AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+      AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '[[:space:]]+', ' ', 'g') = ${normModelLower}
+      AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(brand, ''))), '[[:space:]]+', ' ', 'g') = ${normBrandLower}
+    ORDER BY id ASC
+    LIMIT 1
+  `;
+  if (exactRows.length > 0) return exactRows[0];
+
+  // Fallback for trailing inch quotes across CSV vs Excel (e.g. B-DIN-447_1/2 vs B-DIN-447_1/2")
+  if (modelClean) {
+    const normModelNoQuote = modelClean.replace(/["']+$/g, "").trim().toLowerCase();
+    if (normModelNoQuote) {
+      const quoteRows = await sql`
+        SELECT * FROM products
+        WHERE company_id = ${compId} AND is_active = true
+          AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+          AND RTRIM(REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '[[:space:]]+', ' ', 'g'), '"') = ${normModelNoQuote}
+          AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(brand, ''))), '[[:space:]]+', ' ', 'g') = ${normBrandLower}
+        LIMIT 2
+      `;
+      if (quoteRows.length === 1) return quoteRows[0];
+
+      if (quoteRows.length === 0 && !brandClean) {
+        const anyBrandQuoteRows = await sql`
+          SELECT * FROM products
+          WHERE company_id = ${compId} AND is_active = true
+            AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+            AND RTRIM(REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '[[:space:]]+', ' ', 'g'), '"') = ${normModelNoQuote}
+          LIMIT 2
+        `;
+        if (anyBrandQuoteRows.length === 1) return anyBrandQuoteRows[0];
+      }
+    }
+  }
+
+  // Safe blank-field backfill fallbacks (only when one side omitted brand/model and match is unambiguous)
+  if (modelClean && brandClean) {
+    const backfillRows = await sql`
+      SELECT * FROM products
+      WHERE company_id = ${compId} AND is_active = true
+        AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+        AND (
+          (REGEXP_REPLACE(LOWER(TRIM(COALESCE(brand, ''))), '[[:space:]]+', ' ', 'g') = ${normBrandLower} AND (model IS NULL OR TRIM(model) = ''))
+          OR
+          (REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '[[:space:]]+', ' ', 'g') = ${normModelLower} AND (brand IS NULL OR TRIM(brand) = ''))
+        )
+      LIMIT 2
+    `;
+    if (backfillRows.length === 1) return backfillRows[0];
+  }
+
+  if (modelClean && !brandClean) {
+    const uniqueModelRows = await sql`
+      SELECT * FROM products
+      WHERE company_id = ${compId} AND is_active = true
+        AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+        AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '[[:space:]]+', ' ', 'g') = ${normModelLower}
+      LIMIT 2
+    `;
+    if (uniqueModelRows.length === 1) return uniqueModelRows[0];
+  }
+
+  if (!modelClean && brandClean) {
+    const uniqueBrandRows = await sql`
+      SELECT * FROM products
+      WHERE company_id = ${compId} AND is_active = true
+        AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+        AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(brand, ''))), '[[:space:]]+', ' ', 'g') = ${normBrandLower}
+      LIMIT 2
+    `;
+    if (uniqueBrandRows.length === 1) return uniqueBrandRows[0];
+  }
+
+  if (!modelClean && !brandClean) {
+    const uniqueNameRows = await sql`
+      SELECT * FROM products
+      WHERE company_id = ${compId} AND is_active = true
+        AND REGEXP_REPLACE(LOWER(TRIM(COALESCE(name, ''))), '[[:space:]]+', ' ', 'g') = ${normNameLower}
+      LIMIT 2
+    `;
+    if (uniqueNameRows.length === 1) return uniqueNameRows[0];
+  }
+
+  return null;
+}
+
 async function upsertProduct(sql, compId, itemData, options = {}) {
   const pName = normalizeProductMatchText(itemData.name || itemData.product_name);
   if (!pName) return null;
@@ -1034,113 +1164,20 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
   const barcodeClean = (itemData.barcode && itemData.barcode.toString().trim() !== "") ? itemData.barcode.toString().trim() : null;
   const modelClean = normalizeProductMatchText(itemData.model);
   const brandClean = normalizeProductMatchText(itemData.brand);
+  const unitClean = (itemData.unit_of_measure && String(itemData.unit_of_measure).trim() !== "") ? String(itemData.unit_of_measure).trim() : null;
   const supId = safeInt(itemData.supplier_id);
   const hsnClean = (itemData.hsn_sac || itemData.hsn || itemData.hsn_code || '').toString().trim() || null;
   const hasExplicitGst = itemData.gst_rate !== undefined && itemData.gst_rate !== null && String(itemData.gst_rate).trim() !== "";
+  const hasExplicitPkg = itemData.packaging_charges !== undefined && itemData.packaging_charges !== null && String(itemData.packaging_charges).trim() !== "";
   let gstRate = hasExplicitGst ? parseSpreadsheetGstRate(itemData.gst_rate, 0) : 0;
 
-  let existingProd = null;
-
-  if (skuClean) {
-    const rows = await sql`SELECT * FROM products WHERE company_id = ${compId} AND LOWER(TRIM(sku)) = LOWER(TRIM(${skuClean})) AND is_active = true LIMIT 1`;
-    if (rows.length > 0) existingProd = rows[0];
-  }
-
-  if (!existingProd && barcodeClean) {
-    const rows = await sql`SELECT * FROM products WHERE company_id = ${compId} AND barcode = ${barcodeClean} AND is_active = true LIMIT 1`;
-    if (rows.length > 0) existingProd = rows[0];
-  }
-
-  if (!existingProd) {
-    if (modelClean && brandClean) {
-      const rows = await sql`
-        SELECT * FROM products
-        WHERE company_id = ${compId} AND is_active = true
-          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-          AND REGEXP_REPLACE(LOWER(TRIM(model)), '\s+', ' ', 'g') = LOWER(${modelClean})
-          AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
-        LIMIT 1
-      `;
-      if (rows.length > 0) existingProd = rows[0];
-    }
-    if (!existingProd && modelClean) {
-      const rows = await sql`
-        SELECT * FROM products
-        WHERE company_id = ${compId} AND is_active = true
-          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-          AND REGEXP_REPLACE(LOWER(TRIM(model)), '\s+', ' ', 'g') = LOWER(${modelClean})
-        LIMIT 1
-      `;
-      if (rows.length > 0) existingProd = rows[0];
-    }
-    // Fallback when trailing inch quotes differed across CSV vs Excel (e.g. B-DIN-447_1/2 vs B-DIN-447_1/2")
-    if (!existingProd && modelClean) {
-      const modelNoTrailingQuote = modelClean.replace(/["']+$/g, "").trim();
-      if (modelNoTrailingQuote) {
-        const rows = await sql`
-          SELECT * FROM products
-          WHERE company_id = ${compId} AND is_active = true
-            AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-            AND RTRIM(REGEXP_REPLACE(LOWER(TRIM(COALESCE(model, ''))), '\s+', ' ', 'g'), '"') = LOWER(${modelNoTrailingQuote})
-          LIMIT 2
-        `;
-        if (rows.length === 1) existingProd = rows[0];
-      }
-    }
-    // Fallback when DB product has empty model while CSV/Excel filled model for the same name & brand
-    if (!existingProd && modelClean && brandClean) {
-      const rows = await sql`
-        SELECT * FROM products
-        WHERE company_id = ${compId} AND is_active = true
-          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-          AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
-          AND (model IS NULL OR TRIM(model) = '')
-        LIMIT 1
-      `;
-      if (rows.length > 0) existingProd = rows[0];
-    }
-    if (!existingProd && !modelClean && brandClean) {
-      const rows = await sql`
-        SELECT * FROM products
-        WHERE company_id = ${compId} AND is_active = true
-          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-          AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
-          AND (model IS NULL OR TRIM(model) = '')
-        LIMIT 1
-      `;
-      if (rows.length > 0) existingProd = rows[0];
-      if (!existingProd) {
-        const anyModelRows = await sql`
-          SELECT * FROM products
-          WHERE company_id = ${compId} AND is_active = true
-            AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-            AND REGEXP_REPLACE(LOWER(TRIM(brand)), '\s+', ' ', 'g') = LOWER(${brandClean})
-          LIMIT 2
-        `;
-        if (anyModelRows.length === 1) existingProd = anyModelRows[0];
-      }
-    }
-    if (!existingProd && !modelClean && !brandClean) {
-      const rows = await sql`
-        SELECT * FROM products
-        WHERE company_id = ${compId} AND is_active = true
-          AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-          AND (brand IS NULL OR TRIM(brand) = '')
-          AND (model IS NULL OR TRIM(model) = '')
-        LIMIT 1
-      `;
-      if (rows.length > 0) existingProd = rows[0];
-      if (!existingProd) {
-        const uniqueNameRows = await sql`
-          SELECT * FROM products
-          WHERE company_id = ${compId} AND is_active = true
-            AND REGEXP_REPLACE(LOWER(TRIM(name)), '\s+', ' ', 'g') = LOWER(${pName})
-          LIMIT 2
-        `;
-        if (uniqueNameRows.length === 1) existingProd = uniqueNameRows[0];
-      }
-    }
-  }
+  const existingProd = await findMatchingProductForUpsert(sql, compId, {
+    pName,
+    skuClean,
+    barcodeClean,
+    brandClean,
+    modelClean
+  });
 
   if (!hasExplicitGst && existingProd && existingProd.gst_rate !== undefined && existingProd.gst_rate !== null) {
     gstRate = parseSpreadsheetGstRate(existingProd.gst_rate, 0);
@@ -1191,10 +1228,11 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
         brand = COALESCE(${brandClean}, brand),
         model = COALESCE(${modelClean}, model),
         hsn_sac = COALESCE(${hsnClean}, hsn_sac),
-        unit_of_measure = COALESCE(${itemData.unit_of_measure || null}, unit_of_measure),
+        unit_of_measure = COALESCE(${unitClean}, unit_of_measure),
         gst_rate = COALESCE(${hasExplicitGst ? gstRate : (gstRate > 0 ? gstRate : null)}, gst_rate),
         purchase_rate = COALESCE(${rates.purchase_rate > 0 ? rates.purchase_rate : null}, purchase_rate),
         purchase_rate_incl_tax = COALESCE(${rates.purchase_rate_incl_tax > 0 ? rates.purchase_rate_incl_tax : null}, purchase_rate_incl_tax),
+        packaging_charges = COALESCE(${hasExplicitPkg ? rates.packaging_charges : null}, packaging_charges),
         transport_expenses = COALESCE(${rates.transport_expenses >= 0 ? rates.transport_expenses : null}, transport_expenses),
         selling_percentage = COALESCE(${rates.selling_percentage >= 0 ? rates.selling_percentage : null}, selling_percentage),
         selling_rate = COALESCE(${rates.selling_rate > 0 ? rates.selling_rate : null}, selling_rate),
@@ -1221,13 +1259,13 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
     const created = await sql`
       INSERT INTO products (
         company_id, sku, name, brand, model, hsn_sac, unit_of_measure, gst_rate,
-        purchase_rate, purchase_rate_incl_tax, transport_expenses, selling_percentage,
+        purchase_rate, purchase_rate_incl_tax, packaging_charges, transport_expenses, selling_percentage,
         selling_rate, mrp, current_stock, min_stock, rack_no, weight, serial_no, supplier_id, is_active
       ) VALUES (
         ${compId}, ${finalSku}, ${pName}, ${brandClean}, ${modelClean}, ${hsnClean},
-        ${itemData.unit_of_measure || 'NOS'}, ${gstRate},
-        ${rates.purchase_rate}, ${rates.purchase_rate_incl_tax}, ${rates.transport_expenses}, ${rates.selling_percentage},
-        ${rates.selling_rate}, ${rates.mrp}, ${uploadedQty}, ${itemData.min_stock ? parseInt(itemData.min_stock, 10) : 5},
+        ${unitClean || 'NOS'}, ${gstRate},
+        ${rates.purchase_rate}, ${rates.purchase_rate_incl_tax}, ${rates.packaging_charges}, ${rates.transport_expenses}, ${rates.selling_percentage},
+        ${rates.selling_rate}, ${rates.mrp}, ${uploadedQty}, ${itemData.min_stock !== undefined && itemData.min_stock !== null && itemData.min_stock !== '' && !isNaN(parseInt(itemData.min_stock, 10)) ? parseInt(itemData.min_stock, 10) : 5},
         ${itemData.rack_no || itemData.rack || null}, ${weightClean}, ${serialNoClean}, ${supId}, true
       )
       RETURNING *
@@ -2487,15 +2525,20 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const compScopeNull = !targetCompId;
 
       const rowsPromise = sql`
-        WITH ranked_products AS (
+        WITH ordered_products AS (
           SELECT p.*, v.legal_name as supplier_name, c.name as company_name,
-            ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as computed_all_sku
+            ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC) as all_rn
           FROM products p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
           WHERE p.is_active = true
             AND (${compScopeNull} OR p.company_id = ${targetCompId})
             AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
+        ),
+        ranked_products AS (
+          SELECT op.*,
+            ('SKU-' || CASE WHEN op.all_rn < 1000 THEN LPAD(op.all_rn::text, 3, '0') ELSE op.all_rn::text END) as computed_all_sku
+          FROM ordered_products op
         ),
         matched_products AS (
           SELECT rp.*,
@@ -2680,16 +2723,21 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const [cntRows, rows] = await Promise.all([
         pg.isPaged
           ? sql`
-              WITH ranked_products AS (
+              WITH ordered_products AS (
                 SELECT p.id, p.company_id, p.supplier_id, p.sku, p.name, p.brand, p.model, p.serial_no,
                        p.hsn_sac, p.rack_no, p.barcode, v.legal_name as supplier_name, c.name as company_name,
-                       ('SKU-' || LPAD((ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC))::text, 3, '0')) as computed_all_sku
+                       ROW_NUMBER() OVER (ORDER BY c.name ASC NULLS LAST, p.id ASC) as all_rn
                 FROM products p
                 LEFT JOIN suppliers v ON p.supplier_id = v.id
                 LEFT JOIN companies c ON p.company_id = c.id
                 WHERE p.is_active = true
                   AND (${compScopeNull} OR p.company_id = ${targetCompId})
                   AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
+              ),
+              ranked_products AS (
+                SELECT op.*,
+                       ('SKU-' || CASE WHEN op.all_rn < 1000 THEN LPAD(op.all_rn::text, 3, '0') ELSE op.all_rn::text END) as computed_all_sku
+                FROM ordered_products op
               )
               SELECT COUNT(*)::int as total
               FROM ranked_products rp
@@ -3176,6 +3224,233 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         message: totalFixed > 0
           ? `Resolved ${totalFixed} duplicate or shifted SKU code(s) while preserving existing printed barcodes!`
           : "All active SKU codes are already unique — existing printed barcodes preserved!"
+      });
+    }
+
+    else if (action === "deduplicate-products-preview") {
+      const isSuperRole = user.role === "superadmin" || user.username === "superadmin";
+      if (!isSuperRole) return res.status(403).json({ error: "Superadmin access required" });
+
+      const compQuery = req.query.company_id;
+      const filterCompId = (compQuery && compQuery !== "all") ? safeInt(compQuery) : null;
+      const useAll = !filterCompId;
+
+      const dupRows = await sql`
+        WITH normalized_products AS (
+          SELECT p.id, p.company_id, p.sku, p.name, p.brand, p.model, p.serial_no,
+                 p.purchase_rate, p.selling_rate, p.mrp, p.current_stock, p.gst_rate, p.rack_no,
+                 p.supplier_id, p.created_at, p.modified_at,
+                 c.name AS company_name,
+                 v.legal_name AS supplier_name,
+                 REGEXP_REPLACE(LOWER(TRIM(COALESCE(p.name, ''))), '[[:space:]]+', ' ', 'g') AS norm_name,
+                 REGEXP_REPLACE(LOWER(TRIM(COALESCE(p.brand, ''))), '[[:space:]]+', ' ', 'g') AS norm_brand,
+                 REGEXP_REPLACE(LOWER(TRIM(COALESCE(p.model, ''))), '[[:space:]]+', ' ', 'g') AS norm_model
+          FROM products p
+          LEFT JOIN companies c ON p.company_id = c.id
+          LEFT JOIN suppliers v ON p.supplier_id = v.id
+          WHERE p.is_active = true
+            AND (${useAll} OR p.company_id = ${filterCompId})
+        ),
+        dup_keys AS (
+          SELECT company_id, norm_name, norm_brand, norm_model
+          FROM normalized_products
+          WHERE norm_name != ''
+          GROUP BY company_id, norm_name, norm_brand, norm_model
+          HAVING COUNT(*) > 1
+        )
+        SELECT np.*
+        FROM normalized_products np
+        JOIN dup_keys dk
+          ON np.company_id = dk.company_id
+         AND np.norm_name = dk.norm_name
+         AND np.norm_brand = dk.norm_brand
+         AND np.norm_model = dk.norm_model
+        ORDER BY np.company_id ASC, np.norm_name ASC, np.id ASC
+      `;
+
+      const dupIds = dupRows.map(r => safeInt(r.id)).filter(Boolean);
+      const refMap = new Map();
+      if (dupIds.length > 0) {
+        const refQueries = await Promise.all([
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM sale_items WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM purchase_items WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM inventory_transactions WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM purchase_order_items WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM inter_branch_transfers WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM sales_returns WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM service_jobs WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => []),
+          sql`SELECT product_id, COUNT(*)::int AS cnt FROM service_parts WHERE product_id = ANY(${dupIds}) GROUP BY product_id`.catch(() => [])
+        ]);
+        for (const rows of refQueries) {
+          for (const rr of (rows || [])) {
+            const pid = safeInt(rr.product_id);
+            if (pid) refMap.set(pid, (refMap.get(pid) || 0) + (rr.cnt || 0));
+          }
+        }
+      }
+
+      const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      const groupsMap = new Map();
+      for (const r of dupRows) {
+        const key = `${r.company_id}::${r.norm_name}::${r.norm_brand}::${r.norm_model}`;
+        if (!groupsMap.has(key)) groupsMap.set(key, []);
+        const createdIso = r.created_at ? new Date(new Date(r.created_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) : '';
+        groupsMap.get(key).push({
+          ...r,
+          ref_count: refMap.get(safeInt(r.id)) || 0,
+          created_ist_date: createdIso,
+          sku_num: parseSkuNumber(r.sku) ?? Number.MAX_SAFE_INTEGER
+        });
+      }
+
+      const groups = [];
+      let todayPairsCount = 0;
+      let totalPairsCount = 0;
+      for (const items of groupsMap.values()) {
+        items.sort((a, b) => {
+          if (b.ref_count !== a.ref_count) return b.ref_count - a.ref_count;
+          const aTime = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
+          if (aTime !== bTime) return aTime - bTime;
+          if (a.sku_num !== b.sku_num) return a.sku_num - b.sku_num;
+          return a.id - b.id;
+        });
+        const canonical = items[0];
+        const duplicates = items.slice(1).map(d => {
+          const isCreatedToday = d.created_ist_date === todayIst && canonical.created_ist_date !== todayIst
+            ? true
+            : (d.created_ist_date === todayIst && d.id > canonical.id && d.ref_count === 0);
+          if (isCreatedToday) todayPairsCount++;
+          totalPairsCount++;
+          return {
+            ...d,
+            is_today_duplicate: isCreatedToday
+          };
+        });
+        groups.push({
+          company_id: canonical.company_id,
+          company_name: canonical.company_name || `Company #${canonical.company_id}`,
+          name: canonical.name,
+          brand: canonical.brand || '',
+          model: canonical.model || '',
+          canonical,
+          duplicates
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        today_ist: todayIst,
+        groups,
+        group_count: groups.length,
+        today_pairs_count: todayPairsCount,
+        total_pairs_count: totalPairsCount
+      });
+    }
+
+    else if (action === "deduplicate-products-apply") {
+      const isSuperRole = user.role === "superadmin" || user.username === "superadmin";
+      if (!isSuperRole) return res.status(403).json({ error: "Superadmin access required" });
+
+      const { pairs, apply_latest_pricing } = req.body || {};
+      if (!Array.isArray(pairs) || pairs.length === 0) {
+        return res.status(400).json({ error: "At least one duplicate pair is required" });
+      }
+
+      const duplicateIdsSet = new Set();
+      const validPairs = [];
+      for (const pair of pairs) {
+        const cid = safeInt(pair?.canonical_id);
+        const did = safeInt(pair?.duplicate_id);
+        if (cid && did && cid !== did && !duplicateIdsSet.has(did)) {
+          duplicateIdsSet.add(did);
+          validPairs.push({ canonical_id: cid, duplicate_id: did });
+        }
+      }
+      if (validPairs.some(p => duplicateIdsSet.has(p.canonical_id))) {
+        return res.status(400).json({ error: "Invalid merge plan: a canonical product ID cannot also be marked for removal" });
+      }
+      if (validPairs.length === 0) {
+        return res.status(400).json({ error: "No valid duplicate pairs provided" });
+      }
+
+      let removedCount = 0;
+      for (const pair of validPairs) {
+        const rowPair = await sql`
+          SELECT id, company_id, name, mrp, selling_rate, purchase_rate, purchase_rate_incl_tax,
+                 gst_rate, selling_percentage, rack_no, serial_no
+          FROM products
+          WHERE id = ANY(${[pair.canonical_id, pair.duplicate_id]}) AND is_active = true
+        `;
+        const canRow = rowPair.find(r => safeInt(r.id) === pair.canonical_id);
+        const dupRow = rowPair.find(r => safeInt(r.id) === pair.duplicate_id);
+        if (!canRow || !dupRow || safeInt(canRow.company_id) !== safeInt(dupRow.company_id)) continue;
+
+        if (apply_latest_pricing) {
+          const safeDupSerial = resolveSafeSerialForUpdate(dupRow.serial_no, canRow.serial_no);
+          await sql`
+            UPDATE products SET
+              mrp = COALESCE(${parseFloat(dupRow.mrp) > 0 ? parseFloat(dupRow.mrp) : null}, mrp),
+              selling_rate = COALESCE(${parseFloat(dupRow.selling_rate) > 0 ? parseFloat(dupRow.selling_rate) : null}, selling_rate),
+              purchase_rate = COALESCE(${parseFloat(dupRow.purchase_rate) > 0 ? parseFloat(dupRow.purchase_rate) : null}, purchase_rate),
+              purchase_rate_incl_tax = COALESCE(${parseFloat(dupRow.purchase_rate_incl_tax) > 0 ? parseFloat(dupRow.purchase_rate_incl_tax) : null}, purchase_rate_incl_tax),
+              gst_rate = COALESCE(${dupRow.gst_rate !== null && dupRow.gst_rate !== undefined ? parseFloat(dupRow.gst_rate) : null}, gst_rate),
+              selling_percentage = COALESCE(${dupRow.selling_percentage !== null && dupRow.selling_percentage !== undefined ? parseFloat(dupRow.selling_percentage) : null}, selling_percentage),
+              rack_no = COALESCE(${dupRow.rack_no || null}, rack_no),
+              serial_no = COALESCE(${safeDupSerial}, serial_no)
+            WHERE id = ${canRow.id}
+          `;
+        }
+
+        await sql`
+          INSERT INTO product_suppliers (
+            company_id, product_id, supplier_id, is_primary, supplier_part_no,
+            purchase_rate, purchase_rate_incl_tax, min_order_qty, lead_time_days, last_purchase_date, notes, updated_at
+          )
+          SELECT company_id, ${canRow.id}, supplier_id, false, supplier_part_no,
+                 purchase_rate, purchase_rate_incl_tax, min_order_qty, lead_time_days, last_purchase_date, notes, NOW()
+          FROM product_suppliers
+          WHERE product_id = ${dupRow.id}
+          ON CONFLICT (product_id, supplier_id) DO NOTHING
+        `.catch(() => {});
+
+        await Promise.all([
+          sql`UPDATE sale_items SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE purchase_items SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE purchase_order_items SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE inter_branch_transfers SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE inventory_transactions SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE sales_returns SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE service_jobs SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {}),
+          sql`UPDATE service_parts SET product_id = ${canRow.id} WHERE product_id = ${dupRow.id}`.catch(() => {})
+        ]);
+
+        await sql`DELETE FROM product_suppliers WHERE product_id = ${dupRow.id}`.catch(() => {});
+        const delRes = await sql`DELETE FROM products WHERE id = ${dupRow.id} RETURNING id`;
+        if (delRes.length > 0) removedCount++;
+      }
+
+      if (removedCount > 0) {
+        await safeEmitNotification(sql, {
+          companyId: null,
+          roles: ["storeadmin", "inventory"],
+          includeSuperadmins: true,
+          excludeActor: true,
+          actorUser: user,
+          priority: "medium",
+          module: "inventory",
+          category: "product_updated",
+          icon: "🧹",
+          title: `Cleaned ${removedCount} Duplicate Product(s)`,
+          message: `@${user.username} merged & removed ${removedCount} duplicate inventory item(s). Original SKUs preserved.`,
+          targetRoute: "inv_inventory"
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        removedCount,
+        message: `Cleaned ${removedCount} duplicate product(s) cleanly and preserved original SKUs!`
       });
     }
 

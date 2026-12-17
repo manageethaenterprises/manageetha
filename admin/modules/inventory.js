@@ -857,6 +857,7 @@ async function loadProductsSubTab() {
         <button class="btn btn-secondary" id="printBarcodeLabelsBtn" title="Print Barcode Stickers (Thermal & A4 Sheets)" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;">🏷️ Barcode Labels</button>
         <button class="btn btn-outline" id="syncProdSuppliersBranchesBtn" title="Sync shared assigned suppliers across all matching products in other branches of the same company" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">🔄 Sync Suppliers to Branches</button>
         <button class="btn btn-secondary" id="deletedProdBtn" title="View & recover deleted inventory products with their original SKU codes" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">🗑️ Deleted Items</button>
+        ${isSuper ? `<button class="btn btn-secondary" id="dedupeProdBtn" title="Preview & merge duplicate active products sharing Company, Product Name, Brand & Model" style="display:inline-flex;align-items:center;gap:5px;font-weight:600;color:#b45309;border-color:#fde68a;background:#fffbeb;">🧹 Clean Duplicates</button>` : ''}
         <button class="btn btn-primary" id="addProdBtn">+ Add New Product</button>
       </div>
     </div>
@@ -1772,6 +1773,11 @@ async function loadProductsSubTab() {
     openDeletedProductsModal(selComp, () => fetchProducts(false));
   });
 
+  on("dedupeProdBtn", "click", () => {
+    const selComp = document.getElementById("prodCompanyFilter")?.value || getActiveCompId();
+    openDeduplicateProductsModal(selComp, () => fetchProducts(false));
+  });
+
   on("addProdBtn", "click", function () {
     const btn = this;
     if (btn.disabled) return;
@@ -2549,8 +2555,13 @@ function openProductImportModal(onSuccessCallback) {
 
         const brand = rowObj["brand"] || rowObj["brandname"] || null;
         const model = rowObj["model"] || rowObj["modelname"] || rowObj["spec"] || rowObj["specification"] || null;
-        const supName = rowObj["assignedsupplier"] || rowObj["suppliername"] || rowObj["supplier"] || rowObj["dealer"] || rowObj["vendor"] || rowObj["assigned_supplier"] || rowObj["legalname"] || rowObj["legal_name"] || null;
+        const rawSupName = rowObj["assignedsupplier"] || rowObj["suppliername"] || rowObj["supplier"] || rowObj["dealer"] || rowObj["vendor"] || rowObj["assigned_supplier"] || rowObj["legalname"] || rowObj["legal_name"] || null;
+        const supName = (rawSupName && !/^(unassigned|supplier\s*name|n\/a|none|-)$/i.test(String(rawSupName).trim())) ? String(rawSupName).trim() : null;
         const pricing = computeImportProductPricing(rowObj);
+        const rawMinStock = getSpreadsheetRowValue(rowObj, ["minstock", "minreorderstock", "minreorderlevel"]);
+        const parsedMinStock = (rawMinStock !== undefined && rawMinStock !== null && String(rawMinStock).trim() !== "") ? parseInt(rawMinStock, 10) : NaN;
+        const hasPkgCol = rowObj["packagingcharges"] !== undefined || rowObj["packaging"] !== undefined;
+        const unitVal = (rowObj["unitofmeasure"] || rowObj["unit"] || rowObj["uom"] || "").trim() || null;
 
         const rowIndex = parsedProducts.length;
         if (pricing.derived_from_mrp) {
@@ -2564,18 +2575,20 @@ function openProductImportModal(onSuccessCallback) {
           brand: brand ? brand.trim() : null,
           model: model ? model.trim() : null,
           serial_no: (rowObj["productserialno"] || rowObj["serialno"] || rowObj["serial"] || rowObj["serialnumber"] || "").trim() || null,
-          supplier_name: supName ? supName.trim() : null,
+          supplier_name: supName,
           hsn_sac: (rowObj["hsnsac"] || rowObj["hsnsaccode"] || rowObj["hsn"] || rowObj["hsncode"] || rowObj["sac"] || "").trim() || null,
+          unit_of_measure: unitVal,
           gst_rate: pricing.gst_rate,
           weight: parseSpreadsheetNumber(rowObj["weight"] || rowObj["weightkg"], 0) || 0,
           purchase_rate: pricing.purchase_rate,
           purchase_rate_incl_tax: pricing.purchase_rate_incl_tax,
+          packaging_charges: hasPkgCol ? (parseSpreadsheetNumber(rowObj["packagingcharges"] || rowObj["packaging"], 0) || 0) : undefined,
           transport_expenses: pricing.transport_expenses,
           selling_percentage: pricing.selling_percentage,
           selling_rate: pricing.selling_rate,
           mrp: pricing.mrp,
           current_stock: parseInt(getSpreadsheetRowValue(rowObj, ["initialstock", "currentstock", "currentstockqty", "stock", "quantity", "qty"]) || 0, 10) || 0,
-          min_stock: parseInt(getSpreadsheetRowValue(rowObj, ["minstock", "minreorderstock", "minreorderlevel"]) || 5, 10) || 5,
+          min_stock: !isNaN(parsedMinStock) ? parsedMinStock : 5,
           rack_no: (rowObj["rackno"] || rowObj["rack"] || rowObj["racklocation"] || rowObj["location"] || rowObj["bin"] || "").trim() || null
         });
       }
@@ -12508,3 +12521,230 @@ function openDeletedProductsModal(companyId = "all", onRecovered = null) {
   deletedPager.reload(1);
 }
 window.openDeletedProductsModal = openDeletedProductsModal;
+
+function openDeduplicateProductsModal(companyId = "all", onCleaned = null) {
+  document.querySelector(".dedupe-prods-modal-overlay")?.remove();
+
+  const overlay = document.createElement("div");
+  overlay.className = "modal-overlay dedupe-prods-modal-overlay";
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.55);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;";
+
+  overlay.innerHTML = `
+    <div style="background:var(--card-bg,#fff);width:100%;max-width:1020px;max-height:90vh;border-radius:14px;box-shadow:0 25px 50px -12px rgba(0,0,0,0.3);display:flex;flex-direction:column;overflow:hidden;">
+      <div style="padding:16px 20px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;background:#fffbeb;">
+        <div>
+          <h3 style="margin:0;font-size:17px;color:#92400e;">🧹 Clean Duplicate Inventory Products</h3>
+          <div style="font-size:12px;color:#78350f;">Finds duplicate active rows sharing the exact Company + Product Name + Brand + Model, preserves the original SKU & history, and safely removes the extra copy.</div>
+        </div>
+        <button type="button" id="closeDedupeModalBtn" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--text3);">&times;</button>
+      </div>
+      <div style="padding:12px 20px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:var(--bg2);">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="btn btn-sm btn-primary" id="dedupeScopeTodayBtn">🕒 Today's Duplicates (<span id="dedupeTodayCount">0</span>)</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="dedupeScopeAllBtn">📦 All Duplicates (<span id="dedupeAllCount">0</span>)</button>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--text1);cursor:pointer;">
+          <input type="checkbox" id="dedupeCopyLatestPriceChk" checked style="width:15px;height:15px;cursor:pointer;">
+          Copy newer MRP / Selling Price from duplicate to original item before removing
+        </label>
+      </div>
+      <div id="dedupeModalBody" style="flex:1;overflow-y:auto;padding:16px 20px;">
+        <div style="text-align:center;padding:32px;color:var(--text3);">⏳ Scanning inventory for duplicate products...</div>
+      </div>
+      <div style="padding:0 20px;">
+        ${buildUploadProgressPanelHtml("dedupeProgressPanel")}
+      </div>
+      <div style="padding:12px 20px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:var(--bg2);">
+        <span id="dedupeSelectionInfo" style="font-size:12.5px;font-weight:600;color:var(--text2);">Ready</span>
+        <div style="display:flex;gap:10px;">
+          <button type="button" class="btn btn-secondary" id="cancelDedupeBtn">Close</button>
+          <button type="button" class="btn btn-primary" id="confirmDedupeBtn" disabled style="background:#dc2626;border-color:#dc2626;">🧹 Clean Selected Duplicates</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  let isCleaning = false;
+  let allGroups = [];
+  let activeScope = "today";
+
+  const closeModal = () => {
+    if (isCleaning) return;
+    overlay.remove();
+  };
+  overlay.querySelector("#closeDedupeModalBtn").addEventListener("click", closeModal);
+  overlay.querySelector("#cancelDedupeBtn").addEventListener("click", closeModal);
+
+  function getScopedPairs() {
+    const pairs = [];
+    for (const g of allGroups) {
+      for (const d of (g.duplicates || [])) {
+        if (activeScope === "today" && !d.is_today_duplicate) continue;
+        pairs.push({
+          group: g,
+          canonical: g.canonical,
+          duplicate: d,
+          canonical_id: g.canonical.id,
+          duplicate_id: d.id
+        });
+      }
+    }
+    return pairs;
+  }
+
+  function renderGroupsTable() {
+    const bodyEl = overlay.querySelector("#dedupeModalBody");
+    const infoEl = overlay.querySelector("#dedupeSelectionInfo");
+    const confirmBtn = overlay.querySelector("#confirmDedupeBtn");
+    const scopedPairs = getScopedPairs();
+
+    overlay.querySelector("#dedupeScopeTodayBtn").className = activeScope === "today" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+    overlay.querySelector("#dedupeScopeAllBtn").className = activeScope === "all" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+
+    if (scopedPairs.length === 0) {
+      bodyEl.innerHTML = `<div style="text-align:center;padding:36px;color:var(--text3);">✅ No ${activeScope === "today" ? "today's upload " : ""}duplicate products found! Your catalog is clean.</div>`;
+      infoEl.textContent = "0 duplicate rows selected";
+      confirmBtn.disabled = true;
+      return;
+    }
+
+    infoEl.textContent = `${scopedPairs.length.toLocaleString('en-IN')} duplicate item(s) will be merged & removed cleanly`;
+    confirmBtn.disabled = false;
+    confirmBtn.innerHTML = `🧹 Merge & Remove ${scopedPairs.length.toLocaleString('en-IN')} Duplicate(s)`;
+
+    const previewSlice = scopedPairs.slice(0, 120);
+    bodyEl.innerHTML = `
+      ${scopedPairs.length > previewSlice.length ? `<div style="margin-bottom:10px;font-size:12px;color:#92400e;background:#fffbeb;padding:8px 12px;border-radius:6px;border:1px solid #fde68a;">Showing first ${previewSlice.length} of ${scopedPairs.length.toLocaleString('en-IN')} duplicate pairs. All ${scopedPairs.length.toLocaleString('en-IN')} pairs will be cleaned safely in batches.</div>` : ''}
+      <div class="table-container" style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+        <table class="data-table" style="font-size:12px;">
+          <thead>
+            <tr>
+              <th>Company / Product (Brand / Model)</th>
+              <th>Keep (Original)</th>
+              <th>Remove (Duplicate)</th>
+              <th>Original MRP</th>
+              <th>Duplicate MRP</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${previewSlice.map(p => `
+              <tr>
+                <td>
+                  <div style="font-weight:700;">${esc(p.group.name)}</div>
+                  <div style="font-size:11px;color:var(--text3);">${esc(p.group.company_name)}${p.group.brand || p.group.model ? ` • ${esc(p.group.brand || '—')} / ${esc(p.group.model || '—')}` : ''}</div>
+                </td>
+                <td><span class="badge badge-green">${esc(p.canonical.sku || ('#' + p.canonical.id))}</span>${p.canonical.ref_count > 0 ? ` <span style="font-size:10px;color:#2563eb;">(${p.canonical.ref_count} refs)</span>` : ''}</td>
+                <td><span class="badge badge-red">${esc(p.duplicate.sku || ('#' + p.duplicate.id))}</span></td>
+                <td>₹${parseFloat(p.canonical.mrp || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td style="font-weight:600;color:#b45309;">₹${parseFloat(p.duplicate.mrp || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  overlay.querySelector("#dedupeScopeTodayBtn").addEventListener("click", () => {
+    if (isCleaning) return;
+    activeScope = "today";
+    renderGroupsTable();
+  });
+  overlay.querySelector("#dedupeScopeAllBtn").addEventListener("click", () => {
+    if (isCleaning) return;
+    activeScope = "all";
+    renderGroupsTable();
+  });
+
+  (async () => {
+    try {
+      const compParam = (companyId && companyId !== "all") ? `&company_id=${companyId}` : "&company_id=all";
+      const res = await fetch(`${API_BASE}/inventory?action=deduplicate-products-preview${compParam}`, { headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to scan duplicates");
+      allGroups = data.groups || [];
+      overlay.querySelector("#dedupeTodayCount").textContent = String(data.today_pairs_count || 0);
+      overlay.querySelector("#dedupeAllCount").textContent = String(data.total_pairs_count || 0);
+      activeScope = (data.today_pairs_count || 0) > 0 ? "today" : "all";
+      renderGroupsTable();
+    } catch (err) {
+      overlay.querySelector("#dedupeModalBody").innerHTML = `<div style="text-align:center;padding:30px;color:#dc2626;">❌ Error scanning duplicates: ${esc(err.message)}</div>`;
+    }
+  })();
+
+  overlay.querySelector("#confirmDedupeBtn").addEventListener("click", async () => {
+    const pairs = getScopedPairs();
+    if (pairs.length === 0 || isCleaning) return;
+    const applyLatestPricing = Boolean(overlay.querySelector("#dedupeCopyLatestPriceChk")?.checked);
+    isCleaning = true;
+
+    const btn = overlay.querySelector("#confirmDedupeBtn");
+    const cancelBtn = overlay.querySelector("#cancelDedupeBtn");
+    if (cancelBtn) cancelBtn.disabled = true;
+    btn.disabled = true;
+
+    const CHUNK = 40;
+    const totalBatches = Math.ceil(pairs.length / CHUNK);
+    let processed = 0;
+    let totalRemoved = 0;
+
+    try {
+      for (let b = 0; b < totalBatches; b++) {
+        const slice = pairs.slice(b * CHUNK, (b + 1) * CHUNK);
+        const pctNow = Math.round((processed / pairs.length) * 100);
+        btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Cleaning ${pctNow}% (${processed}/${pairs.length})...`;
+        updateUploadProgressPanel(overlay, "dedupeProgressPanel", {
+          visible: true,
+          total: pairs.length,
+          uploaded: processed,
+          breakdownText: `Removed: ${totalRemoved.toLocaleString('en-IN')}`,
+          statusText: `🧹 Cleaning duplicates (${processed + 1}-${Math.min(pairs.length, processed + slice.length)} of ${pairs.length})...`,
+          detailText: `Batch ${b + 1} of ${totalBatches}`
+        });
+
+        const res = await fetch(`${API_BASE}/inventory?action=deduplicate-products-apply`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            pairs: slice.map(p => ({ canonical_id: p.canonical_id, duplicate_id: p.duplicate_id })),
+            apply_latest_pricing: applyLatestPricing
+          })
+        });
+        const d = await res.json();
+        if (!res.ok || !d.success) throw new Error(d.error || d.details || "Duplicate cleanup failed");
+        processed += slice.length;
+        totalRemoved += Number(d.removedCount || 0);
+      }
+
+      updateUploadProgressPanel(overlay, "dedupeProgressPanel", {
+        visible: true,
+        total: pairs.length,
+        uploaded: pairs.length,
+        breakdownText: `Removed: ${totalRemoved.toLocaleString('en-IN')}`,
+        statusText: "✅ Duplicate cleanup complete!",
+        detailText: "Completed"
+      });
+      showToast(`Cleaned ${totalRemoved.toLocaleString('en-IN')} duplicate product(s) cleanly!`, "success");
+      setTimeout(() => {
+        isCleaning = false;
+        overlay.remove();
+        if (typeof onCleaned === "function") onCleaned();
+      }, 400);
+    } catch (err) {
+      isCleaning = false;
+      if (cancelBtn) cancelBtn.disabled = false;
+      btn.disabled = false;
+      btn.innerHTML = "🧹 Retry Remaining Cleanup";
+      updateUploadProgressPanel(overlay, "dedupeProgressPanel", {
+        visible: true,
+        total: pairs.length,
+        uploaded: processed,
+        isError: true,
+        statusText: `❌ Error at ${processed}/${pairs.length}: ${err.message}`
+      });
+      showToast("Cleanup error: " + err.message, "error");
+    }
+  });
+}
+window.openDeduplicateProductsModal = openDeduplicateProductsModal;

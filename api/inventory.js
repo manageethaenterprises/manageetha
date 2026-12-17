@@ -17,8 +17,14 @@ const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
-const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
+const { checkAndEmitStockAlerts, safeEmitNotification } = require("../shared/notificationCenter");
 const { parseProductSearchTerms, filterAndRankProductRows } = require("../shared/inventorySearch");
+const {
+  roundCurrency,
+  parseSpreadsheetNumber,
+  parseSpreadsheetGstRate,
+  calculateRates
+} = require("../shared/inventoryPricing");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -600,48 +606,7 @@ async function getNextSkuNumber(sql, compId) {
   }
 }
 
-function calculateRates(purchase_rate, purchase_rate_incl_tax, transport_expenses, gst_rate, selling_percentage, user_selling_rate, user_mrp, packaging_charges) {
-  let prExcl = parseFloat(purchase_rate || 0);
-  let prIncl = parseFloat(purchase_rate_incl_tax || 0);
-  let gst = parseFloat(gst_rate || 0);
-  let transport = parseFloat(transport_expenses || 0);
-  let packaging = parseFloat(packaging_charges || 0);
-  let sellPct = parseFloat(selling_percentage || 0);
-
-  if (prExcl > 0) {
-    prIncl = prExcl * (1 + gst / 100);
-  } else if (prExcl <= 0 && prIncl > 0) {
-    prExcl = prIncl / (1 + gst / 100);
-  }
-
-  let finalSellingRate = (user_selling_rate !== undefined && user_selling_rate !== null && user_selling_rate !== "" && parseFloat(user_selling_rate) > 0) ? parseFloat(user_selling_rate) : null;
-  let finalMrp = (user_mrp !== undefined && user_mrp !== null && user_mrp !== "" && parseFloat(user_mrp) > 0) ? parseFloat(user_mrp) : null;
-
-  if (finalSellingRate === null || isNaN(finalSellingRate) || finalSellingRate <= 0) {
-    const baseCostExcl = prExcl + transport + packaging;
-    if (sellPct > 0) {
-      finalSellingRate = Math.round((baseCostExcl * (1 + sellPct / 100)) * 100) / 100;
-    } else {
-      finalSellingRate = Math.round(baseCostExcl * 100) / 100;
-    }
-  }
-
-  // MRP (Incl Tax) is automatically calculated on Selling Price (Excl) with relevant GST % of that product if user not entered/overridden
-  if (finalMrp === null || isNaN(finalMrp) || finalMrp <= 0) {
-    const sellExcl = finalSellingRate || 0;
-    finalMrp = Math.round((sellExcl * (1 + gst / 100)) * 100) / 100;
-  }
-
-  return {
-    purchase_rate: Math.round(prExcl * 100) / 100,
-    purchase_rate_incl_tax: Math.round(prIncl * 100) / 100,
-    transport_expenses: Math.round(transport * 100) / 100,
-    packaging_charges: Math.round(packaging * 100) / 100,
-    selling_percentage: Math.round(sellPct * 100) / 100,
-    selling_rate: Math.round((finalSellingRate || 0) * 100) / 100,
-    mrp: Math.round((finalMrp || 0) * 100) / 100
-  };
-}
+// Rate / GST helpers are imported from ../shared/inventoryPricing (roundCurrency, parseSpreadsheetNumber, parseSpreadsheetGstRate, calculateRates)
 
 function roundMoney(n) {
   return Math.round(((parseFloat(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -702,7 +667,7 @@ function computePurchaseTotals({
       i.discount_value,
       i.discount
     );
-    const gstRate = (i.gst_rate !== undefined && i.gst_rate !== null && i.gst_rate !== '') ? (parseFloat(i.gst_rate) || 0) : 18;
+    const gstRate = (i.gst_rate !== undefined && i.gst_rate !== null && String(i.gst_rate).trim() !== '') ? parseSpreadsheetGstRate(i.gst_rate, 18) : 18;
     const transport = parseFloat(i.transport_expenses || 0) || 0;
     const packaging = parseFloat(i.packaging_charges || i.packaging || 0) || 0;
     const taxable = Math.max(0, roundMoney(lineBase - discountAmount + transport + packaging));
@@ -912,10 +877,11 @@ async function ensureHsnConstraints(sql) {
 // ── Helper 1: Track and Validate HSN Codes & GST Rates (Supports Multi-Rate Flexibility) ──
 async function trackAndValidateHsn(sql, hsnCode, gstRate, description = null, options = {}) {
   if (!hsnCode || !hsnCode.toString().trim()) {
-    return { valid: true, hsnCode: null, masterGstRate: parseFloat(gstRate || 0), masterGstRates: [parseFloat(gstRate || 0)], isMismatch: false };
+    const fallbackRate = parseSpreadsheetGstRate(gstRate, 0);
+    return { valid: true, hsnCode: null, masterGstRate: fallbackRate, masterGstRates: [fallbackRate], isMismatch: false };
   }
   const cleanCode = hsnCode.toString().trim();
-  const rate = parseFloat(gstRate || 0);
+  const rate = parseSpreadsheetGstRate(gstRate, 0);
   const allowNewRate = Boolean(options.allowNewRate || options.allow_new_hsn_rates || options.allow_new_hsn_rate || options.autoAddNewRates);
 
   await ensureHsnConstraints(sql);
@@ -1017,25 +983,8 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
   const brandClean = (itemData.brand && itemData.brand.toString().trim() !== "") ? itemData.brand.toString().trim() : null;
   const supId = safeInt(itemData.supplier_id);
   const hsnClean = (itemData.hsn_sac || itemData.hsn || itemData.hsn_code || '').toString().trim() || null;
-  const gstRate = parseFloat(itemData.gst_rate || 0);
-
-  if (hsnClean) {
-    const hsnCheck = await trackAndValidateHsn(sql, hsnClean, gstRate, itemData.hsn_description || null, options);
-    if (!hsnCheck.valid) {
-      throw new Error(hsnCheck.error);
-    }
-  }
-
-  const rates = calculateRates(
-    itemData.purchase_rate || itemData.purchase_rate_excl_tax,
-    itemData.purchase_rate_incl_tax,
-    itemData.transport_expenses || itemData.transport,
-    gstRate,
-    itemData.selling_percentage || itemData.selling_pct,
-    itemData.selling_rate || itemData.selling_price,
-    itemData.mrp || itemData.mrp_incl_tax,
-    itemData.packaging_charges || itemData.packaging || 0
-  );
+  const hasExplicitGst = itemData.gst_rate !== undefined && itemData.gst_rate !== null && String(itemData.gst_rate).trim() !== "";
+  let gstRate = hasExplicitGst ? parseSpreadsheetGstRate(itemData.gst_rate, 0) : 0;
 
   let existingProd = null;
 
@@ -1068,6 +1017,34 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
     }
   }
 
+  if (!hasExplicitGst && existingProd && existingProd.gst_rate !== undefined && existingProd.gst_rate !== null) {
+    gstRate = parseSpreadsheetGstRate(existingProd.gst_rate, 0);
+  }
+
+  if (hsnClean) {
+    const hsnCheck = await trackAndValidateHsn(sql, hsnClean, gstRate, itemData.hsn_description || null, options);
+    if (!hsnCheck.valid) {
+      throw new Error(hsnCheck.error);
+    }
+  }
+
+  const rawSellInput = itemData.selling_rate ?? itemData.selling_price ?? itemData.selling_price_excl_tax;
+  const rawMrpInput = itemData.mrp ?? itemData.mrp_incl_tax;
+  const parsedMrpVal = parseSpreadsheetNumber(rawMrpInput, 0);
+  const preferMrpExcl = options.mode === 'inventory_upload' && parsedMrpVal > 0;
+
+  const rates = calculateRates(
+    itemData.purchase_rate ?? itemData.purchase_rate_excl_tax,
+    itemData.purchase_rate_incl_tax,
+    itemData.transport_expenses ?? itemData.transport,
+    gstRate,
+    itemData.selling_percentage ?? itemData.selling_pct,
+    rawSellInput,
+    rawMrpInput,
+    itemData.packaging_charges ?? itemData.packaging ?? 0,
+    { preferMrpExcl }
+  );
+
   const uploadedQty = (itemData.current_stock !== undefined) ? parseInt(itemData.current_stock, 10) :
     (itemData.quantity !== undefined ? parseInt(itemData.quantity, 10) :
       (itemData.initial_stock !== undefined ? parseInt(itemData.initial_stock, 10) : 0));
@@ -1090,7 +1067,7 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
         model = COALESCE(${modelClean}, model),
         hsn_sac = COALESCE(${hsnClean}, hsn_sac),
         unit_of_measure = COALESCE(${itemData.unit_of_measure || null}, unit_of_measure),
-        gst_rate = COALESCE(${gstRate > 0 ? gstRate : null}, gst_rate),
+        gst_rate = COALESCE(${hasExplicitGst ? gstRate : (gstRate > 0 ? gstRate : null)}, gst_rate),
         purchase_rate = COALESCE(${rates.purchase_rate > 0 ? rates.purchase_rate : null}, purchase_rate),
         purchase_rate_incl_tax = COALESCE(${rates.purchase_rate_incl_tax > 0 ? rates.purchase_rate_incl_tax : null}, purchase_rate_incl_tax),
         transport_expenses = COALESCE(${rates.transport_expenses >= 0 ? rates.transport_expenses : null}, transport_expenses),
@@ -2817,7 +2794,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           model = ${model || null},
           hsn_sac = ${hsn_sac || null},
           unit_of_measure = ${unit_of_measure || 'NOS'},
-          gst_rate = ${gst_rate !== undefined ? parseFloat(gst_rate) : 0},
+          gst_rate = ${gst_rate !== undefined && gst_rate !== null && String(gst_rate).trim() !== '' ? parseSpreadsheetGstRate(gst_rate, 0) : 0},
           purchase_rate = ${rates.purchase_rate},
           purchase_rate_incl_tax = ${rates.purchase_rate_incl_tax},
           transport_expenses = ${rates.transport_expenses},
@@ -3146,7 +3123,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           serial_tracking, warranty_duration, sync_suppliers_across_branches
         ) VALUES (
           ${compId}, ${finalSku}, ${name}, ${brand || null}, ${model || null}, ${hsn_sac || null},
-          ${unit_of_measure || 'NOS'}, ${gst_rate ? parseFloat(gst_rate) : 0},
+          ${unit_of_measure || 'NOS'}, ${gst_rate !== undefined && gst_rate !== null && String(gst_rate).trim() !== '' ? parseSpreadsheetGstRate(gst_rate, 0) : 0},
           ${rates.purchase_rate}, ${rates.purchase_rate_incl_tax}, ${rates.transport_expenses}, ${rates.selling_percentage},
           ${rates.selling_rate}, ${rates.mrp}, ${current_stock ? parseInt(current_stock, 10) : 0},
           ${min_stock ? parseInt(min_stock, 10) : 5}, ${rack_no || null}, ${weight ? parseFloat(weight) : 0}, ${serial_no ? serial_no.toString().trim() : null}, ${supId},
@@ -3212,7 +3189,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         for (const p of products) {
           const hsnClean = (p.hsn_sac || p.hsn || p.hsn_code || '').toString().trim();
           if (!hsnClean) continue;
-          const pRate = parseFloat(p.gst_rate || 0);
+          const pRate = parseSpreadsheetGstRate(p.gst_rate, 0);
           const hsnCheck = await trackAndValidateHsn(sql, hsnClean, pRate, p.hsn_description || null, { allowNewRate: false });
           if (!hsnCheck.valid && hsnCheck.isMismatch) {
             const key = `${hsnClean.toLowerCase()}__${pRate}`;

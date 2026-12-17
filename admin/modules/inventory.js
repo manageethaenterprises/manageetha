@@ -1029,7 +1029,7 @@ async function loadProductsSubTab() {
 
   function autoCalcFormRates() {
     const prExcl = parseFloat(document.getElementById("pPurRate")?.value || 0);
-    const gst = parseFloat(document.getElementById("pGst")?.value || 0);
+    const gst = parseSpreadsheetGstRate(document.getElementById("pGst")?.value, 0);
     let prIncl = parseFloat(document.getElementById("pPurRateIncl")?.value || 0);
     const transport = parseFloat(document.getElementById("pTransportExp")?.value || 0);
     const sellPct = parseFloat(document.getElementById("pSellingPct")?.value || 0);
@@ -1061,6 +1061,11 @@ async function loadProductsSubTab() {
     if (activeId === "pMrp") {
       if (mrpEl) {
         mrpEl.dataset.userOverridden = mrpEl.value.trim() !== "" ? "true" : "false";
+        const enteredMrp = parseSpreadsheetNumber(mrpEl.value, 0);
+        const sellRateEl = document.getElementById("pSellRate");
+        if (enteredMrp > 0 && sellRateEl && (!finalSellingExcl || finalSellingExcl <= 0)) {
+          sellRateEl.value = Math.round((enteredMrp / (1 + gst / 100)) * 100) / 100;
+        }
       }
     }
 
@@ -1948,6 +1953,129 @@ async function loadProductsSubTab() {
   fetchProducts();
 }
 
+// ── Spreadsheet Numeric, GST Rate (18 / 18% / 0.18), & Reverse-MRP Pricing Helpers ──
+function roundInvCurrency(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+function parseSpreadsheetNumber(val, defaultVal = 0) {
+  if (val === undefined || val === null) return defaultVal;
+  if (typeof val === "number") return Number.isFinite(val) ? val : defaultVal;
+  const rawStr = String(val).trim();
+  if (rawStr === "") return defaultVal;
+  const cleaned = rawStr.replace(/[₹$€£,\s]/g, "").replace(/%$/, "").trim();
+  if (cleaned === "") return defaultVal;
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : defaultVal;
+}
+
+function parseSpreadsheetGstRate(rawVal, defaultRate = 18) {
+  if (rawVal === undefined || rawVal === null) return defaultRate;
+  const rawStr = String(rawVal).trim();
+  if (rawStr === "") return defaultRate;
+  const hasPercent = rawStr.includes("%");
+  const cleaned = rawStr.replace(/,/g, "");
+  const match = cleaned.match(/-?\d+(?:\.\d+)?/);
+  if (!match) return defaultRate;
+  let num = parseFloat(match[0]);
+  if (!Number.isFinite(num) || num < 0) return defaultRate;
+  if (!hasPercent && num > 0 && num < 1) {
+    num = num * 100;
+  }
+  return roundInvCurrency(num);
+}
+
+function getSpreadsheetRowValue(rowObj, keys) {
+  if (!rowObj || typeof rowObj !== "object") return "";
+  for (const k of keys) {
+    if (Object.prototype.hasOwnProperty.call(rowObj, k)) {
+      const val = rowObj[k];
+      if (val !== undefined && val !== null && String(val).trim() !== "") {
+        return val;
+      }
+    }
+  }
+  return "";
+}
+
+function computeImportProductPricing(rowObj) {
+  const gstRaw = getSpreadsheetRowValue(rowObj, [
+    "gstrate", "gstpercentage", "gstpct", "gst", "taxrate", "tax"
+  ]);
+  const gstRate = parseSpreadsheetGstRate(gstRaw, 18);
+
+  let purRateExcl = parseSpreadsheetNumber(
+    getSpreadsheetRowValue(rowObj, [
+      "purchaserateexcltax", "purchaserateexcl", "purchaserate", "purchase_rate", "purrate", "cost"
+    ]),
+    0
+  );
+  let purRateIncl = parseSpreadsheetNumber(
+    getSpreadsheetRowValue(rowObj, [
+      "purchaserateincltax", "purchaserateincl", "purchaseincl", "purrateincl"
+    ]),
+    0
+  );
+  if (purRateExcl <= 0 && purRateIncl > 0) {
+    purRateExcl = roundInvCurrency(purRateIncl / (1 + gstRate / 100));
+  } else if (purRateIncl <= 0 && purRateExcl > 0) {
+    purRateIncl = roundInvCurrency(purRateExcl * (1 + gstRate / 100));
+  }
+
+  const transportExp = parseSpreadsheetNumber(
+    getSpreadsheetRowValue(rowObj, ["transportexpenses", "transport_expenses", "transport", "freight"]),
+    0
+  );
+  const sellPct = parseSpreadsheetNumber(
+    getSpreadsheetRowValue(rowObj, ["sellingpercentage", "selling_percentage", "sellingpct", "margin"]),
+    0
+  );
+
+  let sellRateExcl = parseSpreadsheetNumber(
+    getSpreadsheetRowValue(rowObj, [
+      "sellingpriceexcltax", "sellingpricemrpexcltax", "sellingpriceexcl",
+      "sellingprice", "sellingrate", "saleprice"
+    ]),
+    0
+  );
+  let mrpIncl = parseSpreadsheetNumber(
+    getSpreadsheetRowValue(rowObj, [
+      "mrpincltax", "mrpincl", "mrp", "mrprs", "mrpincludingtax",
+      "sellingpriceincltax", "sellingpriceincl", "salepriceincltax"
+    ]),
+    0
+  );
+
+  let derivedFromMrp = false;
+  if (mrpIncl > 0) {
+    sellRateExcl = roundInvCurrency(mrpIncl / (1 + gstRate / 100));
+    mrpIncl = roundInvCurrency(mrpIncl);
+    derivedFromMrp = true;
+  } else if (sellRateExcl > 0) {
+    sellRateExcl = roundInvCurrency(sellRateExcl);
+    mrpIncl = roundInvCurrency(sellRateExcl * (1 + gstRate / 100));
+  } else if (purRateExcl > 0) {
+    const baseCostExcl = purRateExcl + transportExp;
+    sellRateExcl = sellPct > 0
+      ? roundInvCurrency(baseCostExcl * (1 + sellPct / 100))
+      : roundInvCurrency(baseCostExcl);
+    mrpIncl = roundInvCurrency(sellRateExcl * (1 + gstRate / 100));
+  }
+
+  return {
+    gst_rate: gstRate,
+    purchase_rate: roundInvCurrency(purRateExcl),
+    purchase_rate_incl_tax: roundInvCurrency(purRateIncl),
+    transport_expenses: roundInvCurrency(transportExp),
+    selling_percentage: roundInvCurrency(sellPct),
+    selling_rate: roundInvCurrency(sellRateExcl),
+    mrp: roundInvCurrency(mrpIncl),
+    derived_from_mrp: derivedFromMrp
+  };
+}
+
 // ── Universal Spreadsheet (Excel .xlsx/.xls & CSV) Parser Helper ──
 async function parseSpreadsheetFile(file) {
   if (typeof window.validateSafeUploadFile === "function") {
@@ -2156,7 +2284,8 @@ function openProductImportModal(onSuccessCallback) {
       <div style="background:var(--bg-card, #f8fafc);padding:12px 16px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;font-size:12.5px;color:var(--text2);line-height:1.4;">
         Upload a product catalog spreadsheet file (<strong>.xlsx</strong>, <strong>.xls</strong>, or <strong>.csv</strong>). Products are mapped by <strong>Product Name</strong> and <strong>Model</strong> to update existing stock or create new items automatically.<br>
         <span style="font-size:11.5px;color:var(--text2);display:inline-block;margin-top:3px;">
-          💡 <strong>Multi-Supplier Sourcing:</strong> You can link multiple vendors by separating supplier names with semicolons (e.g. <code>Redland Spares; Sonalika OEM</code>) or by including multiple rows with the same product name & model.
+          💡 <strong>Multi-Supplier Sourcing:</strong> You can link multiple vendors by separating supplier names with semicolons (e.g. <code>Redland Spares; Sonalika OEM</code>) or by including multiple rows with the same product name & model.<br>
+          🧮 <strong>Auto MRP → Selling Price (Excl Tax):</strong> If your sheet includes <strong>MRP Incl Tax</strong>, the system automatically reduces the GST (supports <code>18</code> or <code>18%</code>) to update <strong>Selling Price Excl Tax</strong> — even if the Selling Price Excl Tax column is empty or omitted.
         </span>
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-xs btn-outline" id="dlModalTemplateBtn">📄 Download Sample CSV Template</button>
@@ -2234,6 +2363,7 @@ function openProductImportModal(onSuccessCallback) {
   const fileTitle = overlay.querySelector("#csvFileTitle");
   const fileName = overlay.querySelector("#csvFileName");
   let parsedProducts = [];
+  let mrpDerivedRows = new Set();
 
   fileInp.addEventListener("change", async (e) => {
     const file = e.target.files[0];
@@ -2249,6 +2379,7 @@ function openProductImportModal(onSuccessCallback) {
     try {
       const { headers, rows } = await parseSpreadsheetFile(file);
       parsedProducts = [];
+      mrpDerivedRows = new Set();
 
       for (const { rowObj, rawCols } of rows) {
         const prodName = rowObj["productname"] || rowObj["name"] || rowObj["product_name"] || rowObj["item"] || rowObj["itemname"] || rowObj["itemdescription"] || rowObj["description"] || rawCols[1] || rawCols[0];
@@ -2257,25 +2388,11 @@ function openProductImportModal(onSuccessCallback) {
         const brand = rowObj["brand"] || rowObj["brandname"] || null;
         const model = rowObj["model"] || rowObj["modelname"] || rowObj["spec"] || rowObj["specification"] || null;
         const supName = rowObj["assignedsupplier"] || rowObj["suppliername"] || rowObj["supplier"] || rowObj["dealer"] || rowObj["vendor"] || rowObj["assigned_supplier"] || rowObj["legalname"] || rowObj["legal_name"] || null;
-        const gstRate = parseFloat(rowObj["gstrate"] || rowObj["gst"] || rowObj["gstpct"] || rowObj["tax"] || 18);
-        const purRateExcl = parseFloat(rowObj["purchaserateexcltax"] || rowObj["purchaserateexcl"] || rowObj["purchaserate"] || rowObj["purchase_rate"] || rowObj["purrate"] || rowObj["cost"] || 0);
-        let purRateIncl = parseFloat(rowObj["purchaserateincltax"] || rowObj["purchaserateincl"] || 0);
-        if (!purRateIncl && purRateExcl > 0) {
-          purRateIncl = Math.round(purRateExcl * (1 + (isNaN(gstRate) ? 18 : gstRate) / 100) * 100) / 100;
-        }
+        const pricing = computeImportProductPricing(rowObj);
 
-        const transportExp = parseFloat(rowObj["transportexpenses"] || rowObj["transport_expenses"] || rowObj["transport"] || rowObj["freight"] || 0);
-        const sellPct = parseFloat(rowObj["sellingpercentage"] || rowObj["selling_percentage"] || rowObj["sellingpct"] || rowObj["margin"] || 0);
-        
-        let sellRateExcl = parseFloat(rowObj["sellingpriceexcltax"] || rowObj["sellingpricemrpexcltax"] || rowObj["sellingpriceexcl"] || rowObj["sellingprice"] || rowObj["sellingrate"] || rowObj["saleprice"] || 0);
-        if (!sellRateExcl && purRateExcl > 0) {
-          const baseCostExcl = purRateExcl + (isNaN(transportExp) ? 0 : transportExp);
-          sellRateExcl = sellPct > 0 ? Math.round((baseCostExcl * (1 + sellPct / 100)) * 100) / 100 : Math.round(baseCostExcl * 100) / 100;
-        }
-
-        let mrpIncl = parseFloat(rowObj["mrpincltax"] || rowObj["mrpincl"] || rowObj["mrp"] || 0);
-        if (!mrpIncl && sellRateExcl > 0) {
-          mrpIncl = Math.round(sellRateExcl * (1 + (isNaN(gstRate) ? 18 : gstRate) / 100) * 100) / 100;
+        const rowIndex = parsedProducts.length;
+        if (pricing.derived_from_mrp) {
+          mrpDerivedRows.add(rowIndex);
         }
 
         parsedProducts.push({
@@ -2287,16 +2404,16 @@ function openProductImportModal(onSuccessCallback) {
           serial_no: (rowObj["productserialno"] || rowObj["serialno"] || rowObj["serial"] || rowObj["serialnumber"] || "").trim() || null,
           supplier_name: supName ? supName.trim() : null,
           hsn_sac: (rowObj["hsnsac"] || rowObj["hsn"] || rowObj["hsncode"] || rowObj["sac"] || "").trim() || null,
-          gst_rate: isNaN(gstRate) ? 18 : gstRate,
-          weight: parseFloat(rowObj["weight"] || rowObj["weightkg"] || 0) || 0,
-          purchase_rate: isNaN(purRateExcl) ? 0 : purRateExcl,
-          purchase_rate_incl_tax: isNaN(purRateIncl) ? 0 : purRateIncl,
-          transport_expenses: isNaN(transportExp) ? 0 : transportExp,
-          selling_percentage: isNaN(sellPct) ? 0 : sellPct,
-          selling_rate: isNaN(sellRateExcl) ? 0 : sellRateExcl,
-          mrp: isNaN(mrpIncl) ? 0 : mrpIncl,
-          current_stock: parseInt(rowObj["initialstock"] || rowObj["currentstock"] || rowObj["stock"] || rowObj["quantity"] || rowObj["qty"] || 0, 10) || 0,
-          min_stock: parseInt(rowObj["minstock"] || rowObj["minreorderstock"] || 5, 10) || 5,
+          gst_rate: pricing.gst_rate,
+          weight: parseSpreadsheetNumber(rowObj["weight"] || rowObj["weightkg"], 0) || 0,
+          purchase_rate: pricing.purchase_rate,
+          purchase_rate_incl_tax: pricing.purchase_rate_incl_tax,
+          transport_expenses: pricing.transport_expenses,
+          selling_percentage: pricing.selling_percentage,
+          selling_rate: pricing.selling_rate,
+          mrp: pricing.mrp,
+          current_stock: parseInt(getSpreadsheetRowValue(rowObj, ["initialstock", "currentstock", "stock", "quantity", "qty"]) || 0, 10) || 0,
+          min_stock: parseInt(getSpreadsheetRowValue(rowObj, ["minstock", "minreorderstock"]) || 5, 10) || 5,
           rack_no: (rowObj["rackno"] || rowObj["rack"] || rowObj["location"] || rowObj["bin"] || "").trim() || null
         });
       }
@@ -2345,7 +2462,10 @@ function openProductImportModal(onSuccessCallback) {
           </td>
           <td>${formatCurrency(p.transport_expenses || 0)}</td>
           <td><span class="badge badge-outline">${p.selling_percentage || 0}%</span></td>
-          <td style="font-weight:600;color:var(--text1);">${formatCurrency(p.selling_rate)}</td>
+          <td style="font-weight:600;color:var(--text1);">
+            <div>${formatCurrency(p.selling_rate)}</div>
+            ${mrpDerivedRows.has(idx) ? `<div style="font-size:10px;color:#0ea5e9;font-weight:600;">↓ From MRP (-${p.gst_rate}% GST)</div>` : ''}
+          </td>
           <td style="font-weight:600;color:var(--success);">${formatCurrency(p.mrp)}</td>
           <td><span class="badge badge-success">${p.current_stock} NOS</span></td>
           <td>${esc(p.rack_no || '—')}</td>
@@ -7781,14 +7901,14 @@ function openPurchaseImportModal(onSuccessCallback) {
           model: rowObj["model"] || rowObj["modelname"] || null,
           serial_no: rowObj["productserialno"] || rowObj["serialno"] || rowObj["serial"] || null,
           hsn_sac: rowObj["hsncode"] || rowObj["hsn"] || rowObj["hsnsac"] || null,
-          weight: parseFloat(rowObj["weight"] || rowObj["weightkg"] || 0) || 0,
+          weight: parseSpreadsheetNumber(rowObj["weight"] || rowObj["weightkg"], 0) || 0,
           unit_of_measure: rowObj["unit"] || "NOS",
-          gst_rate: parseFloat(rowObj["gstrate"] || rowObj["gst"] || rowObj["gstpct"] || 18) || 18,
-          purchase_rate: parseFloat(rowObj["purchaserateexcl"] || rowObj["purchaserate"] || rowObj["rate"] || 0) || 0,
+          gst_rate: parseSpreadsheetGstRate(getSpreadsheetRowValue(rowObj, ["gstrate", "gstpercentage", "gstpct", "gst", "taxrate", "tax"]), 18),
+          purchase_rate: parseSpreadsheetNumber(rowObj["purchaserateexcl"] || rowObj["purchaserate"] || rowObj["rate"], 0) || 0,
           quantity: parseInt(rowObj["quantity"] || rowObj["qty"] || 1, 10) || 1,
-          packaging_charges: parseFloat(rowObj["packagingcharges"] || rowObj["packaging"] || 0) || 0,
-          transport_expenses: parseFloat(rowObj["transportexp"] || rowObj["transport"] || 0) || 0,
-          selling_price: parseFloat(rowObj["sellingprice"] || rowObj["mrp"] || 0) || 0
+          packaging_charges: parseSpreadsheetNumber(rowObj["packagingcharges"] || rowObj["packaging"], 0) || 0,
+          transport_expenses: parseSpreadsheetNumber(rowObj["transportexp"] || rowObj["transport"], 0) || 0,
+          selling_price: parseSpreadsheetNumber(rowObj["sellingprice"] || rowObj["mrp"], 0) || 0
         });
       }
 

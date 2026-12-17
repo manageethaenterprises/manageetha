@@ -842,7 +842,27 @@ async function handleNotifications(req, res) {
 
     else if (action === "save-preferences") {
       if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+      const roleLower = String(user.role || "").toLowerCase();
       const b = req.body || {};
+      const soundEnabled = b.sound_enabled !== false;
+
+      if (roleLower !== "superadmin") {
+        // Non-superadmin users may toggle bell sound only; full Web & Priority Preferences remain Superadmin-only
+        await sql`
+          INSERT INTO user_notification_preferences (user_id, sound_enabled, updated_at)
+          VALUES (${user.id}, ${soundEnabled}, NOW())
+          ON CONFLICT (user_id) DO UPDATE SET
+            sound_enabled = EXCLUDED.sound_enabled,
+            updated_at = NOW()
+        `;
+        const curRows = await sql`SELECT * FROM user_notification_preferences WHERE user_id = ${user.id} LIMIT 1`;
+        return res.status(200).json({
+          success: true,
+          message: "Alert sound preference updated",
+          preferences: parseUserPrefsRow(curRows[0] || { sound_enabled: soundEnabled })
+        });
+      }
+
       const minPush = ["critical", "high", "medium", "low", "off"].includes(String(b.min_web_push_priority || "").toLowerCase())
         ? String(b.min_web_push_priority).toLowerCase()
         : "high";
@@ -850,7 +870,6 @@ async function handleNotifications(req, res) {
         ? String(b.min_toast_priority).toLowerCase()
         : "high";
       const webPushEnabled = b.web_push_enabled !== false;
-      const soundEnabled = b.sound_enabled !== false;
       const defaultSort = String(b.default_sort || "").toLowerCase() === "latest" ? "latest" : "priority";
       const mutedModules = safeJsonArray(b.muted_modules).filter((m) => VALID_MODULES.has(m));
       const mutedPriorities = safeJsonArray(b.muted_priorities).filter((p) => ["low", "medium", "high"].includes(p)); // critical cannot be permanently silenced
@@ -936,8 +955,8 @@ async function handleNotifications(req, res) {
     else if (action === "broadcast") {
       if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
       const roleLower = String(user.role || "").toLowerCase();
-      if (roleLower !== "superadmin" && roleLower !== "storeadmin") {
-        return res.status(403).json({ error: "Only Superadmin and Storeadmin can send broadcast announcements" });
+      if (roleLower !== "superadmin") {
+        return res.status(403).json({ error: "Only Superadmin can send broadcast announcements" });
       }
 
       const b = req.body || {};

@@ -49,12 +49,12 @@
 
     const u = window.currentUser || {};
     const roleLower = String(u.role || "").toLowerCase();
-    const canBroadcast = roleLower === "superadmin" || roleLower === "storeadmin";
+    const isSuper = roleLower === "superadmin";
 
     if (window._openNotifSubtab && ["feed", "prefs", "broadcast"].includes(window._openNotifSubtab)) {
-      activeSubTab = window._openNotifSubtab;
+      activeSubTab = isSuper ? window._openNotifSubtab : "feed";
       delete window._openNotifSubtab;
-    } else if (activeSubTab === "broadcast" && !canBroadcast) {
+    } else if (!isSuper && activeSubTab !== "feed") {
       activeSubTab = "feed";
     }
 
@@ -79,18 +79,22 @@
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               ${permBadge}
-              <button type="button" class="btn btn-xs" id="notifHdrTestBtn" data-no-auto-loading="true" style="background:rgba(255,255,255,0.18);color:#fff;border:1px solid rgba(255,255,255,0.32);padding:5px 11px;border-radius:8px;font-weight:700;">
-                🔔 Send Test Alert
-              </button>
+              ${isSuper ? `
+                <button type="button" class="btn btn-xs" id="notifHdrTestBtn" data-no-auto-loading="true" style="background:rgba(255,255,255,0.18);color:#fff;border:1px solid rgba(255,255,255,0.32);padding:5px 11px;border-radius:8px;font-weight:700;">
+                  🔔 Send Test Alert
+                </button>
+              ` : ""}
             </div>
           </div>
         </div>
 
-        <div class="sub-tabs-bar" id="notifCenterSubTabs">
-          <button type="button" class="sub-tab ${activeSubTab === "feed" ? "active" : ""}" data-nsub="feed">📥 Notifications Feed</button>
-          <button type="button" class="sub-tab ${activeSubTab === "prefs" ? "active" : ""}" data-nsub="prefs">⚙️ Web &amp; Priority Preferences</button>
-          ${canBroadcast ? `<button type="button" class="sub-tab ${activeSubTab === "broadcast" ? "active" : ""}" data-nsub="broadcast">📣 Send Announcement</button>` : ""}
-        </div>
+        ${isSuper ? `
+          <div class="sub-tabs-bar" id="notifCenterSubTabs">
+            <button type="button" class="sub-tab ${activeSubTab === "feed" ? "active" : ""}" data-nsub="feed">📥 Notifications Feed</button>
+            <button type="button" class="sub-tab ${activeSubTab === "prefs" ? "active" : ""}" data-nsub="prefs">⚙️ Web &amp; Priority Preferences</button>
+            <button type="button" class="sub-tab ${activeSubTab === "broadcast" ? "active" : ""}" data-nsub="broadcast">📣 Send Announcement</button>
+          </div>
+        ` : ""}
 
         <div class="sub-content-area" id="notifCenterContent" style="padding:20px;"></div>
       </div>
@@ -130,9 +134,9 @@
     });
 
     const host = document.getElementById("notifCenterContent");
-    if (activeSubTab === "prefs") {
+    if (activeSubTab === "prefs" && isSuper) {
       await loadPrefsSubTab(host);
-    } else if (activeSubTab === "broadcast" && canBroadcast) {
+    } else if (activeSubTab === "broadcast" && isSuper) {
       await loadBroadcastSubTab(host);
     } else {
       await loadFeedSubTab(host);
@@ -235,7 +239,7 @@
 
       <!-- PAGINATED TABLE -->
       <div class="table-container">
-        <table class="data-table">
+        <table class="data-table notif-center-table">
           <thead>
             <tr>
               <th style="width:110px;">Priority</th>
@@ -301,25 +305,25 @@
 
         return `
           <tr style="border-left:4px solid ${leftBorder};${unreadStyle}">
-            <td>
+            <td data-label="Priority">
               <span class="notif-prio-badge prio-${esc(prio)}">${esc(PRIO_ICON[prio] || "🔵")} ${esc(PRIO_LABEL[prio] || prio)}</span>
               ${!n.is_read ? `<div style="font-size:10px;color:var(--primary);font-weight:700;margin-top:4px;">● Unread</div>` : `<div style="font-size:10px;color:var(--text3);margin-top:4px;">Read</div>`}
             </td>
-            <td>
+            <td data-label="Module">
               <span class="notif-mod-tag" style="display:inline-block;padding:3px 8px;font-size:11px;">${esc(MOD_MAP[mod] || mod)}</span>
               ${n.company_name ? `<div style="font-size:11px;color:var(--text3);margin-top:4px;">${esc(n.company_name)}</div>` : ""}
             </td>
-            <td>
+            <td data-label="Details" class="notif-detail-cell">
               <div style="font-size:13px;font-weight:700;color:var(--text1);margin-bottom:3px;">
                 ${esc((n.icon || PRIO_ICON[prio] || "🔔") + " " + (n.title || "Notification"))}
               </div>
               <div style="font-size:12px;color:var(--text2);line-height:1.45;">${esc(n.message || "")}</div>
             </td>
-            <td style="font-size:11.5px;color:var(--text2);">
+            <td data-label="Time / Source" style="font-size:11.5px;color:var(--text2);">
               <div>${esc(formatNotifDateTime(n.created_at))}</div>
               ${n.actor_name ? `<div style="font-size:11px;color:var(--text3);margin-top:3px;">By: <strong>${esc(n.actor_name)}</strong></div>` : ""}
             </td>
-            <td>
+            <td data-label="Actions">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${n.target_route && n.target_route !== "gen_notifications" ? `
                   <button type="button" class="btn btn-primary btn-xs nc-open-btn" data-id="${n.id}" data-route="${esc(n.target_route)}" data-comp="${esc(n.company_id || "")}">Open →</button>

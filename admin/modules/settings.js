@@ -143,16 +143,18 @@ function loadProfileSubTab() {
         <button type="button" class="btn btn-outline btn-sm" id="btnGoToPasswordReset" style="width:100%;margin-top:20px;display:flex;align-items:center;justify-content:center;gap:6px;">
           <span>🔐</span> Change Password with OTP
         </button>
-        <button type="button" class="btn btn-outline btn-sm" id="btnGoToNotifPrefs" style="width:100%;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:6px;">
-          <span>🔔</span> Web &amp; Priority Notifications
-        </button>
+        ${u.role === "superadmin" ? `
+          <button type="button" class="btn btn-outline btn-sm" id="btnGoToNotifPrefs" style="width:100%;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:6px;">
+            <span>🔔</span> Web &amp; Priority Notifications
+          </button>
+        ` : ""}
       </div>
 
       <!-- RIGHT: Profile Edit Form -->
       <div class="card" style="padding:24px;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;">
         <div style="border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:20px;">
           <h4 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">✏️ Edit Profile Details</h4>
-          <div style="font-size:12px;color:var(--text3);margin-top:2px;">Update your personal contact details, email address, and notification preferences.</div>
+          <div style="font-size:12px;color:var(--text3);margin-top:2px;">${u.role === "superadmin" ? "Update your personal contact details, email address, and notification preferences." : "Update your personal contact details and email address."}</div>
         </div>
 
         <form id="profileUpdateForm">

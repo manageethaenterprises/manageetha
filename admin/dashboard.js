@@ -1746,7 +1746,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261217_v8";
+const ERP_MODULE_VERSION = "20261217_v9";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -3634,7 +3634,7 @@ window.ErpNotifications = (function () {
       return true;
     });
 
-    const isSuperOrStore = ["superadmin", "storeadmin"].includes(String(window.currentUser?.role || "").toLowerCase());
+    const isSuper = String(window.currentUser?.role || "").toLowerCase() === "superadmin";
 
     drawer.innerHTML = `
       <div class="notif-drawer-header">
@@ -3719,10 +3719,10 @@ window.ErpNotifications = (function () {
 
       <div class="notif-drawer-footer">
         <button type="button" class="btn btn-primary btn-xs" id="notifOpenCenterBtn" data-no-auto-loading="true" style="padding:6px 12px;font-size:11.5px;">
-          📋 View All &amp; Preferences →
+          ${isSuper ? "📋 View All &amp; Preferences →" : "📋 View All Notifications →"}
         </button>
         <div style="display:flex;gap:6px;">
-          ${isSuperOrStore ? `<button type="button" class="notif-icon-action" id="notifQuickBroadcastBtn" data-no-auto-loading="true">📣 Broadcast</button>` : ""}
+          ${isSuper ? `<button type="button" class="notif-icon-action" id="notifQuickBroadcastBtn" data-no-auto-loading="true">📣 Broadcast</button>` : ""}
           <button type="button" class="notif-icon-action" id="notifClearReadBtn" data-no-auto-loading="true">🧹 Clear Read</button>
         </div>
       </div>

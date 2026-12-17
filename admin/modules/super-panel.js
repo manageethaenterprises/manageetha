@@ -4953,22 +4953,19 @@ async function renderAuditLogsPage(container) {
         </div>
       </div>
 
-      <div class="table-container">
-        <table class="data-table">
+      <div class="table-container" style="overflow-x:auto;">
+        <table class="data-table audit-logs-table">
           <thead>
             <tr>
-              <th>Modified Date (IST)</th>
-              <th>Modified By (Actor)</th>
-              <th>Module</th>
-              <th>Entity / Table</th>
-              <th>Action</th>
-              <th>Record IDs</th>
+              <th>Modified Date &amp; Actor</th>
+              <th>Module &amp; Entity</th>
+              <th>Action &amp; Record IDs</th>
               <th>Summary &amp; IP</th>
               <th style="text-align:center;">Inspect</th>
             </tr>
           </thead>
           <tbody id="saAuditLogsTableBody">
-            <tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">Loading audit trail...</td></tr>
+            <tr><td colspan="5" style="text-align:center;padding:24px;color:var(--text3);">Loading audit trail...</td></tr>
           </tbody>
         </table>
       </div>
@@ -5062,7 +5059,7 @@ async function renderAuditLogsPage(container) {
     paginationContainer: "saAuditLogsPagination",
     infoContainer: "saAuditLogsInfo",
     pageSize: 10,
-    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No audit entries found for the selected filters.</td></tr>`,
+    emptyHtml: `<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--text3);">No audit entries found for the selected filters.</td></tr>`,
     fetchPage: async (page, limit, signal) => {
       const compId = selectedCompanyId || "all";
       const modVal = document.getElementById("saAuditModuleSel")?.value || "all";
@@ -5096,22 +5093,35 @@ async function renderAuditLogsPage(container) {
           idListStr = parsedIds.slice(0, 6).map(x => `#${x}`).join(", ") + (parsedIds.length > 6 ? ` (+${parsedIds.length - 6})` : "");
         }
       } catch (_) {}
+      const istDtStr = window.formatIstAuditDateTime
+        ? window.formatIstAuditDateTime(r.created_at || r.modified_at)
+        : (r.created_at || "—");
       return `
         <tr>
-          <td style="font-size:11.5px;white-space:nowrap;">${esc(window.formatIstAuditDateTime ? window.formatIstAuditDateTime(r.created_at || r.modified_at) : (r.created_at || "—"))}</td>
-          <td>
-            <div style="font-weight:700;color:var(--primary);font-size:12px;">${esc(r.modified_by_name || r.username || "system")}</div>
-            ${r.company_name ? `<div style="font-size:10.5px;color:var(--text3);">${esc(r.company_name)}</div>` : ""}
+          <td data-label="Date &amp; Actor">
+            <div class="audit-actor-meta">
+              <div style="font-weight:700;color:var(--primary);font-size:12.5px;">${esc(r.modified_by_name || r.username || "system")}</div>
+              <div style="font-size:11px;color:var(--text2);white-space:nowrap;">${esc(istDtStr)}</div>
+              ${r.company_name ? `<div style="font-size:10.5px;color:var(--text3);">${esc(r.company_name)}</div>` : ""}
+            </div>
           </td>
-          <td><span class="badge badge-outline">${esc((r.module || "core").toUpperCase())}</span></td>
-          <td style="font-family:monospace;font-size:11.5px;font-weight:600;">${esc(r.entity || "—")}</td>
-          <td><span class="badge badge-info" style="font-size:11px;">${esc(r.action || "UPDATE")}</span></td>
-          <td style="font-family:monospace;font-size:11.5px;">${esc(idListStr)}</td>
-          <td style="font-size:11.5px;max-width:240px;">
-            <div>${esc(r.reason || "—")}</div>
-            <div style="font-size:10.5px;color:var(--text3);font-family:monospace;">IP: ${esc(r.ip_address || "—")}</div>
+          <td data-label="Module &amp; Entity">
+            <div class="audit-mod-meta">
+              <span class="badge badge-outline" style="font-size:10.5px;">${esc((r.module || "core").toUpperCase())}</span>
+              <span style="font-family:monospace;font-size:11.5px;font-weight:600;color:var(--text1);word-break:break-word;">${esc(r.entity || "—")}</span>
+            </div>
           </td>
-          <td style="text-align:center;">
+          <td data-label="Action &amp; IDs">
+            <div class="audit-action-meta">
+              <span class="badge badge-info" style="font-size:11px;word-break:break-word;">${esc(r.action || "UPDATE")}</span>
+              <span style="font-family:monospace;font-size:11px;color:var(--text3);">${esc(idListStr)}</span>
+            </div>
+          </td>
+          <td data-label="Summary &amp; IP" class="audit-summary-cell">
+            <div class="audit-summary-text">${esc(r.reason || "—")}</div>
+            <div><span class="audit-ip-pill">🌐 IP: ${esc(r.ip_address || "—")}</span></div>
+          </td>
+          <td data-label="Inspect" class="audit-inspect-cell">
             <button type="button" class="btn btn-xs btn-outline saInspectAuditBtn" data-id="${r.id}">🔍 Details</button>
           </td>
         </tr>

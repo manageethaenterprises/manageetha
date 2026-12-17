@@ -7,6 +7,7 @@ const {
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -45,10 +46,12 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
 
   try {
     if (!attendanceSchemaEnsured) {
-      try { await sql`ALTER TABLE attendance ADD COLUMN IF NOT EXISTS remarks TEXT`; } catch (e) {}
+      try {
+        await sql`ALTER TABLE attendance ADD COLUMN IF NOT EXISTS remarks TEXT, ADD COLUMN IF NOT EXISTS correction_reason TEXT`;
+      } catch (e) {}
+      await ensureAuditColumnsForTables(sql, "attendance", MODULE_AUDIT_TABLES.attendance);
       attendanceSchemaEnsured = true;
     }
-    try { await sql`ALTER TABLE attendance ADD COLUMN IF NOT EXISTS correction_reason TEXT`; } catch (e) {}
 
     const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
     const compQuery = isSuper ? (req.query.company_id || req.body?.company_id || "all") : (user.company_id || 1);
@@ -89,7 +92,10 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
         SELECT e.id as employee_id, e.name as employee_name, e.employee_code, e.department, e.company_id, e.user_id,
                c.name as company_name,
                a.id as attendance_id, a.login_time as check_in, a.logout_time as check_out,
-               COALESCE(a.status, 'not_checked_in') as status, a.remarks as notes
+               COALESCE(a.status, 'not_checked_in') as status, a.remarks as notes,
+               COALESCE(a.modified_by, e.modified_by) as modified_by,
+               COALESCE(a.modified_by_name, e.modified_by_name) as modified_by_name,
+               COALESCE(a.modified_at, a.created_at, e.modified_at, e.created_at) as modified_at
         FROM employees e
         LEFT JOIN companies c ON e.company_id = c.id
         LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${date}
@@ -656,6 +662,7 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
               status = EXCLUDED.status,
               remarks = EXCLUDED.remarks,
               marked_by = EXCLUDED.marked_by
+            RETURNING id
           `;
         }
 
@@ -665,6 +672,7 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
             SELECT v.c_id, v.emp_id, ${defaultLeaveTypeId}, ${targetDate}::date, ${targetDate}::date, 1, v.reason, 'approved', ${user.id}, 'Marked by Admin'
             FROM unnest(${lvCIds}::int[], ${lvEmpIds}::int[], ${lvReasons}::text[]) AS v(c_id, emp_id, reason)
             ON CONFLICT DO NOTHING
+            RETURNING id
           `.catch(() => {});
         }
         return res.status(200).json({ success: true, message: "Attendance records saved successfully" });
@@ -815,6 +823,7 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
             INSERT INTO attendance (company_id, employee_id, date, status, remarks, marked_by)
             VALUES (${l.company_id}, ${l.employee_id}, ${dateStr}, 'leave', ${'Approved Leave: ' + (l.reason || '')}, ${user.id})
             ON CONFLICT (company_id, employee_id, date) DO UPDATE SET status = 'leave', remarks = EXCLUDED.remarks
+            RETURNING id
           `;
           cur.setDate(cur.getDate() + 1);
         }

@@ -17,6 +17,8 @@ window.renderSuperPanelModule = async function (tabKey, container) {
     await renderSecurityLoginLogsPage(container);
   } else if (tabKey === "sa_server_monitor" || tabKey === "server_monitor" || tabKey === "api_monitor") {
     await renderServerMonitorPage(container);
+  } else if (tabKey === "sa_audit_logs" || tabKey === "audit_logs") {
+    await renderAuditLogsPage(container);
   } else if (tabKey === "sa_inventory_stock") {
     if (window.renderInventoryModule) {
       await window.renderInventoryModule("inventory", container);
@@ -380,8 +382,14 @@ async function renderSuperDashboard(container) {
             </tr>
           `;
         }).join("");
+        if (window.applySuperadminTableAuditColumn) {
+          window.applySuperadminTableAuditColumn(tbody, data.company_breakdown);
+        }
       } else {
         tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text3);padding:20px;">No performance records found for the selected filter.</td></tr>`;
+        if (window.applySuperadminTableAuditColumn) {
+          window.applySuperadminTableAuditColumn(tbody, [], { skipRows: true });
+        }
       }
 
     } catch (err) {
@@ -2755,6 +2763,10 @@ async function loadControlsSubTab() {
             </tr>
           `).join("");
 
+          if (window.applySuperadminTableAuditColumn) {
+            window.applySuperadminTableAuditColumn(recentTbody, recList);
+          }
+
           recentTbody.querySelectorAll(".ctrlEditRecentInvBtn").forEach(btn => {
             btn.addEventListener("click", () => {
               if (window.openEditInvoiceModal) {
@@ -4789,6 +4801,206 @@ async function renderServerMonitorPage(container) {
   });
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// ACTION & AUDIT LOGS (SUPERADMIN CREDIBILITY TRAIL)
+// ═══════════════════════════════════════════════════════════════════
+async function renderAuditLogsPage(container) {
+  if (!window.isCurrentUserSuperadmin || !window.isCurrentUserSuperadmin()) {
+    container.innerHTML = `
+      <div class="card" style="padding:36px;text-align:center;">
+        <h3>Access Restricted</h3>
+        <p style="color:var(--text3);">Only Superadmin users can inspect system-wide Action &amp; Audit Logs.</p>
+      </div>`;
+    return;
+  }
+
+  const todayStr = today();
+  const d30 = new Date();
+  d30.setDate(d30.getDate() - 30);
+  const fromStr = d30.toISOString().slice(0, 10);
+
+  container.innerHTML = `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+        <div>
+          <h2 style="font-size:18px;font-weight:700;color:var(--text1);margin:0;">📜 System-Wide Action &amp; Audit Logs</h2>
+          <div style="font-size:12px;color:var(--text3);margin-top:4px;">Complete Superadmin audit trail showing actor identity, timestamps (IST), module actions, and affected record IDs.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="saAuditRefreshBtn">🔄 Refresh</button>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:var(--bg-secondary);padding:12px;border-radius:10px;border:1px solid var(--border);margin-bottom:16px;">
+        <div style="min-width:150px;">
+          <label class="form-label" style="font-size:11px;margin-bottom:3px;">Module</label>
+          <select id="saAuditModuleSel" class="form-select" style="padding:6px 10px;font-size:12.5px;">
+            <option value="all">All Modules</option>
+            <option value="sales">Sales &amp; Billing</option>
+            <option value="inventory">Inventory &amp; Purchases</option>
+            <option value="employees">Employees / Dealers / Customers</option>
+            <option value="attendance">Attendance &amp; Leave</option>
+            <option value="payroll">Payroll &amp; Advances</option>
+            <option value="services">Service Jobs</option>
+            <option value="accountant">Accountant &amp; Banking</option>
+            <option value="marketing">Marketing &amp; Comms</option>
+            <option value="super">Superadmin &amp; Users</option>
+            <option value="auth">Authentication / Settings</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" style="font-size:11px;margin-bottom:3px;">From Date</label>
+          <input type="date" id="saAuditFromDate" class="form-input" value="${fromStr}" style="padding:6px 10px;font-size:12.5px;">
+        </div>
+        <div>
+          <label class="form-label" style="font-size:11px;margin-bottom:3px;">To Date</label>
+          <input type="date" id="saAuditToDate" class="form-input" value="${todayStr}" style="padding:6px 10px;font-size:12.5px;">
+        </div>
+        <div style="flex:1;min-width:220px;">
+          <label class="form-label" style="font-size:11px;margin-bottom:3px;">Search Actor / Action / Entity / IP</label>
+          <input type="text" id="saAuditSearchInp" class="form-input" placeholder="Search username, table, action, IP..." style="padding:6px 10px;font-size:12.5px;">
+        </div>
+      </div>
+
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Modified Date (IST)</th>
+              <th>Modified By (Actor)</th>
+              <th>Module</th>
+              <th>Entity / Table</th>
+              <th>Action</th>
+              <th>Record IDs</th>
+              <th>Summary &amp; IP</th>
+              <th style="text-align:center;">Inspect</th>
+            </tr>
+          </thead>
+          <tbody id="saAuditLogsTableBody">
+            <tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">Loading audit trail...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px 0;flex-wrap:wrap;gap:8px;">
+        <div id="saAuditLogsInfo"></div>
+        <div id="saAuditLogsPagination" class="pagination"></div>
+      </div>
+    </div>
+  `;
+
+  function openAuditPayloadModal(logItem) {
+    let prettyJson = logItem.new_value_json || "{}";
+    try {
+      prettyJson = JSON.stringify(JSON.parse(logItem.new_value_json || "{}"), null, 2);
+    } catch (_) {}
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.65);z-index:10050;display:flex;align-items:center;justify-content:center;padding:20px;";
+    overlay.innerHTML = `
+      <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:680px;width:100%;max-height:86vh;overflow-y:auto;padding:20px;border:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:15.5px;color:var(--text1);">📜 Audit Entry #${esc(logItem.id)} — ${esc(logItem.action)}</h3>
+          <button type="button" class="btn btn-xs btn-outline closeSaAuditModal">&times;</button>
+        </div>
+        ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(logItem, "Executed Action") : ""}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;background:var(--bg-secondary);padding:10px;border-radius:8px;border:1px solid var(--border);margin-bottom:12px;">
+          <div><strong>Module:</strong> ${esc(logItem.module || "—")}</div>
+          <div><strong>Entity:</strong> ${esc(logItem.entity || "—")}</div>
+          <div><strong>Company:</strong> ${esc(logItem.company_name || "Global / Super")}</div>
+          <div><strong>IP Address:</strong> <span style="font-family:monospace;">${esc(logItem.ip_address || "—")}</span></div>
+        </div>
+        <label class="form-label" style="font-size:11.5px;font-weight:700;">Sanitized Action &amp; Record Payload</label>
+        <pre style="background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;font-size:11.5px;overflow:auto;max-height:340px;margin:4px 0 0;">${esc(prettyJson)}</pre>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.querySelector(".closeSaAuditModal")?.addEventListener("click", () => overlay.remove());
+    overlay.addEventListener("click", (ev) => { if (ev.target === overlay) overlay.remove(); });
+  }
+
+  const auditPager = window.createServerPagedTable({
+    tbody: "saAuditLogsTableBody",
+    paginationContainer: "saAuditLogsPagination",
+    infoContainer: "saAuditLogsInfo",
+    pageSize: 10,
+    emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--text3);">No audit entries found for the selected filters.</td></tr>`,
+    fetchPage: async (page, limit, signal) => {
+      const compId = selectedCompanyId || "all";
+      const modVal = document.getElementById("saAuditModuleSel")?.value || "all";
+      const fDate = document.getElementById("saAuditFromDate")?.value || "";
+      const tDate = document.getElementById("saAuditToDate")?.value || "";
+      const q = (document.getElementById("saAuditSearchInp")?.value || "").trim();
+      const params = new URLSearchParams({
+        action: "audit-logs-list",
+        page: String(page),
+        limit: String(limit),
+        module: modVal,
+        company_id: compId
+      });
+      if (fDate) params.set("from_date", fDate);
+      if (tDate) params.set("to_date", tDate);
+      if (q) params.set("search", q);
+
+      const res = await fetch(`${API_BASE}/super?${params.toString()}`, { headers: authHeaders(), signal });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Failed to load audit logs");
+      return {
+        items: data.logs || [],
+        total: data.pagination?.total ?? (data.logs || []).length
+      };
+    },
+    renderRow: (r) => {
+      let idListStr = r.record_id ? `#${r.record_id}` : "—";
+      try {
+        const parsedIds = JSON.parse(r.record_ids_json || "[]");
+        if (Array.isArray(parsedIds) && parsedIds.length > 0) {
+          idListStr = parsedIds.slice(0, 6).map(x => `#${x}`).join(", ") + (parsedIds.length > 6 ? ` (+${parsedIds.length - 6})` : "");
+        }
+      } catch (_) {}
+      return `
+        <tr>
+          <td style="font-size:11.5px;white-space:nowrap;">${esc(window.formatIstAuditDateTime ? window.formatIstAuditDateTime(r.created_at || r.modified_at) : (r.created_at || "—"))}</td>
+          <td>
+            <div style="font-weight:700;color:var(--primary);font-size:12px;">${esc(r.modified_by_name || r.username || "system")}</div>
+            ${r.company_name ? `<div style="font-size:10.5px;color:var(--text3);">${esc(r.company_name)}</div>` : ""}
+          </td>
+          <td><span class="badge badge-outline">${esc((r.module || "core").toUpperCase())}</span></td>
+          <td style="font-family:monospace;font-size:11.5px;font-weight:600;">${esc(r.entity || "—")}</td>
+          <td><span class="badge badge-info" style="font-size:11px;">${esc(r.action || "UPDATE")}</span></td>
+          <td style="font-family:monospace;font-size:11.5px;">${esc(idListStr)}</td>
+          <td style="font-size:11.5px;max-width:240px;">
+            <div>${esc(r.reason || "—")}</div>
+            <div style="font-size:10.5px;color:var(--text3);font-family:monospace;">IP: ${esc(r.ip_address || "—")}</div>
+          </td>
+          <td style="text-align:center;">
+            <button type="button" class="btn btn-xs btn-outline saInspectAuditBtn" data-id="${r.id}">🔍 Details</button>
+          </td>
+        </tr>
+      `;
+    },
+    onRender: (items) => {
+      document.querySelectorAll("#saAuditLogsTableBody .saInspectAuditBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = (items || []).find(x => String(x.id) === String(btn.dataset.id));
+          if (item) openAuditPayloadModal(item);
+        });
+      });
+    }
+  });
+
+  document.getElementById("saAuditRefreshBtn")?.addEventListener("click", () => auditPager.reload(1));
+  document.getElementById("saAuditModuleSel")?.addEventListener("change", () => auditPager.reload(1));
+  document.getElementById("saAuditFromDate")?.addEventListener("change", () => auditPager.reload(1));
+  document.getElementById("saAuditToDate")?.addEventListener("change", () => auditPager.reload(1));
+  let searchTimer = null;
+  document.getElementById("saAuditSearchInp")?.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => auditPager.reload(1), 250);
+  });
+
+  await auditPager.reload(1);
+}
+
 if (window.registerModuleRoute) {
   window.registerModuleRoute(
     [
@@ -4797,6 +5009,7 @@ if (window.registerModuleRoute) {
       "sa_work_mgmt", "sa_work_schedule", "sa_inventory_stock",
       "sa_login_logs", "login_logs", "security_logs",
       "sa_server_monitor", "server_monitor", "api_monitor",
+      "sa_audit_logs", "audit_logs",
       "companiesTab", "menuMappingTab", "usersTab", "controlsTab"
     ],
     window.renderSuperPanelModule

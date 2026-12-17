@@ -4546,6 +4546,7 @@ async function openPODetailsModal(poId) {
           <div><strong>Phone:</strong> ${esc(po.supplier_phone || '—')}</div>
           <div><strong>Total Amount:</strong> <span style="color:var(--success);font-weight:bold;">${formatCurrency(grandTotal)}</span></div>
         </div>
+        ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(po, "PO Audit Record") : ''}
 
         <div class="table-container" style="max-height:300px;overflow-y:auto;margin-bottom:16px;">
           <table class="data-table" style="width:100%;">
@@ -11327,6 +11328,9 @@ async function openEntityLedgerModal(entityType = 'supplier', entityId, fromDate
       document.getElementById("elTableFoot").style.display = "";
       document.getElementById("elTotalDebit").textContent = totals.total_debit.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
       document.getElementById("elTotalCredit").textContent = totals.total_credit.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+      if (window.applySuperadminTableAuditColumn) {
+        window.applySuperadminTableAuditColumn(tbody, entries, { noPrint: true });
+      }
 
       // Bind row actions
       tbody.querySelectorAll(".elEditRowBtn").forEach(b => {

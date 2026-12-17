@@ -3,6 +3,7 @@ const { getNextFamilyServiceJobNumber, getNextFamilyServiceReceiptNumber } = req
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -33,6 +34,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
     // Non-superadmin users always scoped to their own company
     const compQuery = user.role === "superadmin" ? (req.query.company_id || "all") : user.company_id;
     const isAll = user.role === "superadmin" && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
+    await ensureAuditColumnsForTables(sql, "services", MODULE_AUDIT_TABLES.services);
 
     // ═══════════════ LOOKUP WARRANTY & SALE DETAILS ═══════════════
     if (action === "lookup-warranty") {
@@ -405,7 +407,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         if (pRows.length > 0) {
           pName = pRows[0].name;
           if (from_inventory) {
-            await sql`UPDATE products SET current_stock = GREATEST(0, current_stock - ${qty}) WHERE id = ${pId}`;
+            await sql`UPDATE products SET current_stock = GREATEST(0, current_stock - ${qty}) WHERE id = ${pId} RETURNING id`;
           }
         }
       }
@@ -416,6 +418,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         ) VALUES (
           ${jId}, ${pId}, ${pName}, ${qty}, ${price}, ${hsn || null}, ${gstRate}, ${cgst}, ${sgst}, 0, ${totalWithGst}, ${from_inventory ? true : false}
         )
+        RETURNING id
       `;
 
       // Recalculate job total parts cost, gst amount & grand total
@@ -448,6 +451,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
           pending_amount = ${newPending},
           payment_status = ${payStatus}
         WHERE id = ${jId}
+        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: `Spare part '${pName}' added to job!` });
@@ -500,6 +504,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
           pending_amount = ${newPending},
           payment_status = ${newPayStatus}
         WHERE id = ${jId}
+        RETURNING id
       `;
 
       return res.status(200).json({
@@ -715,6 +720,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
             pending_amount = ${newPending},
             payment_status = ${payStatus}
           WHERE id = ${part.job_id}
+          RETURNING id
         `;
       }
 
@@ -750,6 +756,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
             pending_amount = ${newPending},
             payment_status = ${newPayStatus}
           WHERE id = ${pay.job_id}
+          RETURNING id
         `;
       }
 

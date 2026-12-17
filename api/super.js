@@ -20,6 +20,7 @@ const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery, buildS
 const { toSafeInt, toSafeDateStr } = require('../shared/sqlSafety');
 const { handleSecurityAdminAction } = require('../shared/securityAdminHandler');
 const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMonitor } = require('../shared/securityMonitor');
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema } = require('../shared/auditTrail');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
@@ -106,9 +107,10 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
 
   try {
     if (!global.__usersCustomMenusMigrated) {
-      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_menus_json TEXT`.catch(() => {});
+      await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS custom_menus_json TEXT, ADD COLUMN IF NOT EXISTS full_name VARCHAR(150)`.catch(() => {});
       global.__usersCustomMenusMigrated = true;
     }
+    await ensureAuditColumnsForTables(sql, 'super', MODULE_AUDIT_TABLES.super);
 
     if (action && String(action).startsWith('security-')) {
       return await handleSecurityAdminAction(sql, req, res, String(action), user);
@@ -177,6 +179,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         companyId === 'all'
           ? sql`
               SELECT c.id, c.name, c.city,
+                     c.modified_by, c.modified_by_name,
+                     COALESCE(c.modified_at, c.created_at) as modified_at,
                      COALESCE(s.total_sales, 0) as sales,
                      COALESCE(ret.total_returns, 0) as returns,
                      COALESCE(e.total_expenses, 0) as expenses,
@@ -205,6 +209,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             `
           : sql`
               SELECT c.id, c.name, c.city,
+                     c.modified_by, c.modified_by_name,
+                     COALESCE(c.modified_at, c.created_at) as modified_at,
                      COALESCE(s.total_sales, 0) as sales,
                      COALESCE(ret.total_returns, 0) as returns,
                      COALESCE(e.total_expenses, 0) as expenses,
@@ -548,7 +554,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       if (!company_id) return res.status(400).json({ error: 'Company ID required' });
 
       await sql`
-        UPDATE companies SET capital_editable = ${capital_editable} WHERE id = ${parseInt(company_id)}
+        UPDATE companies SET capital_editable = ${capital_editable} WHERE id = ${parseInt(company_id)} RETURNING id
       `;
 
       return res.status(200).json({
@@ -615,6 +621,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         ON CONFLICT (company_id, payment_mode) DO UPDATE SET
           terms_text = EXCLUDED.terms_text,
           updated_at = NOW()
+        RETURNING id
       `;
 
       const savedTerms = await sql`SELECT * FROM company_payment_terms WHERE company_id = ${cId} ORDER BY payment_mode ASC`;
@@ -987,6 +994,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             invoice_custom_template = EXCLUDED.invoice_custom_template,
             is_active = true,
             updated_at = NOW()
+          RETURNING id
         `;
 
         // Log into audit trail in 1 batch
@@ -1061,6 +1069,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         WHERE company_id = ANY(${targetIds})
           AND party_type = ${pTypeVal}
           AND billing_type = ${bTypeVal}
+        RETURNING id
       `;
 
       return res.status(200).json({
@@ -1326,6 +1335,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         UPDATE users
         SET custom_menus_json = ${JSON.stringify(sanitizedKeys)}
         WHERE id = ${parseInt(user_id)}
+        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: 'Custom user permissions saved successfully' });
@@ -1342,6 +1352,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         UPDATE users
         SET custom_menus_json = NULL
         WHERE id = ${parseInt(user_id)}
+        RETURNING id
       `;
 
       return res.status(200).json({ success: true, message: 'User permissions reset to role defaults successfully' });
@@ -1394,6 +1405,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             ${validOrders.map(m => toSafeInt(m.sort_order, 0))}::int[]
           ) AS v(menu_key, sort_order)
           WHERE m.menu_key = v.menu_key
+          RETURNING m.id
         `;
       }
 
@@ -1411,8 +1423,9 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const cId = isAllUsers ? null : toSafeInt(companyId);
 
       const listPromise = sql`
-        SELECT u.id, u.username, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
-               u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name
+        SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
+               u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name,
+               u.modified_by, u.modified_by_name, COALESCE(u.modified_at, u.created_at) as modified_at
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
         LEFT JOIN employees e ON u.employee_id = e.id
@@ -1484,7 +1497,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const uRec = newUser[0];
       if (role !== 'superadmin' && uRec.company_id) {
         if (uRec.employee_id) {
-          await sql`UPDATE employees SET user_id = ${uRec.id}, company_id = ${uRec.company_id}, department = ${role}, designation = ${role} WHERE id = ${uRec.employee_id}`;
+          await sql`UPDATE employees SET user_id = ${uRec.id}, company_id = ${uRec.company_id}, department = ${role}, designation = ${role} WHERE id = ${uRec.employee_id} RETURNING id`;
         } else {
           const code = await generateNextEmpCode(sql, uRec.company_id);
           const createdEmp = await sql`
@@ -1498,7 +1511,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             RETURNING id
           `;
           if (createdEmp.length > 0) {
-            await sql`UPDATE users SET employee_id = ${createdEmp[0].id} WHERE id = ${uRec.id}`;
+            await sql`UPDATE users SET employee_id = ${createdEmp[0].id} WHERE id = ${uRec.id} RETURNING id`;
             uRec.employee_id = createdEmp[0].id;
           }
         }
@@ -1591,7 +1604,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         return res.status(400).json({ error: 'Superadmin account cannot be disabled' });
       }
 
-      await sql`UPDATE users SET is_active = ${is_active} WHERE id = ${parseInt(user_id)}`;
+      await sql`UPDATE users SET is_active = ${is_active} WHERE id = ${parseInt(user_id)} RETURNING id`;
       return res.status(200).json({ success: true, message: `User status updated to ${is_active ? 'active' : 'disabled'}` });
     }
 
@@ -1602,7 +1615,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       if (!user_id || !new_password) return res.status(400).json({ error: 'user_id and new_password required' });
 
       const hash = await bcrypt.hash(new_password, 10);
-      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${parseInt(user_id)}`;
+      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${parseInt(user_id)} RETURNING id`;
       return res.status(200).json({ success: true, message: 'User password reset successfully' });
     }
 
@@ -1621,7 +1634,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         return res.status(400).json({ error: 'You cannot delete your own active account' });
       }
 
-      await sql`DELETE FROM users WHERE id = ${parseInt(user_id)}`;
+      await sql`DELETE FROM users WHERE id = ${parseInt(user_id)} RETURNING id`;
       return res.status(200).json({ success: true, message: 'User account deleted successfully' });
     }
 
@@ -1914,8 +1927,83 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
     else if (action === 'task-update-status') {
       const { task_id, status } = req.body;
       if (!task_id || !status) return res.status(400).json({ error: 'task_id and status required' });
-      await sql`UPDATE employee_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${parseInt(task_id)}`;
+      await sql`UPDATE employee_tasks SET status = ${status}, updated_at = NOW() WHERE id = ${parseInt(task_id)} RETURNING id`;
       return res.status(200).json({ success: true, message: `Task status updated to ${status}` });
+    }
+
+    else if (action === 'audit-logs-list') {
+      if (user.role !== 'superadmin' && String(user.username || '').toLowerCase().trim() !== 'superadmin') {
+        return res.status(403).json({ error: 'Superadmin access required to view Action & Audit Logs' });
+      }
+      await ensureAuditLogsSchema(sql);
+      const pg = parsePaginationParams(req, 10);
+      const searchPat = buildSafeIlikePattern(req);
+      const rawModule = String(req.query.module || 'all').trim().toLowerCase();
+      const moduleFilter = (rawModule && rawModule !== 'all') ? rawModule : null;
+      const fromDate = toSafeDateStr(req.query.from_date);
+      const toDate = toSafeDateStr(req.query.to_date);
+      const compIdRaw = req.query.company_id;
+      const compId = (compIdRaw && compIdRaw !== 'all') ? toSafeInt(compIdRaw) : null;
+
+      const [cntRows, rows] = await Promise.all([
+        pg.isPaged
+          ? sql`
+              SELECT COUNT(*)::int as total
+              FROM audit_logs a
+              LEFT JOIN users u ON a.user_id = u.id
+              LEFT JOIN companies c ON a.company_id = c.id
+              WHERE (${moduleFilter === null} OR LOWER(COALESCE(a.module, '')) = ${moduleFilter})
+                AND (${compId === null} OR a.company_id = ${compId})
+                AND (${fromDate === null} OR a.created_at::date >= ${fromDate}::date)
+                AND (${toDate === null} OR a.created_at::date <= ${toDate}::date)
+                AND (
+                  ${searchPat === null}
+                  OR COALESCE(a.username, u.username, '') ILIKE ${searchPat}
+                  OR COALESCE(a.user_full_name, u.full_name, '') ILIKE ${searchPat}
+                  OR COALESCE(a.action, '') ILIKE ${searchPat}
+                  OR COALESCE(a.entity, '') ILIKE ${searchPat}
+                  OR COALESCE(a.reason, '') ILIKE ${searchPat}
+                  OR COALESCE(a.ip_address, '') ILIKE ${searchPat}
+                  OR COALESCE(c.name, '') ILIKE ${searchPat}
+                )
+            `
+          : Promise.resolve(null),
+        sql`
+          SELECT a.id, a.company_id, c.name as company_name,
+                 a.user_id, COALESCE(NULLIF(a.username, ''), u.username, 'system') as username,
+                 COALESCE(NULLIF(a.user_full_name, ''), NULLIF(u.full_name, ''), NULLIF(a.username, ''), u.username, 'system') as modified_by_name,
+                 a.action, a.module, a.entity, a.record_id, a.record_ids_json,
+                 a.new_value_json, a.reason, a.ip_address,
+                 COALESCE(a.created_at, a.timestamp) as created_at,
+                 COALESCE(a.created_at, a.timestamp) as modified_at
+          FROM audit_logs a
+          LEFT JOIN users u ON a.user_id = u.id
+          LEFT JOIN companies c ON a.company_id = c.id
+          WHERE (${moduleFilter === null} OR LOWER(COALESCE(a.module, '')) = ${moduleFilter})
+            AND (${compId === null} OR a.company_id = ${compId})
+            AND (${fromDate === null} OR a.created_at::date >= ${fromDate}::date)
+            AND (${toDate === null} OR a.created_at::date <= ${toDate}::date)
+            AND (
+              ${searchPat === null}
+              OR COALESCE(a.username, u.username, '') ILIKE ${searchPat}
+              OR COALESCE(a.user_full_name, u.full_name, '') ILIKE ${searchPat}
+              OR COALESCE(a.action, '') ILIKE ${searchPat}
+              OR COALESCE(a.entity, '') ILIKE ${searchPat}
+              OR COALESCE(a.reason, '') ILIKE ${searchPat}
+              OR COALESCE(a.ip_address, '') ILIKE ${searchPat}
+              OR COALESCE(c.name, '') ILIKE ${searchPat}
+            )
+          ORDER BY COALESCE(a.created_at, a.timestamp) DESC, a.id DESC
+          LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+        `
+      ]);
+
+      const totalCount = cntRows ? (cntRows[0]?.total || 0) : rows.length;
+      return res.status(200).json({
+        success: true,
+        logs: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
     }
 
     else {

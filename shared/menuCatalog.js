@@ -1,4 +1,4 @@
-const CATALOG_VERSION = "20261212_v5";
+const CATALOG_VERSION = "20261215_v6";
 
 const MENU_CATEGORIES = [
   { key: "superadmin", label: "Superadmin Panel", icon: "🛡️", sort: 0 },
@@ -51,6 +51,7 @@ const MENU_ITEMS = [
   { cat: "superadmin", key: "sa_inventory_stock", label: "Inventory Stock", icon: "📦", sort: 7 },
   { cat: "superadmin", key: "sa_login_logs", label: "Security & Login Logs", icon: "🔐", sort: 8, superadminOnly: true },
   { cat: "superadmin", key: "sa_server_monitor", label: "Server & API Monitor", icon: "📡", sort: 9, superadminOnly: true },
+  { cat: "superadmin", key: "sa_audit_logs", label: "Action & Audit Logs", icon: "📜", sort: 10, superadminOnly: true },
 
   // Accountant Management
   { cat: "accountant", key: "acc_today_tasks", label: "Today Tasks", icon: "📋", sort: 0 },

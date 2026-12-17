@@ -1641,7 +1641,7 @@ async function openEditInvoiceModal(invId, saleId, onSuccess) {
         </div>
       ` : `
         <div style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:12px;color:var(--text1);line-height:1.5;">
-          🔒 <strong>Generated Invoice Number Protected:</strong> You can update dispatch/vehicle details, customer info, serials, dates, notes, and amounts. The generated <strong>Tax Invoice Number</strong> cannot be changed. All modifications are audited and emailed to Superadmins.
+          🔒 <strong>Generated Invoice Number Protected:</strong> You can update dispatch/vehicle details, customer info, serials, dates, notes, and amounts. The generated <strong>Tax Invoice Number</strong> cannot be changed.  
         </div>
       `}
       ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(inv, "Invoice Audit") : ''}
@@ -1909,7 +1909,7 @@ async function openEditDcModal(saleId, onSuccess) {
         </div>
       ` : `
         <div style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.28);padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:12px;color:var(--text1);line-height:1.5;">
-          🔒 <strong>Generated DC Number Protected:</strong> You can update dispatch dates, customer information, transporter/vehicle details, serials, and valuation. The generated <strong>Delivery Challan Number</strong> cannot be changed. All modifications are audited and emailed to Superadmins.
+          🔒 <strong>Generated DC Number Protected:</strong> You can update dispatch dates, customer information, transporter/vehicle details, serials, and valuation. The generated <strong>Delivery Challan Number</strong> cannot be changed.  
         </div>
       `}
       ${window.renderSuperadminAuditStrip ? window.renderSuperadminAuditStrip(s, "Delivery Challan Audit") : ''}

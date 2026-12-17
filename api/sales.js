@@ -218,7 +218,7 @@ const {
 const { toSafeInt, toSafeDateStr } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 let salesBootSchemaDone = false;
 
@@ -364,9 +364,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           COALESCE(SUM(CASE WHEN s.incentive_released = true THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as released_incentive_amount,
           COALESCE(SUM(CASE WHEN s.incentive_released = false OR s.incentive_released IS NULL THEN s.lead_incentive_amount ELSE 0 END), 0)::numeric as pending_incentive_amount,
           MAX(COALESCE(s.modified_at, s.created_at)) as modified_at,
-          (ARRAY_AGG(s.modified_by_name ORDER BY COALESCE(s.modified_at, s.created_at) DESC NULLS LAST))[1] as modified_by_name
+          (ARRAY_AGG(
+            COALESCE(
+              NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''),
+              u_mod.username
+            ) ORDER BY COALESCE(s.modified_at, s.created_at) DESC NULLS LAST
+          ))[1] as modified_by_name
         FROM sales s
         LEFT JOIN companies comp ON s.company_id = comp.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
         WHERE s.lead_generated_by IS NOT NULL AND TRIM(s.lead_generated_by) != ''
           AND (${isAll} OR s.company_id = ${cId})
           AND (${!hasMonth} OR TO_CHAR(COALESCE(s.sale_date, s.created_at), 'YYYY-MM') = ${monthFilter})
@@ -656,10 +662,12 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                c.address as company_address, c.city as company_city, c.state as company_state,
                c.pincode as company_pincode, c.state_code as company_state_code,
                c.phone as company_phone, c.email as company_email, c.website as company_website,
-               c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch
+               c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
+               u_mod.username as modified_by_username
         FROM sales s
         LEFT JOIN customers cust ON s.customer_id = cust.id
         LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
         WHERE (${isAll} OR s.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -726,6 +734,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
 
       await attachSaleItemsSummary(sql, rows, 'id');
+      hydrateActorUsernames(rows);
 
       return res.status(200).json({
         success: true,
@@ -746,15 +755,18 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                c.logo_data as company_logo,
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                cust.name as cust_name, cust.phone as cust_phone,
-               fin.name as financer_name
+               fin.name as financer_name,
+               u_mod.username as modified_by_username
         FROM sales s
         LEFT JOIN companies c ON s.company_id = c.id
         LEFT JOIN customers cust ON s.customer_id = cust.id
         LEFT JOIN financers fin ON s.financer_id = fin.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
         WHERE s.id = ${parseInt(saleId)}
       `;
 
       if (sale.length === 0) return res.status(404).json({ error: "Sale not found" });
+      hydrateActorUsernames(sale);
 
       const items = await sql`
         SELECT si.*, p.name as product_name, p.brand, p.model, p.hsn_sac
@@ -1919,10 +1931,12 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const pendingRowsPromise = sql`
         SELECT s.*,
                COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
-               s.cell_phone, c.name as company_name
+               s.cell_phone, c.name as company_name,
+               u_mod.username as modified_by_username
         FROM sales s
         LEFT JOIN customers cust ON s.customer_id = cust.id
         LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
         WHERE (${isAll} OR s.company_id = ${cId})
           AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
           AND (s.invoice_number IS NULL OR s.invoice_number = '' OR NOT EXISTS (SELECT 1 FROM invoices i WHERE i.sale_id = s.id))
@@ -2049,6 +2063,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         if (payMap.has(r.id)) r.paid_amount = payMap.get(r.id);
         else r.paid_amount = r.paid_amount ?? 0;
       });
+      hydrateActorUsernames(pendingRows);
       return res.status(200).json({
         success: true,
         sales: pendingRows,
@@ -2501,14 +2516,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                  COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                  COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                  COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
-                 COALESCE(i.modified_by, s.modified_by) as modified_by,
-                 COALESCE(i.modified_by_name, s.modified_by_name) as modified_by_name,
+                 COALESCE(i.modified_by, s.modified_by, s.created_by) as modified_by,
+                 COALESCE(
+                   CASE WHEN i.modified_by IS NOT NULL
+                     THEN NULLIF(CASE WHEN i.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(i.modified_by_name) END, '')
+                     ELSE COALESCE(
+                       NULLIF(CASE WHEN i.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(i.modified_by_name) END, ''),
+                       NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, '')
+                     )
+                   END,
+                   u_mod.username
+                 ) as modified_by_name,
                  GREATEST(COALESCE(i.modified_at, i.created_at), COALESCE(s.modified_at, s.created_at)) as modified_at,
                  c.name as company_name
           FROM invoices i
           LEFT JOIN sales s ON i.sale_id = s.id
           LEFT JOIN customers cust ON i.customer_id = cust.id
           LEFT JOIN companies c ON i.company_id = c.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(i.modified_by, s.modified_by, s.created_by)
           WHERE (${isAll} OR i.company_id = ${cId})
             AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
             AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
@@ -2745,14 +2770,17 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                COALESCE(s.customer_gstin, cust.gstin, '') as customer_gstin,
                COALESCE(s.village, cust.village, '') as village,
                COALESCE(s.mandal, cust.mandal, '') as mandal,
-               c.name as company_name, c.gstin as company_gstin, c.logo_data as company_logo
+               c.name as company_name, c.gstin as company_gstin, c.logo_data as company_logo,
+               u_mod.username as modified_by_username
         FROM invoices i
         LEFT JOIN sales s ON i.sale_id = s.id
         LEFT JOIN customers cust ON i.customer_id = cust.id
         LEFT JOIN companies c ON i.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(i.modified_by, s.modified_by, s.created_by)
         WHERE i.id = ${invId}
       `;
       if (invRows.length === 0) return res.status(404).json({ error: "Invoice not found" });
+      hydrateActorUsernames(invRows);
 
       const invoice = invRows[0];
       const saleId = invoice.sale_id;
@@ -3108,7 +3136,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         SELECT sp.*, s.challan_number, s.customer_name, s.cell_phone, s.grand_total as sale_grand_total,
                s.paid_amount as sale_paid_amount, s.pending_amount as sale_pending_amount,
                s.terms_conditions,
-               COALESCE(sp.modified_by_name, u.username) as modified_by_name,
+               COALESCE(
+                 NULLIF(CASE WHEN sp.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sp.modified_by_name) END, ''),
+                 u_mod.username,
+                 u.username
+               ) as modified_by_name,
                COALESCE(sp.modified_at, sp.created_at) as modified_at,
                c.name as company_name, u.username as cashier_name, inv.invoice_number
         FROM sale_payments sp
@@ -3116,6 +3148,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         LEFT JOIN invoices inv ON inv.sale_id = s.id
         LEFT JOIN companies c ON sp.company_id = c.id
         LEFT JOIN users u ON sp.cashier_id = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sp.modified_by, sp.cashier_id)
         WHERE (${isAll} OR sp.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -3263,8 +3296,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const rows = await sql`
         SELECT si.*, s.challan_number, inv.invoice_number, s.sale_date, s.customer_name, s.cell_phone, s.company_id,
                COALESCE(p.name, si.description, 'Product Item') as product_name, p.brand, p.model, c.name as company_name,
-               COALESCE(s.modified_by, si.modified_by) as modified_by,
-               COALESCE(s.modified_by_name, si.modified_by_name) as modified_by_name,
+               COALESCE(s.modified_by, si.modified_by, s.created_by) as modified_by,
+               COALESCE(
+                 NULLIF(CASE WHEN COALESCE(s.modified_by_name, si.modified_by_name) ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(COALESCE(s.modified_by_name, si.modified_by_name)) END, ''),
+                 u_mod.username
+               ) as modified_by_name,
                COALESCE(s.modified_at, si.modified_at, s.created_at) as modified_at,
                COALESCE(sr.total_returned_qty, 0)::int as returned_qty,
                CASE WHEN COALESCE(sr.total_returned_qty, 0) >= si.quantity THEN true ELSE false END as is_returned,
@@ -3274,6 +3310,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         LEFT JOIN invoices inv ON inv.sale_id = s.id
         LEFT JOIN products p ON si.product_id = p.id
         LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, si.modified_by, s.created_by)
         LEFT JOIN (
           SELECT sale_id, product_id, serial_number,
                  SUM(quantity_returned)::int as total_returned_qty,
@@ -3496,14 +3533,17 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         totalCount = cntRows[0]?.total || 0;
       }
       const rows = await sql`
-        SELECT r.*, c.name as company_name, s.challan_number
+        SELECT r.*, c.name as company_name, s.challan_number,
+               u_mod.username as modified_by_username
         FROM sales_returns r
         LEFT JOIN sales s ON r.sale_id = s.id
         LEFT JOIN companies c ON r.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(r.modified_by, r.created_by)
         WHERE (${isAll} OR r.company_id = ${cId})
         ORDER BY r.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         returns: rows,

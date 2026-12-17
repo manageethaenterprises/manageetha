@@ -15,7 +15,7 @@ const { toSafeInt } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -215,11 +215,13 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
 
       const rowsPromise = sql`
         SELECT e.*, c.name as company_name, m.name as manager_name,
-               u.id as sys_user_id, u.role as user_role, u.is_active as sys_user_active, u.username as sys_username
+               u.id as sys_user_id, u.role as user_role, u.is_active as sys_user_active, u.username as sys_username,
+               u_mod.username as modified_by_username
         FROM employees e
         LEFT JOIN companies c ON e.company_id = c.id
         LEFT JOIN employees m ON e.reporting_manager_id = m.id
         LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
+        LEFT JOIN users u_mod ON u_mod.id = e.modified_by
         WHERE (${isAll} OR e.company_id = ${cId})
           AND LOWER(COALESCE(e.name, '')) != 'superadmin'
           AND LOWER(COALESCE(e.department, '')) != 'superadmin'
@@ -276,6 +278,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         rowsPromise
       ]);
       const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         employees: rows,
@@ -614,12 +617,15 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
                v.credit_terms, v.credit_limit, v.credit_period_days, v.credit_interest_rate,
                v.opening_balance, v.opening_balance_type, v.opening_balance_date, v.opening_balance_notes,
                v.account_code, v.notes, v.is_active, v.created_at, v.source_parent_dealer_id,
-               v.modified_by, v.modified_by_name, COALESCE(v.modified_at, v.created_at) as modified_at,
+               v.modified_by,
+               COALESCE(NULLIF(CASE WHEN v.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(v.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+               COALESCE(v.modified_at, v.created_at) as modified_at,
                (v.opening_balance_doc IS NOT NULL AND octet_length(v.opening_balance_doc) > 10) as has_opening_doc,
                c.name as company_name, c.parent_company_id as company_parent_id,
                COALESCE(v.share_across_branches, true) as share_across_branches
         FROM dealers v
         LEFT JOIN companies c ON v.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = v.modified_by
         WHERE (${isAll} OR v.company_id = ${reqCompId} OR (COALESCE(v.share_across_branches, true) = true AND (v.company_id = ANY(${familyCompIds}) OR v.company_id IS NULL)))
           AND (
             ${searchPat === null}
@@ -941,10 +947,12 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
       const rowsPromise = sortByPurchaseCount
         ? sql`
             SELECT c.*, comp.name as company_name,
+              u_mod.username as modified_by_username,
               COALESCE(cs.total_purchases, 0)::int as total_purchases,
               COALESCE(cs.fy_purchases_count, 0)::int as fy_purchases_count
             FROM customers c
             LEFT JOIN companies comp ON c.company_id = comp.id
+            LEFT JOIN users u_mod ON u_mod.id = c.modified_by
             LEFT JOIN LATERAL (
               SELECT
                 COUNT(*)::int as total_purchases,
@@ -980,9 +988,11 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
             LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
           `
         : sql`
-            SELECT c.*, comp.name as company_name
+            SELECT c.*, comp.name as company_name,
+                   u_mod.username as modified_by_username
             FROM customers c
             LEFT JOIN companies comp ON c.company_id = comp.id
+            LEFT JOIN users u_mod ON u_mod.id = c.modified_by
             WHERE (${isAll} OR c.company_id = ${cId})
               AND (
                 ${statusGroup === 'all'}
@@ -1082,6 +1092,7 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
         }
       }
 
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         customers: rows,

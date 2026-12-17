@@ -3,7 +3,7 @@ const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = req
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 let marketingBootSchemaDone = false;
 
@@ -124,12 +124,15 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       }
 
       const rows = await sql`
-        SELECT * FROM sms_logs
-        WHERE (${isAll} OR company_id = ${cId})
-          AND (${searchPat === null} OR COALESCE(phone, '') ILIKE ${searchPat} OR COALESCE(message_text, '') ILIKE ${searchPat})
-        ORDER BY created_at DESC, id DESC
+        SELECT sl.*, u_mod.username as modified_by_username
+        FROM sms_logs sl
+        LEFT JOIN users u_mod ON u_mod.id = sl.modified_by
+        WHERE (${isAll} OR sl.company_id = ${cId})
+          AND (${searchPat === null} OR COALESCE(sl.phone, '') ILIKE ${searchPat} OR COALESCE(sl.message_text, '') ILIKE ${searchPat})
+        ORDER BY sl.created_at DESC, sl.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         logs: rows,
@@ -171,14 +174,17 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       }
 
       const rows = await sql`
-        SELECT s.*, c.name as company_name, u.username as user_name
+        SELECT s.*, c.name as company_name, COALESCE(u_mod.username, u.username) as user_name,
+               u_mod.username as modified_by_username
         FROM smtp_settings s
         LEFT JOIN companies c ON s.company_id = c.id
         LEFT JOIN users u ON s.user_id = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.user_id)
         WHERE (${isAll} OR ((s.company_id = ${cId} OR s.company_id IS NULL) AND (s.user_id = ${user.id} OR s.user_id IS NULL)))
         ORDER BY s.is_default DESC, s.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         smtps: rows,
@@ -544,13 +550,15 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       }
 
       const rows = await sql`
-        SELECT t.*, c.name as company_name
+        SELECT t.*, c.name as company_name, u_mod.username as modified_by_username
         FROM email_templates t
         LEFT JOIN companies c ON t.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = t.modified_by
         WHERE (${isAll} OR t.company_id = ${cId} OR t.company_id IS NULL)
         ORDER BY t.created_at DESC, t.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         templates: rows,
@@ -623,11 +631,13 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       }
 
       const rows = await sql`
-        SELECT el.*, s.profile_name, c.name as company_name, u.username as sent_by_name
+        SELECT el.*, s.profile_name, c.name as company_name, u.username as sent_by_name,
+               u_mod.username as modified_by_username
         FROM email_logs el
         LEFT JOIN smtp_settings s ON el.smtp_id = s.id
         LEFT JOIN companies c ON el.company_id = c.id
         LEFT JOIN users u ON el.user_id = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(el.modified_by, el.user_id)
         WHERE (${isAll} OR el.company_id = ${cId} OR el.user_id = ${user.id})
           AND (
             ${searchPat === null}
@@ -638,6 +648,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         ORDER BY el.created_at DESC, el.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         logs: rows,

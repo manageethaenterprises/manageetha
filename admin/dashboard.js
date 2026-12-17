@@ -489,23 +489,39 @@ window.formatIstAuditDateTime = function(val) {
   }
 };
 
+window.resolveSuperadminActorName = function(row) {
+  if (!row || typeof row !== "object") return "";
+  const isSyntheticIdLabel = (val) => /^User #\d+$/i.test(String(val || "").trim());
+  const candidates = [
+    row.modified_by_name,
+    row.modified_by_username,
+    row.updated_by_name,
+    row.created_by_username,
+    row.created_by_name,
+    row.created_by_user,
+    row.changed_by_user,
+    row.uploaded_by_name,
+    row.assigned_by_name,
+    row.validated_by_name,
+    row.sent_by_name,
+    row.user_name,
+    row.cashier_name
+  ];
+  for (const c of candidates) {
+    const s = String(c || "").trim();
+    if (s && !isSyntheticIdLabel(s)) return s;
+  }
+  const fallbackRaw = String(row.modified_by_name || "").trim();
+  if (fallbackRaw) return fallbackRaw;
+  const fallbackId = row.modified_by || row.created_by || row.cashier_id || row.changed_by || row.uploaded_by || row.marked_by || row.updated_by;
+  return fallbackId ? `User #${fallbackId}` : "";
+};
+
 window.formatSuperadminAuditCellHtml = function(row) {
   if (!row || typeof row !== "object") {
     return `<div class="sa-audit-cell"><span class="sa-audit-date">—</span></div>`;
   }
-  const actorRaw =
-    row.modified_by_name ||
-    row.updated_by_name ||
-    row.created_by_name ||
-    row.created_by_user ||
-    row.changed_by_user ||
-    row.uploaded_by_name ||
-    row.assigned_by_name ||
-    row.validated_by_name ||
-    row.sent_by_name ||
-    row.user_name ||
-    row.cashier_name ||
-    (row.modified_by ? `User #${row.modified_by}` : (row.created_by ? `User #${row.created_by}` : ""));
+  const actorRaw = window.resolveSuperadminActorName(row);
   const dtRaw = row.modified_at || row.updated_at || row.uploaded_at || row.created_at || row.timestamp || "";
   if (!actorRaw && !dtRaw) {
     return `<div class="sa-audit-cell"><span class="sa-audit-date">—</span></div>`;
@@ -522,13 +538,7 @@ window.formatSuperadminAuditCellHtml = function(row) {
 
 window.renderSuperadminAuditStrip = function(row, label = "Audit Record") {
   if (!window.isCurrentUserSuperadmin() || !row) return "";
-  const actor =
-    row.modified_by_name ||
-    row.updated_by_name ||
-    row.created_by_name ||
-    row.created_by_user ||
-    row.cashier_name ||
-    (row.modified_by ? `User #${row.modified_by}` : (row.created_by ? `User #${row.created_by}` : "System"));
+  const actor = window.resolveSuperadminActorName(row) || "System";
   const dt = window.formatIstAuditDateTime(row.modified_at || row.updated_at || row.created_at);
   return `
     <div class="sa-audit-strip">

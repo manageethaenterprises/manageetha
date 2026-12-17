@@ -20,7 +20,7 @@ const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery, buildS
 const { toSafeInt, toSafeDateStr } = require('../shared/sqlSafety');
 const { handleSecurityAdminAction } = require('../shared/securityAdminHandler');
 const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMonitor } = require('../shared/securityMonitor');
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema } = require('../shared/auditTrail');
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, hydrateActorUsernames } = require('../shared/auditTrail');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
@@ -179,13 +179,15 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         companyId === 'all'
           ? sql`
               SELECT c.id, c.name, c.city,
-                     c.modified_by, c.modified_by_name,
+                     c.modified_by,
+                     COALESCE(NULLIF(CASE WHEN c.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(c.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(c.modified_at, c.created_at) as modified_at,
                      COALESCE(s.total_sales, 0) as sales,
                      COALESCE(ret.total_returns, 0) as returns,
                      COALESCE(e.total_expenses, 0) as expenses,
                      COALESCE(srv.total_service, 0) as services
               FROM companies c
+              LEFT JOIN users u_mod ON u_mod.id = c.modified_by
               LEFT JOIN (
                 SELECT company_id, SUM(grand_total) as total_sales FROM sales
                 WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
@@ -209,13 +211,15 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             `
           : sql`
               SELECT c.id, c.name, c.city,
-                     c.modified_by, c.modified_by_name,
+                     c.modified_by,
+                     COALESCE(NULLIF(CASE WHEN c.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(c.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(c.modified_at, c.created_at) as modified_at,
                      COALESCE(s.total_sales, 0) as sales,
                      COALESCE(ret.total_returns, 0) as returns,
                      COALESCE(e.total_expenses, 0) as expenses,
                      COALESCE(srv.total_service, 0) as services
               FROM companies c
+              LEFT JOIN users u_mod ON u_mod.id = c.modified_by
               LEFT JOIN (
                 SELECT company_id, SUM(grand_total) as total_sales FROM sales
                 WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
@@ -389,13 +393,15 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           parentOptions = pRows;
         }
         const rows = await sql`
-          SELECT c.*, p.name as parent_name
+          SELECT c.*, p.name as parent_name, u_mod.username as modified_by_username
           FROM companies c
           LEFT JOIN companies p ON c.parent_company_id = p.id
+          LEFT JOIN users u_mod ON u_mod.id = c.modified_by
           WHERE (${searchPat === null} OR COALESCE(c.name, '') ILIKE ${searchPat} OR COALESCE(c.gstin, '') ILIKE ${searchPat} OR COALESCE(c.city, '') ILIKE ${searchPat})
           ORDER BY c.id ASC
           LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
         `;
+        hydrateActorUsernames(rows);
         return res.status(200).json({
           success: true,
           companies: rows,
@@ -412,9 +418,10 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             WITH target AS (
               SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}
             )
-            SELECT c.*, p.name as parent_name
+            SELECT c.*, p.name as parent_name, u_mod.username as modified_by_username
             FROM companies c
             LEFT JOIN companies p ON c.parent_company_id = p.id
+            LEFT JOIN users u_mod ON u_mod.id = c.modified_by
             CROSS JOIN target t
             WHERE c.id = COALESCE(t.parent_company_id, t.id)
                OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
@@ -423,6 +430,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           `;
         }
       }
+      hydrateActorUsernames(rows);
       const qLower = searchQ.toLowerCase();
       const filteredRows = qLower
         ? rows.filter(r => (r.name || '').toLowerCase().includes(qLower) || (r.gstin || '').toLowerCase().includes(qLower) || (r.city || '').toLowerCase().includes(qLower))
@@ -1425,10 +1433,13 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const listPromise = sql`
         SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.is_active, u.last_login_at, u.created_at,
                u.company_id, u.employee_id, u.custom_menus_json, c.name as company_name, e.name as employee_name,
-               u.modified_by, u.modified_by_name, COALESCE(u.modified_at, u.created_at) as modified_at
+               u.modified_by,
+               COALESCE(NULLIF(CASE WHEN u.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(u.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+               COALESCE(u.modified_at, u.created_at) as modified_at
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
         LEFT JOIN employees e ON u.employee_id = e.id
+        LEFT JOIN users u_mod ON u_mod.id = u.modified_by
         WHERE (${isAllUsers} OR u.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -1829,12 +1840,14 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
                COALESCE(e.name, u_assigned.username) as employee_name,
                COALESCE(e.department, u_assigned.role) as department,
                c.name as company_name,
-               u_creator.username as assigned_by_name
+               u_creator.username as assigned_by_name,
+               u_mod.username as modified_by_username
         FROM employee_tasks t
         LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
         LEFT JOIN employees e ON t.employee_id = e.id OR u_assigned.employee_id = e.id
         LEFT JOIN companies c ON t.company_id = c.id
         LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(t.modified_by, t.assigned_by, t.user_id)
         WHERE (${isAllTasks} OR t.company_id = ${targetCompId})
           AND (${targetDateVal === null} OR (t.due_date IS NOT NULL AND t.due_date::date = ${targetDateVal}::date) OR t.created_at::date = ${targetDateVal}::date)
           AND (${statusVal === null} OR t.status = ${statusVal})
@@ -1848,6 +1861,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
 
       return res.status(200).json({
         success: true,
@@ -1884,19 +1898,22 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         SELECT t.*,
                COALESCE(e.name, u_assigned.username) as employee_name,
                c.name as company_name,
-               u_creator.username as assigned_by_name
+               u_creator.username as assigned_by_name,
+               u_mod.username as modified_by_username
         FROM employee_tasks t
         LEFT JOIN users u_assigned ON t.user_id = u_assigned.id
         LEFT JOIN employees e ON (${empId !== null} AND (t.employee_id = e.id OR u_assigned.employee_id = e.id))
                               OR (${empId === null} AND t.employee_id = e.id)
         LEFT JOIN companies c ON t.company_id = c.id
         LEFT JOIN users u_creator ON t.assigned_by = u_creator.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(t.modified_by, t.assigned_by, t.user_id)
         WHERE (t.user_id = ${user.id} OR (${empId !== null} AND t.employee_id = ${empId}))
           AND (${targetDateVal === null} OR (t.due_date IS NOT NULL AND t.due_date::date = ${targetDateVal}::date) OR t.created_at::date = ${targetDateVal}::date)
           AND (${statusVal === null} OR t.status = ${statusVal})
         ORDER BY t.due_date DESC NULLS LAST, t.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
 
       return res.status(200).json({
         success: true,

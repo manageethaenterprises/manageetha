@@ -2,7 +2,7 @@ const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 const { ensureSecurityMonitorSchema, withRequestMonitor } = require("../shared/securityMonitor");
-const { AUDITED_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema } = require("../shared/auditTrail");
+const { AUDITED_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, backfillAuditActorUsernames } = require("../shared/auditTrail");
 
 module.exports = withRequestMonitor("setup", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
@@ -1526,6 +1526,7 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
     `;
     await ensureAuditLogsSchema(sql);
     await ensureAuditColumnsForTables(sql, 'setup_all_tables', Array.from(AUDITED_TABLES));
+    await backfillAuditActorUsernames(sql);
 
     await sql`
       CREATE TABLE IF NOT EXISTS daily_store_reports (

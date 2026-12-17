@@ -16,7 +16,7 @@ const {
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
@@ -1408,7 +1408,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
                s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
                s.created_at, s.source_parent_supplier_id,
-               s.modified_by, s.modified_by_name, COALESCE(s.modified_at, s.created_at) as modified_at,
+               s.modified_by,
+               COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+               COALESCE(s.modified_at, s.created_at) as modified_at,
                (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
                c.name as company_name,
                c.parent_company_id as company_parent_id,
@@ -1416,6 +1418,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                COALESCE(s.is_inhouse, false) as is_inhouse
         FROM suppliers s
         LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = s.modified_by
         WHERE s.is_active = true
           AND (
             ${isAllSup}
@@ -1688,11 +1691,14 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         SELECT el.id, el.company_id, el.entity_type, el.entity_id, el.post_date, el.document_no,
                el.entry_type, el.narration, el.debit, el.credit, el.payment_mode, el.bank_name,
                el.reference_id, el.created_by, el.created_at,
-               el.modified_by, el.modified_by_name, COALESCE(el.modified_at, el.created_at) as modified_at,
+               el.modified_by,
+               COALESCE(NULLIF(CASE WHEN el.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(el.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
+               COALESCE(el.modified_at, el.created_at) as modified_at,
                (el.attachments_json IS NOT NULL AND octet_length(el.attachments_json) > 10) as has_attachments,
                u.username as created_by_name
         FROM entity_ledger el
         LEFT JOIN users u ON el.created_by = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(el.modified_by, el.created_by)
         WHERE el.entity_type = ${entityType} AND el.entity_id = ${entityId}
         ORDER BY el.post_date ASC, el.id ASC
       `;
@@ -1722,9 +1728,12 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         if (entityType === "supplier") {
           try {
             const purRows = await sql`
-              SELECT p.id, p.purchase_date, p.purchase_invoice_no, p.bill_number, p.grand_total, p.total_amount, p.created_at,
-                     p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at
+              SELECT p.id, p.purchase_date, p.purchase_invoice_no, p.bill_number, p.grand_total, p.total_amount, p.created_at, p.created_by,
+                     COALESCE(p.modified_by, p.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+                     COALESCE(p.modified_at, p.created_at) as modified_at
               FROM purchases p
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, p.created_by)
               WHERE p.supplier_id = ${entityId}
               ORDER BY p.purchase_date ASC, p.id ASC
             `;
@@ -1752,9 +1761,12 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
           try {
             const expRows = await sql`
-              SELECT e.id, e.expense_date, e.receipt_number, e.amount, e.payment_mode, e.notes, e.created_at,
-                     e.modified_by, e.modified_by_name, COALESCE(e.modified_at, e.created_at) as modified_at
+              SELECT e.id, e.expense_date, e.receipt_number, e.amount, e.payment_mode, e.notes, e.created_at, e.created_by,
+                     COALESCE(e.modified_by, e.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN e.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(e.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+                     COALESCE(e.modified_at, e.created_at) as modified_at
               FROM expenses e
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(e.modified_by, e.created_by)
               WHERE (
                 LOWER(TRIM(COALESCE(e.dealer_receiver, ''))) = LOWER(TRIM(${entity.legal_name}))
                 OR (e.receipt_number LIKE 'EXP-PUR-%' AND EXISTS (
@@ -1787,9 +1799,12 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         } else if (entityType === "dealer") {
           try {
             const saleRows = await sql`
-              SELECT s.id, s.invoice_date, s.sale_date, s.invoice_number, s.challan_number, s.grand_total, s.total_amount, s.paid_amount, s.payment_mode, s.created_at,
-                     s.modified_by, s.modified_by_name, COALESCE(s.modified_at, s.created_at) as modified_at
+              SELECT s.id, s.invoice_date, s.sale_date, s.invoice_number, s.challan_number, s.grand_total, s.total_amount, s.paid_amount, s.payment_mode, s.created_at, s.created_by,
+                     COALESCE(s.modified_by, s.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+                     COALESCE(s.modified_at, s.created_at) as modified_at
               FROM sales s
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
               WHERE s.dealer_id = ${entityId}
                  OR LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(${entity.legal_name}))
                  OR LOWER(TRIM(COALESCE(s.customer_name, ''))) = LOWER(TRIM(${entity.trade_name || '---'}))
@@ -2079,9 +2094,11 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         )
         SELECT h.*,
                COALESCE(rs.code_rate_count, 1)::int as code_rate_count,
-               COALESCE(rs.supported_rates, h.gst_rate::text || '%') as supported_rates
+               COALESCE(rs.supported_rates, h.gst_rate::text || '%') as supported_rates,
+               u_mod.username as modified_by_username
         FROM hsn_codes h
         LEFT JOIN rate_summary rs ON LOWER(TRIM(h.code)) = rs.code_key
+        LEFT JOIN users u_mod ON u_mod.id = h.modified_by
         WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
           AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
         ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC
@@ -2122,6 +2139,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         };
         totalCount = cntRows?.[0]?.total || 0;
       }
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         hsn_codes: rows,
@@ -2356,8 +2374,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
             AND (${compScopeNull} OR p.company_id = ${targetCompId})
             AND (${filterSupId === null} OR p.supplier_id = ${filterSupId} OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.product_id = p.id AND ps.supplier_id = ${filterSupId}))
         )
-        SELECT *
+        SELECT rp.*, u_mod.username as modified_by_username
         FROM ranked_products rp
+        LEFT JOIN users u_mod ON u_mod.id = rp.modified_by
         WHERE (
           ${searchPat === null}
           OR COALESCE(rp.computed_all_sku, '') ILIKE ${searchPat}
@@ -2484,6 +2503,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           r.supplier_name = r.suppliers[0].supplier_name;
         }
       });
+      hydrateActorUsernames(rows);
 
       return res.status(200).json({
         success: true,
@@ -3084,7 +3104,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                t.dispatch_date_time, t.transport_charges, t.vehicle_details, t.driver_info,
                t.dispatch_notes, t.dispatched_by_user_id, t.received_date_time,
                t.receiving_vehicle_details, t.receiving_notes, t.received_by_user_id,
-               t.status, t.created_at, t.modified_by, t.modified_by_name,
+               t.status, t.created_at,
+               COALESCE(t.modified_by, t.received_by_user_id, t.dispatched_by_user_id) as modified_by,
+               COALESCE(NULLIF(CASE WHEN t.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(t.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                COALESCE(t.modified_at, t.created_at) as modified_at,
                t.transfer_number as transfer_code,
                t.vehicle_details as vehicle_no,
@@ -3109,6 +3131,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         LEFT JOIN companies fc ON t.from_company_id = fc.id
         LEFT JOIN companies tc ON t.to_company_id = tc.id
         LEFT JOIN products p ON t.product_id = p.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(t.modified_by, t.received_by_user_id, t.dispatched_by_user_id)
         WHERE (${!hasStatus} OR t.status = ${statusFilter})
           AND (${!hasTargetIds} OR t.from_company_id = ANY(${targetCompanyIds}) OR t.to_company_id = ANY(${targetCompanyIds}))
           AND (
@@ -3548,10 +3571,12 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
 
       const rowsPromise = sql`
-        SELECT po.*, v.legal_name as supplier_name, c.name as company_name
+        SELECT po.*, v.legal_name as supplier_name, c.name as company_name,
+               u_mod.username as modified_by_username
         FROM purchase_orders po
         LEFT JOIN suppliers v ON po.supplier_id = v.id
         LEFT JOIN companies c ON po.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(po.modified_by, po.created_by)
         WHERE (${isAll} OR po.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -3609,6 +3634,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         const cntMap = new Map(itemCounts.map(ic => [parseInt(ic.po_id, 10), ic.item_count]));
         rows.forEach(r => { r.item_count = cntMap.get(r.id) || 0; });
       }
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         purchase_orders: rows,
@@ -3624,13 +3650,16 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         SELECT po.*,
                v.legal_name as supplier_name, v.trade_name as supplier_trade_name, v.gstin as supplier_gstin,
                v.phone as supplier_phone, v.email as supplier_email, v.address as supplier_address, v.contact_person as supplier_contact,
-               c.name as company_name, c.address as company_address, c.phone as company_phone, c.email as company_email, c.gstin as company_gstin, c.state as company_state, c.state_code as company_state_code
+               c.name as company_name, c.address as company_address, c.phone as company_phone, c.email as company_email, c.gstin as company_gstin, c.state as company_state, c.state_code as company_state_code,
+               u_mod.username as modified_by_username
         FROM purchase_orders po
         LEFT JOIN suppliers v ON po.supplier_id = v.id
         LEFT JOIN companies c ON po.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(po.modified_by, po.created_by)
         WHERE po.id = ${poId}
       `;
       if (po.length === 0) return res.status(404).json({ error: "Purchase Order not found" });
+      hydrateActorUsernames(po);
 
       const items = await sql`
         SELECT poi.*, p.name as product_name, p.brand, p.model, p.sku, p.hsn_sac, p.unit_of_measure, p.gst_rate
@@ -4313,7 +4342,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-               p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
+               COALESCE(p.modified_by, p.created_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+               COALESCE(p.modified_at, p.created_at) as modified_at,
                (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                v.legal_name as supplier_name,
                v.trade_name as supplier_trade_name,
@@ -4325,6 +4356,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         FROM purchases p
         LEFT JOIN suppliers v ON p.supplier_id = v.id
         LEFT JOIN companies c ON p.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, p.created_by)
         WHERE (${isAll} OR p.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -4527,12 +4559,15 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-               p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
+               COALESCE(p.modified_by, p.created_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+               COALESCE(p.modified_at, p.created_at) as modified_at,
                (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                v.legal_name as supplier_name, v.legal_name as supplier_legal_name, v.phone as supplier_phone, v.trade_name as supplier_trade_name, c.name as company_name
         FROM purchases p
         LEFT JOIN suppliers v ON p.supplier_id = v.id
         LEFT JOIN companies c ON p.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, p.created_by)
         WHERE (${isAllComps} OR p.company_id = ${cId})
           AND (
             ${statusFilter === 'all'}
@@ -4675,13 +4710,16 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                  p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                  p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                  p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
+                 COALESCE(p.modified_by, p.created_by) as modified_by,
+                 COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+                 COALESCE(p.modified_at, p.created_at) as modified_at,
                  (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
                  c.name as company_name
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, p.created_by)
           WHERE p.pending_amount > 0 OR p.payment_status != 'paid'
           ORDER BY p.purchase_date ASC
         `;
@@ -4692,13 +4730,16 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                  p.interest_rate, p.interest_frequency, p.due_date, p.tax_type, p.subtotal,
                  p.overall_discount_type, p.overall_discount_value, p.overall_discount_amount,
                  p.overall_discount_tax_adj, p.overall_discount_scope, p.round_off, p.created_by, p.created_at,
-                 p.modified_by, p.modified_by_name, COALESCE(p.modified_at, p.created_at) as modified_at,
+                 COALESCE(p.modified_by, p.created_by) as modified_by,
+                 COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+                 COALESCE(p.modified_at, p.created_at) as modified_at,
                  (p.attachments_json IS NOT NULL AND octet_length(p.attachments_json) > 10) as has_bill_doc,
                  v.legal_name as supplier_name, v.phone as supplier_phone, v.email as supplier_email,
                  c.name as company_name
           FROM purchases p
           LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, p.created_by)
           WHERE p.company_id = ${cId} AND (p.pending_amount > 0 OR p.payment_status != 'paid')
           ORDER BY p.purchase_date ASC
         `;

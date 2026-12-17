@@ -183,7 +183,12 @@ async function handleSettings(req, res) {
       const rows = await sql`
         SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
                u.employee_id, u.is_active, u.created_at, u.last_login_at,
-               u.modified_by, u.modified_by_name, COALESCE(u.modified_at, u.created_at) as modified_at,
+               u.modified_by,
+               COALESCE(
+                 NULLIF(CASE WHEN u.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(u.modified_by_name) END, ''),
+                 (SELECT u_mod.username FROM users u_mod WHERE u_mod.id = u.modified_by LIMIT 1)
+               ) as modified_by_name,
+               COALESCE(u.modified_at, u.created_at) as modified_at,
                c.name as company_name, c.gstin as company_gstin, c.logo_data as company_logo
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
@@ -437,10 +442,13 @@ async function handleSettings(req, res) {
       const rows = await sql`
         SELECT u.id, u.username, u.full_name, u.email, u.phone, u.role, u.company_id,
                u.employee_id, u.is_active, u.created_at, u.last_login_at,
-               u.modified_by, u.modified_by_name, COALESCE(u.modified_at, u.created_at) as modified_at,
+               u.modified_by,
+               COALESCE(NULLIF(CASE WHEN u.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(u.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+               COALESCE(u.modified_at, u.created_at) as modified_at,
                c.name as company_name, c.gstin as company_gstin
         FROM users u
         LEFT JOIN companies c ON u.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = u.modified_by
         WHERE (${!filterByComp} OR u.company_id = ${cId})
           AND (
             ${searchPat === null}

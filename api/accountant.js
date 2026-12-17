@@ -12,7 +12,7 @@ const {
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let capitalColEnsured = false;
@@ -66,13 +66,15 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const rows = await sql`
         SELECT ce.id, ce.company_id, ce.financial_year_id, ce.old_value, ce.new_value,
                ce.effective_date, ce.reason, ce.changed_by, ce.created_at, ce.bank_account_id,
-               ce.modified_by, COALESCE(ce.modified_by_name, u.username) as modified_by_name,
+               COALESCE(ce.modified_by, ce.changed_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN ce.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(ce.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                COALESCE(ce.modified_at, ce.created_at) as modified_at,
                (ce.auditor_report_attachment IS NOT NULL AND octet_length(ce.auditor_report_attachment) > 10) as has_auditor_report,
                c.name as company_name, u.username as changed_by_user
         FROM capital_entries ce
         LEFT JOIN companies c ON ce.company_id = c.id
         LEFT JOIN users u ON ce.changed_by = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(ce.modified_by, ce.changed_by)
         WHERE (${isAll} OR ce.company_id = ${cId})
         ORDER BY ce.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
@@ -206,7 +208,8 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
                e.gstin, e.amount, e.gst_details_json, e.payment_mode, e.transaction_ref,
                e.bank_account, e.bank_account_id, e.description, e.approval_status,
                e.approved_by, e.receipt_number, e.created_by, e.created_at,
-               e.modified_by, COALESCE(e.modified_by_name, u.username) as modified_by_name,
+               COALESCE(e.modified_by, e.created_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN e.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(e.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                COALESCE(e.modified_at, e.created_at) as modified_at,
                (e.attachment IS NOT NULL AND octet_length(e.attachment) > 10) as has_attachment,
                COALESCE(e.invoice_date, p.purchase_date, s.invoice_date, s.sale_date) as invoice_date,
@@ -216,6 +219,7 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         LEFT JOIN sales s ON e.receipt_number = ('EXP-INC-' || s.id::text)
         LEFT JOIN companies c ON e.company_id = c.id
         LEFT JOIN users u ON e.created_by = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(e.modified_by, e.created_by)
         WHERE (${isAll} OR e.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -334,13 +338,15 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       }
 
       const rows = await sql`
-        SELECT l.*, c.name as company_name
+        SELECT l.*, c.name as company_name, u_mod.username as modified_by_username
         FROM loans l
         LEFT JOIN companies c ON l.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = l.modified_by
         WHERE (${isAll} OR l.company_id = ${cId})
         ORDER BY l.created_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         loans: rows,
@@ -378,20 +384,23 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       let rows;
       if (isAll) {
         rows = await sql`
-          SELECT b.*, c.name as company_name
+          SELECT b.*, c.name as company_name, u_mod.username as modified_by_username
           FROM bank_accounts b
           LEFT JOIN companies c ON b.company_id = c.id
+          LEFT JOIN users u_mod ON u_mod.id = b.modified_by
           ORDER BY b.is_primary DESC, b.created_at DESC
         `;
       } else {
         rows = await sql`
-          SELECT b.*, c.name as company_name
+          SELECT b.*, c.name as company_name, u_mod.username as modified_by_username
           FROM bank_accounts b
           LEFT JOIN companies c ON b.company_id = c.id
+          LEFT JOIN users u_mod ON u_mod.id = b.modified_by
           WHERE b.company_id = ${parseInt(compQuery)}
           ORDER BY b.is_primary DESC, b.created_at DESC
         `;
       }
+      hydrateActorUsernames(rows);
       return res.status(200).json({ success: true, bank_accounts: rows });
     }
 
@@ -556,12 +565,14 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const statements = await sql`
         SELECT s.id, s.bank_account_id, s.company_id, s.statement_period_from, s.statement_period_to,
                s.file_name, s.notes, s.uploaded_by, s.uploaded_at,
-               s.modified_by, COALESCE(s.modified_by_name, u.username, 'User') as modified_by_name,
+               COALESCE(s.modified_by, s.uploaded_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username, u.username, 'User') as modified_by_name,
                COALESCE(s.modified_at, s.uploaded_at) as modified_at,
                (s.file_url IS NOT NULL AND octet_length(s.file_url) > 10) as has_file,
                COALESCE(u.username, 'User') as uploaded_by_name
         FROM bank_statements s
         LEFT JOIN users u ON s.uploaded_by = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.uploaded_by)
         WHERE s.bank_account_id = ${bankAccId}
         ORDER BY s.uploaded_at DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
@@ -1256,13 +1267,15 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         SELECT al.id, al.company_id, al.type, al.category, al.title, al.amount,
                al.purchase_cost, al.depreciation_rate, al.depreciation_method, al.accumulated_depreciation,
                al.as_of_date, al.reference_number, al.description, al.created_by, al.created_at, al.updated_at,
-               al.modified_by, COALESCE(al.modified_by_name, u.username) as modified_by_name,
+               COALESCE(al.modified_by, al.created_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN al.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(al.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                COALESCE(al.modified_at, al.updated_at, al.created_at) as modified_at,
                (al.attachment IS NOT NULL AND octet_length(al.attachment) > 10) as has_attachment,
                c.name as company_name, u.username as created_by_user
         FROM assets_liabilities al
         LEFT JOIN companies c ON al.company_id = c.id
         LEFT JOIN users u ON al.created_by = u.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(al.modified_by, al.created_by)
         WHERE (${isAll} OR al.company_id = ${cId})
           AND (${typeFilter === 'all'} OR al.type = ${typeFilter})
           AND (${catFilter === 'all'} OR al.category = ${catFilter})

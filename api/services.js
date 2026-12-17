@@ -3,7 +3,7 @@ const { getNextFamilyServiceJobNumber, getNextFamilyServiceReceiptNumber } = req
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -267,12 +267,14 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       }
 
       const rows = await sql`
-        SELECT sj.*, cust.name as customer_name_ref, m.name as mechanic_name, c.name as company_name, p.name as product_name
+        SELECT sj.*, cust.name as customer_name_ref, m.name as mechanic_name, c.name as company_name, p.name as product_name,
+               u_mod.username as modified_by_username
         FROM service_jobs sj
         LEFT JOIN customers cust ON sj.customer_id = cust.id
         LEFT JOIN mechanics m ON sj.mechanic_id = m.id
         LEFT JOIN companies c ON sj.company_id = c.id
         LEFT JOIN products p ON sj.product_id = p.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
         WHERE (${isAll} OR sj.company_id = ${cId})
           AND (
             ${typeFilter === 'all' || typeFilter === ''}
@@ -294,6 +296,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         ORDER BY sj.created_at DESC, sj.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
 
       return res.status(200).json({
         success: true,
@@ -547,11 +550,13 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       }
 
       const rows = await sql`
-        SELECT sp.*, sj.job_number, sj.service_type, sj.serial_number, cust.name as customer_name, cust.phone as customer_phone, c.name as company_name
+        SELECT sp.*, sj.job_number, sj.service_type, sj.serial_number, cust.name as customer_name, cust.phone as customer_phone, c.name as company_name,
+               u_mod.username as modified_by_username
         FROM service_payments sp
         LEFT JOIN service_jobs sj ON sp.job_id = sj.id
         LEFT JOIN customers cust ON sj.customer_id = cust.id
         LEFT JOIN companies c ON sp.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sp.modified_by, sj.created_by)
         WHERE (${isAll} OR sp.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -565,6 +570,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         ORDER BY sp.created_at DESC, sp.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         payments: rows,
@@ -578,15 +584,18 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       if (!jobId) return res.status(400).json({ error: "Job ID required" });
 
       const jobRows = await sql`
-        SELECT sj.*, cust.name as customer_name_ref, cust.phone as customer_phone_ref, m.name as mechanic_name, m.phone as mechanic_phone, c.name as company_name, p.name as product_name
+        SELECT sj.*, cust.name as customer_name_ref, cust.phone as customer_phone_ref, m.name as mechanic_name, m.phone as mechanic_phone, c.name as company_name, p.name as product_name,
+               u_mod.username as modified_by_username
         FROM service_jobs sj
         LEFT JOIN customers cust ON sj.customer_id = cust.id
         LEFT JOIN mechanics m ON sj.mechanic_id = m.id
         LEFT JOIN companies c ON sj.company_id = c.id
         LEFT JOIN products p ON sj.product_id = p.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
         WHERE sj.id = ${jobId}
       `;
       if (jobRows.length === 0) return res.status(404).json({ error: "Job not found" });
+      hydrateActorUsernames(jobRows);
 
       const parts = await sql`SELECT * FROM service_parts WHERE job_id = ${jobId} ORDER BY id ASC`;
       const payments = await sql`SELECT * FROM service_payments WHERE job_id = ${jobId} ORDER BY created_at DESC`;
@@ -620,20 +629,22 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       }
 
       const rows = await sql`
-        SELECT *
-        FROM mechanics
-        WHERE is_active = true
-          AND (${isAll} OR company_id = ${cId} OR company_id IS NULL)
+        SELECT m.*, u_mod.username as modified_by_username
+        FROM mechanics m
+        LEFT JOIN users u_mod ON u_mod.id = m.modified_by
+        WHERE m.is_active = true
+          AND (${isAll} OR m.company_id = ${cId} OR m.company_id IS NULL)
           AND (
             ${searchPat === null}
-            OR COALESCE(name, '') ILIKE ${searchPat}
-            OR COALESCE(phone, '') ILIKE ${searchPat}
-            OR COALESCE(role, '') ILIKE ${searchPat}
-            OR COALESCE(specialization, '') ILIKE ${searchPat}
+            OR COALESCE(m.name, '') ILIKE ${searchPat}
+            OR COALESCE(m.phone, '') ILIKE ${searchPat}
+            OR COALESCE(m.role, '') ILIKE ${searchPat}
+            OR COALESCE(m.specialization, '') ILIKE ${searchPat}
           )
-        ORDER BY id ASC
+        ORDER BY m.id ASC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         mechanics: rows,

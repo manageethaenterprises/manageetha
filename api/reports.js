@@ -94,13 +94,15 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(s.payment_status, ''), 'completed') as payment_status,
                      'Sales Supply' as category_label,
                      COALESCE(s.supply_type, 'Taxable Goods Supply') as description,
-                     s.modified_by, s.modified_by_name,
+                     COALESCE(s.modified_by, s.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(s.modified_at, s.created_at) as modified_at
               FROM sales s
               LEFT JOIN invoices inv ON inv.sale_id = s.id
               LEFT JOIN companies c ON s.company_id = c.id
               LEFT JOIN customers cust ON s.customer_id = cust.id
               LEFT JOIN dealers v ON s.dealer_id = v.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
               WHERE s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY s.sale_date DESC
             `;
@@ -127,13 +129,15 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(s.payment_status, ''), 'completed') as payment_status,
                      'Sales Supply' as category_label,
                      COALESCE(s.supply_type, 'Taxable Goods Supply') as description,
-                     s.modified_by, s.modified_by_name,
+                     COALESCE(s.modified_by, s.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(s.modified_at, s.created_at) as modified_at
               FROM sales s
               LEFT JOIN invoices inv ON inv.sale_id = s.id
               LEFT JOIN companies c ON s.company_id = c.id
               LEFT JOIN customers cust ON s.customer_id = cust.id
               LEFT JOIN dealers v ON s.dealer_id = v.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
               WHERE (s.company_id = ${targetCompId} OR s.company_id IN (SELECT id FROM companies WHERE parent_company_id = ${targetCompId}))
                 AND s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY s.sale_date DESC
@@ -172,11 +176,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(sj.status, ''), 'closed') as payment_status,
                      'Service Revenue' as category_label,
                      COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description,
-                     sj.modified_by, sj.modified_by_name,
+                     COALESCE(sj.modified_by, sj.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN sj.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sj.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(sj.modified_at, sj.created_at) as modified_at
               FROM service_jobs sj
               LEFT JOIN companies c ON sj.company_id = c.id
               LEFT JOIN customers cust ON sj.customer_id = cust.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
               WHERE sj.created_at::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY sj.created_at DESC
             `;
@@ -203,11 +209,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(sj.status, ''), 'closed') as payment_status,
                      'Service Revenue' as category_label,
                      COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description,
-                     sj.modified_by, sj.modified_by_name,
+                     COALESCE(sj.modified_by, sj.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN sj.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sj.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(sj.modified_at, sj.created_at) as modified_at
               FROM service_jobs sj
               LEFT JOIN companies c ON sj.company_id = c.id
               LEFT JOIN customers cust ON sj.customer_id = cust.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
               WHERE sj.company_id = ${targetCompId} AND sj.created_at::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY sj.created_at DESC
             `;
@@ -245,10 +253,12 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(e.approval_status, ''), 'approved') as payment_status,
                      COALESCE(NULLIF(e.category, ''), 'Office Expense') as category_label,
                      COALESCE(NULLIF(e.description, ''), e.category) as description,
-                     e.modified_by, e.modified_by_name,
+                     COALESCE(e.modified_by, e.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN e.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(e.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(e.modified_at, e.created_at) as modified_at
               FROM expenses e
               LEFT JOIN companies c ON e.company_id = c.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(e.modified_by, e.created_by)
               WHERE e.expense_date::date BETWEEN ${startDate}::date AND ${endDate}::date
                 AND (e.receipt_number IS NULL OR e.receipt_number NOT LIKE 'EXP-PUR-%')
               ORDER BY e.expense_date DESC
@@ -276,10 +286,12 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(e.approval_status, ''), 'approved') as payment_status,
                      COALESCE(NULLIF(e.category, ''), 'Office Expense') as category_label,
                      COALESCE(NULLIF(e.description, ''), e.category) as description,
-                     e.modified_by, e.modified_by_name,
+                     COALESCE(e.modified_by, e.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN e.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(e.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(e.modified_at, e.created_at) as modified_at
               FROM expenses e
               LEFT JOIN companies c ON e.company_id = c.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(e.modified_by, e.created_by)
               WHERE e.company_id = ${targetCompId} 
                 AND e.expense_date::date BETWEEN ${startDate}::date AND ${endDate}::date
                 AND (e.receipt_number IS NULL OR e.receipt_number NOT LIKE 'EXP-PUR-%')
@@ -320,11 +332,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(p.payment_status, ''), 'paid') as payment_status,
                      'Employee Payroll' as category_label,
                      'Salary Payout for ' || p.month_year || ' (' || COALESCE(emp.employee_code, 'EMP') || ')' as description,
-                     p.modified_by, p.modified_by_name,
+                     p.modified_by,
+                     COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(p.modified_at, p.updated_at, p.created_at) as modified_at
               FROM payroll p
               LEFT JOIN companies c ON p.company_id = c.id
               LEFT JOIN employees emp ON p.employee_id = emp.id
+              LEFT JOIN users u_mod ON u_mod.id = p.modified_by
               WHERE COALESCE(p.payment_date, p.created_at::date) BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY transaction_date DESC
             `;
@@ -351,11 +365,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(p.payment_status, ''), 'paid') as payment_status,
                      'Employee Payroll' as category_label,
                      'Salary Payout for ' || p.month_year || ' (' || COALESCE(emp.employee_code, 'EMP') || ')' as description,
-                     p.modified_by, p.modified_by_name,
+                     p.modified_by,
+                     COALESCE(NULLIF(CASE WHEN p.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(p.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(p.modified_at, p.updated_at, p.created_at) as modified_at
               FROM payroll p
               LEFT JOIN companies c ON p.company_id = c.id
               LEFT JOIN employees emp ON p.employee_id = emp.id
+              LEFT JOIN users u_mod ON u_mod.id = p.modified_by
               WHERE p.company_id = ${targetCompId} AND COALESCE(p.payment_date, p.created_at::date) BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY transaction_date DESC
             `;
@@ -384,11 +400,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(ea.repayment_status, ''), 'active') as payment_status,
                      'Salary Advance' as category_label,
                      'Employee Salary Advance Payout' as description,
-                     ea.modified_by, ea.modified_by_name,
+                     COALESCE(ea.modified_by, ea.approved_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN ea.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(ea.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(ea.modified_at, ea.created_at) as modified_at
               FROM employee_advances ea
               LEFT JOIN companies c ON ea.company_id = c.id
               LEFT JOIN employees emp ON ea.employee_id = emp.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(ea.modified_by, ea.approved_by)
               WHERE ea.advance_date::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY ea.advance_date DESC
             `;
@@ -412,11 +430,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(ea.repayment_status, ''), 'active') as payment_status,
                      'Salary Advance' as category_label,
                      'Employee Salary Advance Payout' as description,
-                     ea.modified_by, ea.modified_by_name,
+                     COALESCE(ea.modified_by, ea.approved_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN ea.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(ea.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(ea.modified_at, ea.created_at) as modified_at
               FROM employee_advances ea
               LEFT JOIN companies c ON ea.company_id = c.id
               LEFT JOIN employees emp ON ea.employee_id = emp.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(ea.modified_by, ea.approved_by)
               WHERE ea.company_id = ${targetCompId} AND ea.advance_date::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY ea.advance_date DESC
             `;
@@ -454,12 +474,14 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(pur.payment_status, ''), 'completed') as payment_status,
                      'Supplier Stock Purchase' as category_label,
                      'Inward Inventory / Stock Receipt' as description,
-                     pur.modified_by, pur.modified_by_name,
+                     COALESCE(pur.modified_by, pur.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN pur.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(pur.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(pur.modified_at, pur.created_at) as modified_at
               FROM purchases pur
               LEFT JOIN companies c ON pur.company_id = c.id
               LEFT JOIN suppliers sup ON pur.supplier_id = sup.id
               LEFT JOIN dealers d ON pur.supplier_id = d.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(pur.modified_by, pur.created_by)
               WHERE COALESCE(pur.purchase_date, pur.created_at::date, CURRENT_DATE)::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY transaction_date DESC
             `;
@@ -486,12 +508,14 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(pur.payment_status, ''), 'completed') as payment_status,
                      'Supplier Stock Purchase' as category_label,
                      'Inward Inventory / Stock Receipt' as description,
-                     pur.modified_by, pur.modified_by_name,
+                     COALESCE(pur.modified_by, pur.created_by) as modified_by,
+                     COALESCE(NULLIF(CASE WHEN pur.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(pur.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(pur.modified_at, pur.created_at) as modified_at
               FROM purchases pur
               LEFT JOIN companies c ON pur.company_id = c.id
               LEFT JOIN suppliers sup ON pur.supplier_id = sup.id
               LEFT JOIN dealers d ON pur.supplier_id = d.id
+              LEFT JOIN users u_mod ON u_mod.id = COALESCE(pur.modified_by, pur.created_by)
               WHERE pur.company_id = ${targetCompId} AND COALESCE(pur.purchase_date, pur.created_at::date, CURRENT_DATE)::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY transaction_date DESC
             `;
@@ -622,7 +646,8 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
                  u.username as cashier_name,
-                 sp.modified_by, COALESCE(sp.modified_by_name, u.username) as modified_by_name,
+                 COALESCE(sp.modified_by, sp.cashier_id) as modified_by,
+                 COALESCE(NULLIF(CASE WHEN sp.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sp.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                  COALESCE(sp.modified_at, sp.created_at) as modified_at
           FROM sale_payments sp
           LEFT JOIN sales s ON sp.sale_id = s.id
@@ -631,6 +656,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
           LEFT JOIN customers cust ON s.customer_id = cust.id
           LEFT JOIN dealers v ON s.dealer_id = v.id
           LEFT JOIN users u ON sp.cashier_id = u.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(sp.modified_by, sp.cashier_id)
           WHERE sp.payment_date::date BETWEEN ${startDate}::date AND ${endDate}::date
             AND (LOWER(sp.payment_mode) LIKE '%cash%' OR sp.denominations IS NOT NULL OR s.denominations IS NOT NULL)
           ORDER BY sp.payment_date DESC, sp.id DESC
@@ -651,7 +677,8 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
                  u.username as cashier_name,
-                 sp.modified_by, COALESCE(sp.modified_by_name, u.username) as modified_by_name,
+                 COALESCE(sp.modified_by, sp.cashier_id) as modified_by,
+                 COALESCE(NULLIF(CASE WHEN sp.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sp.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                  COALESCE(sp.modified_at, sp.created_at) as modified_at
           FROM sale_payments sp
           LEFT JOIN sales s ON sp.sale_id = s.id
@@ -660,6 +687,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
           LEFT JOIN customers cust ON s.customer_id = cust.id
           LEFT JOIN dealers v ON s.dealer_id = v.id
           LEFT JOIN users u ON sp.cashier_id = u.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(sp.modified_by, sp.cashier_id)
           WHERE (sp.company_id = ${targetCompId} OR sp.company_id IN (SELECT id FROM companies WHERE parent_company_id = ${targetCompId}))
             AND sp.payment_date::date BETWEEN ${startDate}::date AND ${endDate}::date
             AND (LOWER(sp.payment_mode) LIKE '%cash%' OR sp.denominations IS NOT NULL OR s.denominations IS NOT NULL)
@@ -685,7 +713,8 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
                  u.username as cashier_name,
-                 s.modified_by, COALESCE(s.modified_by_name, u.username) as modified_by_name,
+                 COALESCE(s.modified_by, s.created_by) as modified_by,
+                 COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                  COALESCE(s.modified_at, s.created_at) as modified_at
           FROM sales s
           LEFT JOIN invoices inv ON inv.sale_id = s.id
@@ -693,6 +722,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
           LEFT JOIN customers cust ON s.customer_id = cust.id
           LEFT JOIN dealers v ON s.dealer_id = v.id
           LEFT JOIN users u ON s.created_by = u.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
           WHERE s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
             AND (LOWER(s.payment_mode) LIKE '%cash%' OR s.denominations IS NOT NULL)
             AND COALESCE(s.paid_amount, s.grand_total, 0) > 0
@@ -713,7 +743,8 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                  COALESCE(NULLIF(inv.invoice_number, ''), NULLIF(s.invoice_number, ''), NULLIF(s.challan_number, ''), 'SALE-' || s.id) as ref_no,
                  COALESCE(NULLIF(s.customer_name, ''), cust.name, v.legal_name, 'Counter Customer') as party_name,
                  u.username as cashier_name,
-                 s.modified_by, COALESCE(s.modified_by_name, u.username) as modified_by_name,
+                 COALESCE(s.modified_by, s.created_by) as modified_by,
+                 COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username, u.username) as modified_by_name,
                  COALESCE(s.modified_at, s.created_at) as modified_at
           FROM sales s
           LEFT JOIN invoices inv ON inv.sale_id = s.id
@@ -721,6 +752,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
           LEFT JOIN customers cust ON s.customer_id = cust.id
           LEFT JOIN dealers v ON s.dealer_id = v.id
           LEFT JOIN users u ON s.created_by = u.id
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
           WHERE (s.company_id = ${targetCompId} OR s.company_id IN (SELECT id FROM companies WHERE parent_company_id = ${targetCompId}))
             AND s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
             AND (LOWER(s.payment_mode) LIKE '%cash%' OR s.denominations IS NOT NULL)

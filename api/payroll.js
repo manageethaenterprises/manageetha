@@ -8,7 +8,7 @@ const {
 } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
+const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -237,7 +237,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             COALESCE(p.paid_leave_days, 0) as paid_leave_days,
             COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days,
             COALESCE(p.modified_by, e.modified_by) as modified_by,
-            COALESCE(p.modified_by_name, e.modified_by_name) as modified_by_name,
+            COALESCE(NULLIF(CASE WHEN COALESCE(p.modified_by_name, e.modified_by_name) ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(COALESCE(p.modified_by_name, e.modified_by_name)) END, ''), u_mod.username) as modified_by_name,
             COALESCE(p.modified_at, p.updated_at, e.modified_at, e.created_at) as modified_at
           FROM employees e
           LEFT JOIN payroll p ON (p.employee_id = e.id AND (p.month = ${month} OR p.month_year = ${month}))
@@ -252,6 +252,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           ) adv ON adv.employee_id = e.id
           LEFT JOIN companies c ON e.company_id = c.id
           LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, e.modified_by)
           WHERE e.employment_status = 'active'
             AND LOWER(COALESCE(e.name, '')) != 'superadmin'
             AND LOWER(COALESCE(e.department, '')) != 'superadmin'
@@ -316,7 +317,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
             COALESCE(p.paid_leave_days, 0) as paid_leave_days,
             COALESCE(p.unpaid_leave_days, 0) as unpaid_leave_days,
             COALESCE(p.modified_by, e.modified_by) as modified_by,
-            COALESCE(p.modified_by_name, e.modified_by_name) as modified_by_name,
+            COALESCE(NULLIF(CASE WHEN COALESCE(p.modified_by_name, e.modified_by_name) ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(COALESCE(p.modified_by_name, e.modified_by_name)) END, ''), u_mod.username) as modified_by_name,
             COALESCE(p.modified_at, p.updated_at, e.modified_at, e.created_at) as modified_at
           FROM employees e
           LEFT JOIN payroll p ON (p.employee_id = e.id AND (p.month = ${month} OR p.month_year = ${month}))
@@ -331,6 +332,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           ) adv ON adv.employee_id = e.id
           LEFT JOIN companies c ON e.company_id = c.id
           LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
+          LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, e.modified_by)
           WHERE e.company_id = ${cId} AND e.employment_status = 'active'
             AND LOWER(COALESCE(e.name, '')) != 'superadmin'
             AND LOWER(COALESCE(e.department, '')) != 'superadmin'
@@ -1019,10 +1021,12 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       }
 
       const rows = await sql`
-        SELECT a.*, e.name as employee_name, e.employee_code, e.department, c.name as company_name
+        SELECT a.*, e.name as employee_name, e.employee_code, e.department, c.name as company_name,
+               u_mod.username as modified_by_username
         FROM employee_advances a
         JOIN employees e ON a.employee_id = e.id
         LEFT JOIN companies c ON a.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(a.modified_by, a.approved_by)
         WHERE (${isAll} OR a.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -1034,6 +1038,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         ORDER BY a.created_at DESC, a.id DESC
         LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
       `;
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         advances: rows,
@@ -1211,11 +1216,13 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         SELECT l.*, e.name as employee_name, e.department, e.designation, e.user_id,
                COALESCE(lt.name, l.leave_type, 'Leave') as leave_type,
                COALESCE(lt.name, l.leave_type, 'Leave') as leave_type_name,
-               c.name as company_name
+               c.name as company_name,
+               u_mod.username as modified_by_username
         FROM leave_applications l
         JOIN employees e ON l.employee_id = e.id
         LEFT JOIN leave_types lt ON l.leave_type_id = lt.id
         LEFT JOIN companies c ON l.company_id = c.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(l.modified_by, l.approved_by, e.user_id)
         WHERE (${isAll} OR l.company_id = ${cId})
           AND (${empFilterId === null} OR l.employee_id = ${empFilterId})
           AND (${statusFilter === 'all'} OR LOWER(COALESCE(l.status, 'pending')) = ${statusFilter})
@@ -1241,6 +1248,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         `;
       }
 
+      hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
         leaves: rows,

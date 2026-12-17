@@ -93,13 +93,14 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
                c.name as company_name,
                a.id as attendance_id, a.login_time as check_in, a.logout_time as check_out,
                COALESCE(a.status, 'not_checked_in') as status, a.remarks as notes,
-               COALESCE(a.modified_by, e.modified_by) as modified_by,
-               COALESCE(a.modified_by_name, e.modified_by_name) as modified_by_name,
+               COALESCE(a.modified_by, a.marked_by, e.modified_by) as modified_by,
+               COALESCE(NULLIF(CASE WHEN COALESCE(a.modified_by_name, e.modified_by_name) ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(COALESCE(a.modified_by_name, e.modified_by_name)) END, ''), u_mod.username) as modified_by_name,
                COALESCE(a.modified_at, a.created_at, e.modified_at, e.created_at) as modified_at
         FROM employees e
         LEFT JOIN companies c ON e.company_id = c.id
         LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = ${date}
         LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(a.modified_by, a.marked_by, e.modified_by)
         WHERE e.employment_status = 'active'
           AND (${isAll} OR e.company_id = ${cId})
           AND LOWER(COALESCE(e.name, '')) != 'superadmin'

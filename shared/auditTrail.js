@@ -111,6 +111,55 @@ function formatActorDisplayName(user) {
   return (fullName || username || (user.id ? `User #${user.id}` : "system")).slice(0, 145);
 }
 
+const NUMERIC_USER_LABEL_RE = /^User #\d+$/i;
+
+function isSyntheticUserLabel(val) {
+  return NUMERIC_USER_LABEL_RE.test(String(val || "").trim());
+}
+
+/**
+ * Populates readable username-based modified_by_name onto rows fetched with `SELECT *` +
+ * `LEFT JOIN users u_mod ON ...` so legacy rows never display synthetic `User #<id>` labels.
+ */
+function hydrateActorUsernames(rows) {
+  const list = Array.isArray(rows) ? rows : (rows && typeof rows === "object" ? [rows] : []);
+  for (const r of list) {
+    if (!r || typeof r !== "object") continue;
+    const candidates = [
+      r.modified_by_name,
+      r.modified_by_username,
+      r.updated_by_name,
+      r.created_by_user,
+      r.created_by_name,
+      r.changed_by_user,
+      r.uploaded_by_name,
+      r.validated_by_name,
+      r.assigned_by_name,
+      r.sent_by_name,
+      r.user_name,
+      r.cashier_name
+    ];
+    let resolved = "";
+    for (const c of candidates) {
+      const s = String(c || "").trim();
+      if (s && !isSyntheticUserLabel(s)) {
+        resolved = s;
+        break;
+      }
+    }
+    if (resolved && (!r.modified_by_name || isSyntheticUserLabel(r.modified_by_name))) {
+      r.modified_by_name = resolved;
+    }
+    if (!r.modified_by) {
+      r.modified_by =
+        r.created_by || r.cashier_id || r.changed_by || r.uploaded_by ||
+        r.performed_by || r.marked_by || r.updated_by || r.received_by_user_id ||
+        r.dispatched_by_user_id || null;
+    }
+  }
+  return rows;
+}
+
 function safeRawExec(sqlFn, query, params) {
   if (!sqlFn) return Promise.resolve([]);
   try {
@@ -484,11 +533,43 @@ function resetAuditEnsureCache() {
   auditLogSchemaPromise = null;
 }
 
+/**
+ * One-time single-roundtrip backfill for setup.js so any rows with modified_by set
+ * and blank or synthetic `User #<id>` modified_by_name receive the real users.username.
+ */
+async function backfillAuditActorUsernames(sql) {
+  if (!sql) return;
+  const arraySqlList = Array.from(AUDITED_TABLES).map((t) => `'${t}'`).join(",");
+  const doSql = `
+    DO $backfill$
+    DECLARE
+      t text;
+    BEGIN
+      IF to_regclass('users') IS NULL THEN RETURN; END IF;
+      FOREACH t IN ARRAY ARRAY[${arraySqlList}] LOOP
+        IF to_regclass(quote_ident(t)) IS NOT NULL THEN
+          BEGIN
+            EXECUTE format(
+              'UPDATE %I tbl SET modified_by_name = u.username FROM users u WHERE tbl.modified_by = u.id AND (tbl.modified_by_name IS NULL OR TRIM(tbl.modified_by_name) = '''' OR tbl.modified_by_name ~ ''^User #[0-9]+$'')',
+              t
+            );
+          EXCEPTION WHEN OTHERS THEN NULL;
+          END;
+        END IF;
+      END LOOP;
+    END $backfill$;
+  `;
+  await safeRawExec(sql, doSql).catch(() => {});
+}
+
 module.exports = {
   MODULE_AUDIT_TABLES,
   AUDITED_TABLES,
   formatActorDisplayName,
+  isSyntheticUserLabel,
+  hydrateActorUsernames,
   ensureAuditColumnsForTables,
+  backfillAuditActorUsernames,
   ensureAuditLogsSchema,
   isMutatingAuditRequest,
   parseSqlMutation,

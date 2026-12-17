@@ -972,6 +972,42 @@ async function trackAndValidateHsn(sql, hsnCode, gstRate, description = null, op
   }
 }
 
+async function collectHsnMismatchesForItems(sql, items) {
+  const mismatchesMap = {};
+  const hsnCheckCache = new Map();
+  for (const item of items) {
+    const hsnClean = (item.hsn_sac || item.hsncode || item.hsn || item.hsnsac || item.hsn_code || '').toString().trim();
+    if (!hsnClean) continue;
+    const pRate = parseSpreadsheetGstRate(item.gst_rate, 0);
+    const key = `${hsnClean.toLowerCase()}__${pRate}`;
+    let hsnCheck = hsnCheckCache.get(key);
+    if (!hsnCheck) {
+      hsnCheck = await trackAndValidateHsn(sql, hsnClean, pRate, item.hsn_description || null, { allowNewRate: false });
+      hsnCheckCache.set(key, hsnCheck);
+    }
+    if (!hsnCheck.valid && hsnCheck.isMismatch) {
+      if (!mismatchesMap[key]) {
+        mismatchesMap[key] = {
+          hsn_code: hsnClean,
+          existing_rates: hsnCheck.masterGstRates || [hsnCheck.masterGstRate],
+          existing_rates_str: hsnCheck.existingRatesStr,
+          new_rate: pRate,
+          sample_products: [],
+          count: 0
+        };
+      }
+      mismatchesMap[key].count += (parseInt(item.count, 10) > 0 ? parseInt(item.count, 10) : 1);
+      if (mismatchesMap[key].sample_products.length < 3) {
+        const pSample = item.product_name || item.name;
+        if (pSample && !mismatchesMap[key].sample_products.includes(pSample)) {
+          mismatchesMap[key].sample_products.push(pSample);
+        }
+      }
+    }
+  }
+  return Object.values(mismatchesMap);
+}
+
 function normalizeProductMatchText(val) {
   if (val === undefined || val === null) return null;
   const cleaned = String(val).trim().replace(/\s+/g, ' ');
@@ -3264,7 +3300,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "bulk-create") {
-      const { company_id, products, allow_new_hsn_rates } = req.body;
+      const { company_id, products, allow_new_hsn_rates, validate_hsn_only, skip_hsn_precheck, skip_sku_repair } = req.body;
       const compId = safeInt(company_id) || safeInt(user.company_id) || 1;
       if (!Array.isArray(products) || products.length === 0) {
         return res.status(400).json({ error: "Array of products required for bulk create" });
@@ -3272,34 +3308,8 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
       await ensureHsnConstraints(sql);
 
-      // Pre-check for any HSN rate mismatches across the uploaded batch
-      if (!allow_new_hsn_rates) {
-        const mismatchesMap = {};
-        for (const p of products) {
-          const hsnClean = (p.hsn_sac || p.hsn || p.hsn_code || '').toString().trim();
-          if (!hsnClean) continue;
-          const pRate = parseSpreadsheetGstRate(p.gst_rate, 0);
-          const hsnCheck = await trackAndValidateHsn(sql, hsnClean, pRate, p.hsn_description || null, { allowNewRate: false });
-          if (!hsnCheck.valid && hsnCheck.isMismatch) {
-            const key = `${hsnClean.toLowerCase()}__${pRate}`;
-            if (!mismatchesMap[key]) {
-              mismatchesMap[key] = {
-                hsn_code: hsnClean,
-                existing_rates: hsnCheck.masterGstRates || [hsnCheck.masterGstRate],
-                existing_rates_str: hsnCheck.existingRatesStr,
-                new_rate: pRate,
-                sample_products: [],
-                count: 0
-              };
-            }
-            mismatchesMap[key].count++;
-            if (mismatchesMap[key].sample_products.length < 3) {
-              mismatchesMap[key].sample_products.push(p.name || p.product_name);
-            }
-          }
-        }
-
-        const mismatchList = Object.values(mismatchesMap);
+      if (!allow_new_hsn_rates && !skip_hsn_precheck) {
+        const mismatchList = await collectHsnMismatchesForItems(sql, products);
         if (mismatchList.length > 0) {
           const first = mismatchList[0];
           return res.status(200).json({
@@ -3311,6 +3321,14 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         }
       }
 
+      if (validate_hsn_only) {
+        return res.status(200).json({
+          success: true,
+          hsn_valid: true,
+          checked_count: products.length
+        });
+      }
+
       const compList = await sql`SELECT id, LOWER(name) as lower_name FROM companies WHERE is_active = true`;
       const compMap = new Map();
       compList.forEach(c => { compMap.set((c.lower_name || "").replace(/\s+/g, ' ').trim(), c.id); });
@@ -3320,6 +3338,15 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const createdNames = [];
       const warnings = [];
       const touchedCompIds = new Set();
+      const supLookupCache = new Map();
+
+      async function getCachedCompanySupplierId(cid, nameStr) {
+        const key = `${cid}::${String(nameStr || "").trim().toLowerCase()}`;
+        if (supLookupCache.has(key)) return supLookupCache.get(key);
+        const id = await findOrCreateCompanySupplier(sql, cid, nameStr);
+        if (id) supLookupCache.set(key, id);
+        return id;
+      }
 
       for (const p of products) {
         if (!p.name) continue;
@@ -3340,7 +3367,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           const names = supName.split(/[;,]+/).map(s => s.trim()).filter(Boolean);
           for (let i = 0; i < names.length; i++) {
             const n = names[i];
-            const matchedId = await findOrCreateCompanySupplier(sql, pCompId, n);
+            const matchedId = await getCachedCompanySupplierId(pCompId, n);
             if (matchedId) {
               supList.push({
                 supplier_id: matchedId,
@@ -3357,7 +3384,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
           p.suppliers = supList;
           supId = supList.find(s => s.is_primary)?.supplier_id || supList[0].supplier_id;
         } else if (!supId && supName) {
-          supId = await findOrCreateCompanySupplier(sql, pCompId, supName);
+          supId = await getCachedCompanySupplierId(pCompId, supName);
         }
         p.supplier_id = supId;
 
@@ -3372,8 +3399,10 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         }
       }
 
-      for (const cid of touchedCompIds) {
-        await repairDuplicateCompanySkus(sql, cid);
+      if (!skip_sku_repair) {
+        for (const cid of touchedCompIds) {
+          await repairDuplicateCompanySkus(sql, cid);
+        }
       }
 
       let msg = `Bulk inventory import completed! ${createdCount} new product(s) created, ${updatedCount} existing product(s) updated.`;
@@ -4608,7 +4637,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "bulk-purchase-import") {
-      const { company_id, supplier_groups, allow_new_hsn_rates } = req.body;
+      const { company_id, supplier_groups, allow_new_hsn_rates, validate_hsn_only, skip_hsn_precheck } = req.body;
       const defaultCompId = safeInt(company_id) || safeInt(user.company_id) || 1;
 
       if (!Array.isArray(supplier_groups) || supplier_groups.length === 0) {
@@ -4617,37 +4646,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
 
       await ensureHsnConstraints(sql);
 
-      // Pre-check for any HSN rate mismatches across the uploaded purchase items
-      if (!allow_new_hsn_rates) {
-        const mismatchesMap = {};
-        for (const group of supplier_groups) {
-          if (!Array.isArray(group.items)) continue;
-          for (const item of group.items) {
-            const hsnClean = (item.hsn_sac || item.hsncode || item.hsn || item.hsnsac || '').toString().trim();
-            if (!hsnClean) continue;
-            const pRate = parseFloat(item.gst_rate || 0);
-            const hsnCheck = await trackAndValidateHsn(sql, hsnClean, pRate, null, { allowNewRate: false });
-            if (!hsnCheck.valid && hsnCheck.isMismatch) {
-              const key = `${hsnClean.toLowerCase()}__${pRate}`;
-              if (!mismatchesMap[key]) {
-                mismatchesMap[key] = {
-                  hsn_code: hsnClean,
-                  existing_rates: hsnCheck.masterGstRates || [hsnCheck.masterGstRate],
-                  existing_rates_str: hsnCheck.existingRatesStr,
-                  new_rate: pRate,
-                  sample_products: [],
-                  count: 0
-                };
-              }
-              mismatchesMap[key].count++;
-              if (mismatchesMap[key].sample_products.length < 3) {
-                mismatchesMap[key].sample_products.push(item.product_name || item.name);
-              }
-            }
-          }
-        }
-
-        const mismatchList = Object.values(mismatchesMap);
+      if (!allow_new_hsn_rates && !skip_hsn_precheck) {
+        const flatPurchaseItems = supplier_groups.flatMap(g => Array.isArray(g.items) ? g.items : []);
+        const mismatchList = await collectHsnMismatchesForItems(sql, flatPurchaseItems);
         if (mismatchList.length > 0) {
           const first = mismatchList[0];
           return res.status(200).json({
@@ -4657,6 +4658,14 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
             message: `HSN Code '${first.hsn_code}' already exists in HSN Master with ${first.existing_rates_str} GST, but your upload specifies ${first.new_rate}% for ${first.count} item(s) (e.g. ${first.sample_products.join(', ')}). Do you want to add ${first.new_rate}% to HSN Master while keeping the existing ${first.existing_rates_str}?`
           });
         }
+      }
+
+      if (validate_hsn_only) {
+        return res.status(200).json({
+          success: true,
+          hsn_valid: true,
+          checked_count: supplier_groups.reduce((s, g) => s + (Array.isArray(g.items) ? g.items.length : 0), 0)
+        });
       }
 
       const validatedGroupDocs = [];

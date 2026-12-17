@@ -2149,6 +2149,106 @@ function parseCsvTextToRows(rawText) {
   return { headers, rows };
 }
 
+function getOptimalUploadChunkSize(totalItems) {
+  const n = parseInt(totalItems, 10) || 0;
+  if (n <= 10) return Math.max(1, n);
+  if (n <= 100) return 10;
+  return 25;
+}
+
+function dedupeHsnPairsForValidation(items) {
+  const map = new Map();
+  for (const item of (items || [])) {
+    const hsn = (item.hsn_sac || item.hsnsac || item.hsn || item.hsn_code || "").toString().trim();
+    if (!hsn) continue;
+    const gst = parseSpreadsheetGstRate(item.gst_rate, 0);
+    const key = `${hsn.toLowerCase()}__${gst}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        hsn_sac: hsn,
+        gst_rate: gst,
+        name: item.name || item.product_name || hsn,
+        hsn_description: item.hsn_description || null,
+        count: 1
+      });
+    } else {
+      map.get(key).count++;
+    }
+  }
+  return Array.from(map.values());
+}
+
+function buildUploadProgressPanelHtml(panelId) {
+  return `
+    <div id="${panelId}" style="display:none;margin-top:14px;padding:14px 16px;border-radius:10px;border:1px solid #bfdbfe;background:linear-gradient(135deg, rgba(59,130,246,0.06), rgba(16,185,129,0.05));">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+        <div id="${panelId}Status" style="font-size:13px;font-weight:700;color:var(--text1);">Preparing upload...</div>
+        <div id="${panelId}Pct" style="font-size:16px;font-weight:800;color:#2563eb;white-space:nowrap;">0%</div>
+      </div>
+      <div style="width:100%;height:11px;background:rgba(148,163,184,0.25);border-radius:999px;overflow:hidden;">
+        <div id="${panelId}Bar" style="width:0%;height:100%;background:linear-gradient(90deg, #3b82f6, #10b981);border-radius:999px;transition:width 0.25s ease;"></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;font-size:12px;">
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+          <span id="${panelId}Uploaded" style="font-weight:700;color:#16a34a;">✅ Uploaded: 0 / 0</span>
+          <span id="${panelId}Remaining" style="font-weight:700;color:#ea580c;">⏳ Remaining: 0</span>
+          <span id="${panelId}Breakdown" style="font-weight:600;color:var(--text2);"></span>
+        </div>
+        <div id="${panelId}Detail" style="font-size:11.5px;color:var(--text3);font-weight:600;"></div>
+      </div>
+    </div>
+  `;
+}
+
+function updateUploadProgressPanel(rootEl, panelId, state = {}) {
+  const panel = rootEl ? rootEl.querySelector(`#${panelId}`) : null;
+  if (!panel) return null;
+  if (state.visible === false) {
+    panel.style.display = "none";
+    return null;
+  }
+  panel.style.display = "block";
+
+  const total = Math.max(0, parseInt(state.total || 0, 10));
+  const uploaded = Math.min(total, Math.max(0, parseInt(state.uploaded || 0, 10)));
+  const remaining = Math.max(0, total - uploaded);
+  const pct = total > 0 ? Math.min(100, Math.round((uploaded / total) * 100)) : 0;
+
+  const statusEl = panel.querySelector(`#${panelId}Status`);
+  const pctEl = panel.querySelector(`#${panelId}Pct`);
+  const barEl = panel.querySelector(`#${panelId}Bar`);
+  const upEl = panel.querySelector(`#${panelId}Uploaded`);
+  const remEl = panel.querySelector(`#${panelId}Remaining`);
+  const brkEl = panel.querySelector(`#${panelId}Breakdown`);
+  const detEl = panel.querySelector(`#${panelId}Detail`);
+
+  if (statusEl && state.statusText) statusEl.textContent = state.statusText;
+  if (pctEl) {
+    pctEl.textContent = `${pct}%`;
+    pctEl.style.color = state.isError ? "#dc2626" : (pct >= 100 ? "#16a34a" : "#2563eb");
+  }
+  if (barEl) {
+    barEl.style.width = `${pct}%`;
+    barEl.style.background = state.isError
+      ? "linear-gradient(90deg, #ef4444, #dc2626)"
+      : "linear-gradient(90deg, #3b82f6, #10b981)";
+  }
+  if (upEl) upEl.textContent = `✅ Uploaded: ${uploaded.toLocaleString('en-IN')} / ${total.toLocaleString('en-IN')}`;
+  if (remEl) remEl.textContent = `⏳ Remaining: ${remaining.toLocaleString('en-IN')}`;
+  if (brkEl) {
+    if (state.breakdownText !== undefined) {
+      brkEl.textContent = state.breakdownText;
+    } else if (state.updated !== undefined || state.created !== undefined) {
+      brkEl.textContent = `🔄 Updated: ${(state.updated || 0).toLocaleString('en-IN')} • ✨ New: ${(state.created || 0).toLocaleString('en-IN')}`;
+    } else {
+      brkEl.textContent = "";
+    }
+  }
+  if (detEl) detEl.textContent = state.detailText || "";
+
+  return { total, uploaded, remaining, pct };
+}
+
 // ── Universal Spreadsheet (Excel .xlsx/.xls & CSV) Parser Helper ──
 async function parseSpreadsheetFile(file) {
   if (typeof window.validateSafeUploadFile === "function") {
@@ -2374,6 +2474,8 @@ function openProductImportModal(onSuccessCallback) {
           </table>
         </div>
 
+        ${buildUploadProgressPanelHtml("invUploadProgress")}
+
         <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;background:var(--bg-card);padding:12px 16px;border-radius:8px;border:1px solid var(--border);flex-wrap:wrap;gap:10px;">
           <div style="font-size:13px;font-weight:600;color:var(--text2);" id="invSummaryStats"></div>
           <div style="display:flex;gap:10px;">
@@ -2386,7 +2488,11 @@ function openProductImportModal(onSuccessCallback) {
   `;
 
   document.body.appendChild(overlay);
-  overlay.querySelectorAll(".closeImpModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+  let isInvUploading = false;
+  overlay.querySelectorAll(".closeImpModal").forEach(b => b.addEventListener("click", () => {
+    if (isInvUploading) return;
+    overlay.remove();
+  }));
 
   const dlBtn = overlay.querySelector("#dlModalTemplateBtn");
   if (dlBtn) {
@@ -2403,10 +2509,27 @@ function openProductImportModal(onSuccessCallback) {
   const fileName = overlay.querySelector("#csvFileName");
   let parsedProducts = [];
   let mrpDerivedRows = new Set();
+  let invCompletedIdx = 0;
+  let invCreatedCount = 0;
+  let invUpdatedCount = 0;
+  let invCreatedNames = [];
+  let invWarnings = [];
 
   fileInp.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
+
+    invCompletedIdx = 0;
+    invCreatedCount = 0;
+    invUpdatedCount = 0;
+    invCreatedNames = [];
+    invWarnings = [];
+    updateUploadProgressPanel(overlay, "invUploadProgress", { visible: false });
+    const impBtn = overlay.querySelector("#confirmInvImportBtn");
+    if (impBtn) {
+      impBtn.disabled = false;
+      impBtn.textContent = "🚀 Confirm & Import Products Now";
+    }
 
     if (fileTitle) fileTitle.textContent = `✅ Selected: ${file.name}`;
     if (fileName) fileName.textContent = `Size: ${(file.size / 1024).toFixed(1)} KB | Ready to import`;
@@ -2522,46 +2645,161 @@ function openProductImportModal(onSuccessCallback) {
 
   overlay.querySelector("#confirmInvImportBtn").addEventListener("click", async () => {
     if (parsedProducts.length === 0) return alert("No valid product rows parsed to import.");
+    if (isInvUploading) return;
 
     const btn = overlay.querySelector("#confirmInvImportBtn");
-    btn.disabled = true;
-    btn.textContent = "⏳ Importing & Matching Products...";
+    const cancelBtns = overlay.querySelectorAll(".closeImpModal");
+    const totalItems = parsedProducts.length;
+    const chunkSize = getOptimalUploadChunkSize(totalItems);
+
+    const setInvUploadingUi = (uploading, customBtnText = null) => {
+      isInvUploading = uploading;
+      btn.disabled = uploading;
+      cancelBtns.forEach(cBtn => { cBtn.disabled = uploading; });
+      if (customBtnText) btn.textContent = customBtnText;
+    };
 
     async function sendImportRequest(allowNewHsnRates = false) {
       try {
-        const targetCompId = (!selectedCompanyId || selectedCompanyId === "all") ? (typeof currentCompanies !== 'undefined' && currentCompanies[0]?.id ? currentCompanies[0].id : 1) : selectedCompanyId;
-        const res = await fetch(`${API_BASE}/inventory?action=bulk-create`, {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({ 
-            company_id: targetCompId, 
-            products: parsedProducts,
-            allow_new_hsn_rates: allowNewHsnRates
-          })
+        const targetCompId = (!selectedCompanyId || selectedCompanyId === "all")
+          ? (typeof currentCompanies !== 'undefined' && currentCompanies[0]?.id ? currentCompanies[0].id : 1)
+          : selectedCompanyId;
+
+        setInvUploadingUi(true, `⏳ Uploading 0% (0/${totalItems})...`);
+        updateUploadProgressPanel(overlay, "invUploadProgress", {
+          visible: true,
+          total: totalItems,
+          uploaded: invCompletedIdx,
+          created: invCreatedCount,
+          updated: invUpdatedCount,
+          statusText: invCompletedIdx === 0 ? "🔍 Validating HSN & GST rates..." : "🚀 Resuming remaining items...",
+          detailText: `Batch size: ${chunkSize} items`
         });
-        const data = await res.json();
-        if (data.success) {
-          showToast(data.message || `Successfully imported ${parsedProducts.length} products!`, "success");
+
+        // Preflight HSN check once across distinct (hsn, gst_rate) pairs before uploading chunks
+        if (invCompletedIdx === 0 && !allowNewHsnRates) {
+          const hsnPairs = dedupeHsnPairsForValidation(parsedProducts);
+          if (hsnPairs.length > 0) {
+            const preRes = await fetch(`${API_BASE}/inventory?action=bulk-create`, {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({
+                company_id: targetCompId,
+                products: hsnPairs,
+                allow_new_hsn_rates: false,
+                validate_hsn_only: true
+              })
+            });
+            const preData = await preRes.json();
+            if (!preRes.ok) {
+              throw new Error(preData.error || preData.details || "HSN pre-validation failed");
+            }
+            if (preData.hsn_rate_confirmation_required && preData.mismatches) {
+              setInvUploadingUi(false, "🚀 Confirm & Import Products Now");
+              updateUploadProgressPanel(overlay, "invUploadProgress", { visible: false });
+              showHsnRateMismatchModal(preData.mismatches, async () => {
+                await sendImportRequest(true);
+              });
+              return;
+            }
+          }
+        }
+
+        const totalBatches = Math.ceil(totalItems / chunkSize);
+
+        while (invCompletedIdx < totalItems) {
+          const chunkStart = invCompletedIdx;
+          const chunkEnd = Math.min(totalItems, chunkStart + chunkSize);
+          const chunk = parsedProducts.slice(chunkStart, chunkEnd);
+          const isLastChunk = chunkEnd >= totalItems;
+          const batchNo = Math.floor(chunkStart / chunkSize) + 1;
+
+          const currentPct = Math.round((invCompletedIdx / totalItems) * 100);
+          setInvUploadingUi(true, `⏳ Uploading ${currentPct}% (${invCompletedIdx}/${totalItems})...`);
+          updateUploadProgressPanel(overlay, "invUploadProgress", {
+            visible: true,
+            total: totalItems,
+            uploaded: invCompletedIdx,
+            created: invCreatedCount,
+            updated: invUpdatedCount,
+            statusText: `⏳ Uploading items to Inventory... (${chunkStart + 1}–${chunkEnd} of ${totalItems})`,
+            detailText: `Batch ${batchNo} of ${totalBatches}`
+          });
+
+          const res = await fetch(`${API_BASE}/inventory?action=bulk-create`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              company_id: targetCompId,
+              products: chunk,
+              allow_new_hsn_rates: allowNewHsnRates,
+              skip_hsn_precheck: true,
+              skip_sku_repair: !isLastChunk
+            })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            const errMsg = (data.details && (data.error === "Server error" || !data.error))
+              ? data.details
+              : (data.error || data.details || `Failed at batch ${batchNo}`);
+            throw new Error(errMsg);
+          }
+
+          invCompletedIdx = chunkEnd;
+          invCreatedCount += Number(data.createdCount || 0);
+          invUpdatedCount += Number(data.updatedCount || 0);
+          if (Array.isArray(data.created_names)) {
+            invCreatedNames.push(...data.created_names);
+          }
+          if (Array.isArray(data.warnings)) {
+            invWarnings.push(...data.warnings);
+          }
+
+          const updatedState = updateUploadProgressPanel(overlay, "invUploadProgress", {
+            visible: true,
+            total: totalItems,
+            uploaded: invCompletedIdx,
+            created: invCreatedCount,
+            updated: invUpdatedCount,
+            statusText: isLastChunk ? "✅ All products uploaded & matched!" : "⏳ Uploading items to Inventory...",
+            detailText: isLastChunk ? "Completed" : `Batch ${batchNo} of ${totalBatches} complete`
+          });
+          if (updatedState) {
+            setInvUploadingUi(true, isLastChunk ? "✅ Upload Complete (100%)" : `⏳ Uploading ${updatedState.pct}% (${invCompletedIdx}/${totalItems})...`);
+          }
+        }
+
+        let finalMsg = `Bulk inventory import completed! ${invCreatedCount} new product(s) created, ${invUpdatedCount} existing product(s) updated.`;
+        if (invCreatedNames.length > 0) {
+          const previewCreated = invCreatedNames.slice(0, 5).join(", ");
+          finalMsg += ` New item(s): ${previewCreated}${invCreatedNames.length > 5 ? ` (+${invCreatedNames.length - 5} more)` : ""}.`;
+        }
+        if (invWarnings.length > 0) {
+          finalMsg += ` (${invWarnings.length} GST rate mismatch warning(s) flagged).`;
+        }
+
+        showToast(finalMsg, "success");
+        setTimeout(() => {
+          isInvUploading = false;
           overlay.remove();
           if (onSuccessCallback) onSuccessCallback();
-        } else if (data.hsn_rate_confirmation_required && data.mismatches) {
-          btn.disabled = false;
-          btn.textContent = "🚀 Confirm & Import Products Now";
-          showHsnRateMismatchModal(data.mismatches, async () => {
-            btn.disabled = true;
-            btn.textContent = "⏳ Adding HSN Rates & Importing...";
-            await sendImportRequest(true);
-          });
-        } else {
-          const errMsg = (data.details && (data.error === "Server error" || !data.error)) ? data.details : (data.error || data.details || "Failed to import products");
-          showToast(errMsg, "error");
-          btn.disabled = false;
-          btn.textContent = "🚀 Confirm & Import Products Now";
-        }
+        }, 450);
       } catch (err) {
+        const errState = updateUploadProgressPanel(overlay, "invUploadProgress", {
+          visible: true,
+          total: totalItems,
+          uploaded: invCompletedIdx,
+          created: invCreatedCount,
+          updated: invUpdatedCount,
+          isError: true,
+          statusText: `❌ Upload paused: ${err.message}`,
+          detailText: `${totalItems - invCompletedIdx} remaining — click button to retry`
+        });
         showToast("Error importing products: " + err.message, "error");
-        btn.disabled = false;
-        btn.textContent = "🚀 Confirm & Import Products Now";
+        setInvUploadingUi(false, invCompletedIdx > 0 ? `🔁 Retry Remaining (${totalItems - invCompletedIdx} left)` : "🚀 Confirm & Import Products Now");
+        if (errState && invCompletedIdx > 0 && onSuccessCallback) {
+          onSuccessCallback();
+        }
       }
     }
 
@@ -7882,7 +8120,9 @@ function openPurchaseImportModal(onSuccessCallback) {
         <div id="piGroupsContainer" style="display:flex;flex-direction:column;gap:14px;max-height:360px;overflow-y:auto;padding-right:4px;">
         </div>
 
-        <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;background:var(--bg-card);padding:10px 14px;border-radius:8px;border:1px solid var(--border);">
+        ${buildUploadProgressPanelHtml("piUploadProgress")}
+
+        <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;background:var(--bg-card);padding:10px 14px;border-radius:8px;border:1px solid var(--border);flex-wrap:wrap;gap:10px;">
           <div style="font-size:13px;font-weight:600;color:var(--text2);" id="piSummaryStats"></div>
           <button type="button" id="confirmPiImportBtn" class="btn btn-primary" style="padding:8px 20px;font-weight:600;">📥 Confirm & Process Bulk Purchase Entries</button>
         </div>
@@ -7891,7 +8131,11 @@ function openPurchaseImportModal(onSuccessCallback) {
   `;
 
   document.body.appendChild(overlay);
-  overlay.querySelectorAll(".closePiModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+  let isPiUploading = false;
+  overlay.querySelectorAll(".closePiModal").forEach(b => b.addEventListener("click", () => {
+    if (isPiUploading) return;
+    overlay.remove();
+  }));
 
   overlay.querySelector("#piDlTemplateInModalBtn").addEventListener("click", () => downloadPurchaseEntryTemplateCSV(false));
   const dlXlsxBtn = overlay.querySelector("#piDlXlsxTemplateInModalBtn");
@@ -7901,10 +8145,19 @@ function openPurchaseImportModal(onSuccessCallback) {
 
   const fileInp = overlay.querySelector("#piCsvFile");
   let parsedGroups = [];
+  let piCompletedGroupIdx = 0;
+  let piUploadedItems = 0;
+  let piTotalPurchases = 0;
+  let piTotalProductsCreated = 0;
 
   fileInp.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    piCompletedGroupIdx = 0;
+    piUploadedItems = 0;
+    piTotalPurchases = 0;
+    piTotalProductsCreated = 0;
+    updateUploadProgressPanel(overlay, "piUploadProgress", { visible: false });
 
     try {
       const { headers, rows } = await parseSpreadsheetFile(file);
@@ -8110,14 +8363,10 @@ function openPurchaseImportModal(onSuccessCallback) {
 
   overlay.querySelector("#confirmPiImportBtn").addEventListener("click", async () => {
     if (!parsedGroups || parsedGroups.length === 0) return alert("No parsed groups to import.");
+    if (isPiUploading) return;
 
     const btn = overlay.querySelector("#confirmPiImportBtn");
-    if (btn && btn.disabled) return;
-    const origHtml = btn ? btn.innerHTML : "Confirm & Import Purchase Entries";
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Importing Entries...`;
-    }
+    const origHtml = btn ? btn.innerHTML : "Confirm & Process Bulk Purchase Entries";
 
     // Final sync using overlay querySelectorAll (scope-safe!)
     overlay.querySelectorAll(".piPaidAmtInp").forEach(inp => {
@@ -8137,45 +8386,116 @@ function openPurchaseImportModal(onSuccessCallback) {
       if (parsedGroups[gIdx]) parsedGroups[gIdx].due_date = inp.value || null;
     });
 
+    const totalItems = parsedGroups.reduce((s, g) => s + (Array.isArray(g.items) ? g.items.length : 0), 0);
+    const setPiUi = (uploading, html) => {
+      isPiUploading = uploading;
+      if (btn) {
+        btn.disabled = uploading;
+        if (html) btn.innerHTML = html;
+      }
+      overlay.querySelectorAll(".closePiModal").forEach(cBtn => { cBtn.disabled = uploading; });
+    };
+
     async function sendPurchaseImportRequest(allowNewHsnRates = false) {
       try {
-        const res = await fetch(`${API_BASE}/inventory?action=bulk-purchase-import`, {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({ 
-            company_id: targetCompId, 
-            supplier_groups: parsedGroups,
-            allow_new_hsn_rates: allowNewHsnRates
-          })
+        setPiUi(true, `<i class="fas fa-spinner fa-spin me-1"></i> Uploading 0%...`);
+        updateUploadProgressPanel(overlay, "piUploadProgress", {
+          visible: true,
+          total: totalItems,
+          uploaded: piUploadedItems,
+          breakdownText: `Invoices: ${piCompletedGroupIdx} / ${parsedGroups.length}`,
+          statusText: piCompletedGroupIdx === 0 ? "🔍 Validating purchase HSN rates..." : "🚀 Resuming remaining invoices..."
         });
-        const d = await res.json();
-        if (d.success) {
-          showToast(d.message || "Bulk purchase import completed successfully!", "success");
+
+        if (piCompletedGroupIdx === 0 && !allowNewHsnRates) {
+          const preRes = await fetch(`${API_BASE}/inventory?action=bulk-purchase-import`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              company_id: targetCompId,
+              supplier_groups: parsedGroups.map(g => ({
+                items: (g.items || []).map(it => ({ hsn_sac: it.hsn_sac, gst_rate: it.gst_rate, product_name: it.product_name }))
+              })),
+              allow_new_hsn_rates: false,
+              validate_hsn_only: true
+            })
+          });
+          const preData = await preRes.json();
+          if (!preRes.ok) throw new Error(preData.error || preData.details || "HSN pre-validation failed");
+          if (preData.hsn_rate_confirmation_required && preData.mismatches) {
+            setPiUi(false, origHtml);
+            updateUploadProgressPanel(overlay, "piUploadProgress", { visible: false });
+            showHsnRateMismatchModal(preData.mismatches, async () => {
+              await sendPurchaseImportRequest(true);
+            });
+            return;
+          }
+        }
+
+        while (piCompletedGroupIdx < parsedGroups.length) {
+          const grp = parsedGroups[piCompletedGroupIdx];
+          const grpItems = Array.isArray(grp.items) ? grp.items.length : 0;
+          const pctNow = totalItems > 0 ? Math.round((piUploadedItems / totalItems) * 100) : 0;
+          setPiUi(true, `<i class="fas fa-spinner fa-spin me-1"></i> Uploading ${pctNow}% (${piUploadedItems}/${totalItems})...`);
+          updateUploadProgressPanel(overlay, "piUploadProgress", {
+            visible: true,
+            total: totalItems,
+            uploaded: piUploadedItems,
+            breakdownText: `Invoices: ${piCompletedGroupIdx} / ${parsedGroups.length}`,
+            statusText: `⏳ Recording ${grp.supplier_name || 'Supplier'} (${grp.bill_no || 'Invoice'})...`,
+            detailText: `Invoice ${piCompletedGroupIdx + 1} of ${parsedGroups.length}`
+          });
+
+          const res = await fetch(`${API_BASE}/inventory?action=bulk-purchase-import`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+              company_id: targetCompId,
+              supplier_groups: [grp],
+              allow_new_hsn_rates: allowNewHsnRates,
+              skip_hsn_precheck: true
+            })
+          });
+          const d = await res.json();
+          if (!res.ok || !d.success) {
+            const errMsg = (d.details && (d.error === "Server error" || !d.error)) ? d.details : (d.error || d.details || "Bulk import failed");
+            throw new Error(errMsg);
+          }
+
+          piCompletedGroupIdx++;
+          piUploadedItems += grpItems;
+          piTotalPurchases += Number(d.stats?.totalPurchasesCreated ?? 1);
+          piTotalProductsCreated += Number(d.stats?.totalProductsCreated || 0);
+
+          const isDone = piCompletedGroupIdx >= parsedGroups.length;
+          updateUploadProgressPanel(overlay, "piUploadProgress", {
+            visible: true,
+            total: totalItems,
+            uploaded: piUploadedItems,
+            breakdownText: `Invoices: ${piCompletedGroupIdx} / ${parsedGroups.length}`,
+            statusText: isDone ? "✅ All purchase entries recorded!" : "⏳ Recording remaining purchase invoices...",
+            detailText: isDone ? "Completed" : `Invoice ${piCompletedGroupIdx} of ${parsedGroups.length} done`
+          });
+        }
+
+        showToast(`Bulk purchase import completed! ${piTotalPurchases} invoice(s), ${piUploadedItems} item(s) processed.`, "success");
+        setTimeout(() => {
+          isPiUploading = false;
           overlay.remove();
           if (onSuccessCallback) onSuccessCallback();
-        } else if (d.hsn_rate_confirmation_required && d.mismatches) {
-          if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = origHtml;
-          }
-          showHsnRateMismatchModal(d.mismatches, async () => {
-            if (btn) {
-              btn.disabled = true;
-              btn.innerHTML = `<i class="fas fa-spinner fa-spin me-1"></i> Adding HSN Rates & Importing...`;
-            }
-            await sendPurchaseImportRequest(true);
-          });
-        } else {
-          const errMsg = (d.details && (d.error === "Server error" || !d.error)) ? d.details : (d.error || d.details || "Bulk import failed");
-          showToast(errMsg, "error");
-        }
+        }, 450);
       } catch (err) {
+        updateUploadProgressPanel(overlay, "piUploadProgress", {
+          visible: true,
+          total: totalItems,
+          uploaded: piUploadedItems,
+          breakdownText: `Invoices: ${piCompletedGroupIdx} / ${parsedGroups.length}`,
+          isError: true,
+          statusText: `❌ Stopped at invoice ${piCompletedGroupIdx + 1}: ${err.message}`,
+          detailText: `${Math.max(0, totalItems - piUploadedItems)} item(s) remaining`
+        });
         showToast("Import error: " + err.message, "error");
-      } finally {
-        if (btn && !btn.disabled) {
-          btn.disabled = false;
-          btn.innerHTML = origHtml;
-        }
+        setPiUi(false, piCompletedGroupIdx > 0 ? `🔁 Retry Remaining (${parsedGroups.length - piCompletedGroupIdx} left)` : origHtml);
       }
     }
 

@@ -2190,6 +2190,21 @@ body.dark-mode ::-webkit-scrollbar-corner {
   }
 }
 
+@media (max-width: 768px) {
+  .topbar {
+    height: auto;
+    min-height: 54px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    row-gap: 6px;
+  }
+  .topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+}
+
 @media (max-width: 640px) {
   .sub-content-area {
     padding: 12px 8px;
@@ -2270,8 +2285,8 @@ body.dark-mode ::-webkit-scrollbar-corner {
     gap: 10px !important;
   }
   .topbar {
-    padding: 0 8px !important;
-    height: 50px !important;
+    padding: 6px 8px !important;
+    height: auto !important;
     min-height: 50px !important;
     gap: 6px !important;
   }
@@ -4321,7 +4336,127 @@ html, body {
 
 @media print {
   .erp-notif-perm-topbar,
-  .erp-notif-perm-modal-backdrop {
+  .erp-notif-perm-modal-backdrop,
+  .topbar-quick-actions {
     display: none !important;
+  }
+}
+
+/* ═══════════════ TOPBAR QUICK ACTION PILLS (+ Add Sale / + Add Purchase) ═══════════════ */
+.topbar-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.topbar-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: 'Inter', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.16s ease, box-shadow 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+
+.topbar-quick-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.1);
+}
+
+.topbar-quick-btn:active {
+  transform: translateY(0);
+}
+
+.topbar-quick-plus {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  margin-top: -1px;
+}
+
+.topbar-quick-btn.is-sale {
+  background: #fde8ec;
+  color: #e11d48;
+  border-color: rgba(225, 29, 72, 0.14);
+}
+
+.topbar-quick-btn.is-sale:hover {
+  background: #fbd5dc;
+  border-color: rgba(225, 29, 72, 0.28);
+}
+
+.topbar-quick-btn.is-purchase {
+  background: #e3f1fe;
+  color: #1d74e6;
+  border-color: rgba(29, 116, 230, 0.14);
+}
+
+.topbar-quick-btn.is-purchase:hover {
+  background: #cfe7fd;
+  border-color: rgba(29, 116, 230, 0.28);
+}
+
+[data-theme="dark"] .topbar-quick-btn.is-sale {
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+  border-color: rgba(244, 63, 94, 0.28);
+}
+
+[data-theme="dark"] .topbar-quick-btn.is-sale:hover {
+  background: rgba(244, 63, 94, 0.26);
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+[data-theme="dark"] .topbar-quick-btn.is-purchase {
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+  border-color: rgba(59, 130, 246, 0.28);
+}
+
+[data-theme="dark"] .topbar-quick-btn.is-purchase:hover {
+  background: rgba(59, 130, 246, 0.26);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+@media (max-width: 1120px) {
+  .topbar-quick-btn {
+    height: 33px;
+    padding: 0 11px;
+    font-size: 12px;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar-quick-actions {
+    gap: 5px;
+  }
+  .topbar-quick-btn {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11px;
+    gap: 3px;
+  }
+  .topbar-quick-plus {
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar-quick-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 10.5px;
   }
 }

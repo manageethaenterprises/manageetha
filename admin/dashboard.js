@@ -1273,6 +1273,7 @@ async function initDashboard() {
     renderUserInfo();
     renderSidebar();
     renderCompanySwitcher();
+    renderTopbarQuickActions();
     setDate();
 
     // Load modules
@@ -1553,6 +1554,40 @@ function renderCompanySwitcher() {
     // Refresh current tab data
     if (activeTab) switchTab(activeTab);
   });
+}
+
+function renderTopbarQuickActions() {
+  const wrap = document.getElementById("topbarQuickActions");
+  const saleBtn = document.getElementById("topbarAddSaleBtn");
+  const purchaseBtn = document.getElementById("topbarAddPurchaseBtn");
+  if (!wrap || !saleBtn || !purchaseBtn) return;
+
+  const canSale = typeof window.hasMenuAccess === "function" && window.hasMenuAccess("sales_dc_payments");
+  const canPurchase = typeof window.hasMenuAccess === "function" && window.hasMenuAccess("inv_stock_receipt");
+
+  saleBtn.style.display = canSale ? "inline-flex" : "none";
+  purchaseBtn.style.display = canPurchase ? "inline-flex" : "none";
+  wrap.style.display = (canSale || canPurchase) ? "inline-flex" : "none";
+
+  if (!saleBtn.dataset.quickBound) {
+    saleBtn.dataset.quickBound = "true";
+    saleBtn.addEventListener("click", () => {
+      if (typeof switchTab === "function") {
+        switchTab("sales_dc_payments");
+        try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
+      }
+    });
+  }
+
+  if (!purchaseBtn.dataset.quickBound) {
+    purchaseBtn.dataset.quickBound = "true";
+    purchaseBtn.addEventListener("click", () => {
+      if (typeof switchTab === "function") {
+        switchTab("inv_stock_receipt");
+        try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
+      }
+    });
+  }
 }
 
 // ═══════════════ TAB ROUTING & MODULE REGISTRY ═══════════════
@@ -1941,7 +1976,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261217_v11";
+const ERP_MODULE_VERSION = "20261217_v12";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

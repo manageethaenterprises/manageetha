@@ -8547,8 +8547,8 @@ async function loadInventoryReportsSubTab() {
         <p style="font-size:13px;color:var(--text3);margin-top:2px;">Generate real-time reports for stock levels, valuations, movements, purchases & slow-moving inventory.</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <button class="btn btn-outline btn-sm" id="printInvReportBtn">🖨️ Print Report</button>
-        <button class="btn btn-primary btn-sm" id="exportInvReportCsvBtn">📥 Export CSV</button>
+        <button type="button" class="btn btn-outline btn-sm" id="printInvReportBtn" data-no-auto-loading="true">🖨️ Print Report</button>
+        <button type="button" class="btn btn-primary btn-sm" id="exportInvReportCsvBtn" data-no-auto-loading="true">📥 Export CSV</button>
       </div>
     </div>
 
@@ -8624,69 +8624,258 @@ async function loadInventoryReportsSubTab() {
     });
   }
 
+  function resolveReportCompanyLabel() {
+    if (compId !== 'all' && Array.isArray(window.currentCompanies)) {
+      const found = window.currentCompanies.find(c => String(c.id) === String(compId));
+      if (found?.name) return found.name;
+    }
+    if (compId === 'all') return "All Companies (Consolidated)";
+    return window.currentUser?.company_name || "Inventory Report";
+  }
+
+  async function fetchFullInventoryReport() {
+    const daysVal = document.getElementById("slowStockDaysSel")?.value || 30;
+    const q = (searchInp?.value || "").trim();
+    const url = `${API_BASE}/inventory?action=inventory-reports&type=${encodeURIComponent(activeReportType)}&company_id=${encodeURIComponent(compId)}&days=${encodeURIComponent(daysVal)}&limit=all&search=${encodeURIComponent(q)}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok || !data || !data.success) {
+      throw new Error(data?.error || `Failed to load report (HTTP ${res.status})`);
+    }
+    return {
+      rows: Array.isArray(data.data) ? data.data : [],
+      summary: data.summary || {}
+    };
+  }
+
+  function extractReportTabularData(rows) {
+    const fmtNum = (v) => Number(v || 0).toFixed(2);
+    const fmtDt = (v) => (v ? formatDate(v) : "—");
+    const schemaByType = {
+      "current-stock": [
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Product Name", get: r => r.name || "" },
+        { label: "Brand", get: r => r.brand || "—" },
+        { label: "Model", get: r => r.model || "—" },
+        { label: "Assigned Supplier", get: r => r.supplier_name || "Unassigned" },
+        { label: "In Stock", get: r => r.current_stock ?? 0 },
+        { label: "Unit", get: r => r.unit || "NOS" },
+        { label: "Min Level", get: r => r.min_stock ?? 0 },
+        { label: "Rack Location", get: r => r.rack_no || "—" },
+        { label: "Status", get: r => (Number(r.current_stock || 0) <= 0 ? "Out of Stock" : (Number(r.current_stock || 0) <= Number(r.min_stock || 0) ? "Low Stock" : "In Stock")) }
+      ],
+      "stock-valuation": [
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Product Name", get: r => r.name || "" },
+        { label: "In Stock", get: r => r.current_stock ?? 0 },
+        { label: "Purchase Rate (₹)", get: r => fmtNum(r.purchase_rate) },
+        { label: "Selling Price (₹)", get: r => fmtNum(r.selling_price) },
+        { label: "Cost Valuation (₹)", get: r => fmtNum(r.cost_valuation) },
+        { label: "Retail Valuation (₹)", get: r => fmtNum(r.retail_valuation) },
+        { label: "Potential Margin (₹)", get: r => fmtNum(r.potential_margin) },
+        { label: "Margin %", get: r => `${r.margin_percentage ?? 0}%` }
+      ],
+      "low-stock": [
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Product Name", get: r => r.name || "" },
+        { label: "Brand / Model", get: r => [r.brand, r.model].filter(Boolean).join(" / ") || "—" },
+        { label: "Current Stock", get: r => r.current_stock ?? 0 },
+        { label: "Min Threshold", get: r => r.min_stock ?? 0 },
+        { label: "Deficit Qty", get: r => Math.max(0, Number(r.min_stock || 0) - Number(r.current_stock || 0)) },
+        { label: "Assigned Supplier", get: r => r.supplier_name || "Unassigned" },
+        { label: "Est. Reorder Cost (₹)", get: r => fmtNum(Math.max(0, Number(r.min_stock || 0) - Number(r.current_stock || 0)) * parseFloat(r.purchase_rate || 0)) }
+      ],
+      "product-movement": [
+        { label: "Date & Time", get: r => fmtDt(r.created_at) },
+        { label: "Product Name", get: r => r.product_name || "Product" },
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Type", get: r => String(r.transaction_type || "movement").toUpperCase() },
+        { label: "Quantity", get: r => ((r.transaction_type === "receipt" || r.transaction_type === "in") ? `+${Math.abs(r.quantity || 0)}` : `-${Math.abs(r.quantity || 0)}`) },
+        { label: "Notes / Reference", get: r => r.notes || "—" },
+        { label: "Performed By", get: r => r.user_name || "System" }
+      ],
+      "purchase-register": [
+        { label: "Date", get: r => fmtDt(r.purchase_date || r.created_at) },
+        { label: "Bill / Invoice #", get: r => r.purchase_invoice_no || "N/A" },
+        { label: "Supplier", get: r => r.supplier_name || "Direct" },
+        { label: "Company", get: r => r.company_name || "Default" },
+        { label: "Items Count", get: r => r.items_count ?? 1 },
+        { label: "Grand Total (₹)", get: r => fmtNum(r.grand_total || r.total_amount) },
+        { label: "Bill Attachment", get: r => (r.has_bill_doc ? "Attached" : "—") }
+      ],
+      "supplier-purchase": [
+        { label: "Supplier Legal Name", get: r => r.legal_name || "" },
+        { label: "Trade Name", get: r => r.trade_name || "—" },
+        { label: "GSTIN", get: r => r.gstin || "Unregistered" },
+        { label: "Phone", get: r => r.phone || "—" },
+        { label: "Total Purchase Bills", get: r => r.total_bills ?? 0 },
+        { label: "Total Spend (₹)", get: r => fmtNum(r.total_spend) },
+        { label: "Avg Bill Value (₹)", get: r => fmtNum(r.avg_bill_value) }
+      ],
+      "product-purchase": [
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Product Name", get: r => r.product_name || "" },
+        { label: "Brand", get: r => r.brand || "—" },
+        { label: "Times Purchased", get: r => r.total_purchases_count ?? 0 },
+        { label: "Total Qty Bought", get: r => r.total_qty_purchased ?? 0 },
+        { label: "Avg Purchase Rate (₹)", get: r => fmtNum(r.avg_rate) },
+        { label: "Total Expenditure (₹)", get: r => fmtNum(r.total_spend) }
+      ],
+      "serial-history": [
+        { label: "Date", get: r => fmtDt(r.created_at) },
+        { label: "Product Name", get: r => r.product_name || "" },
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Type", get: r => String(r.transaction_type || "log").toUpperCase() },
+        { label: "Quantity", get: r => r.quantity ?? 0 },
+        { label: "Serial / Batch Data", get: r => r.serial_numbers_json || r.notes || "—" },
+        { label: "Handled By", get: r => r.user_name || "System" }
+      ],
+      "stock-adjustments": [
+        { label: "Date", get: r => fmtDt(r.created_at) },
+        { label: "Product Name", get: r => r.product_name || "" },
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Adjustment Type", get: r => String(r.transaction_type || "adjustment").toUpperCase() },
+        { label: "Adjusted Qty", get: r => r.quantity ?? 0 },
+        { label: "Notes / Reason", get: r => r.notes || "—" },
+        { label: "Adjusted By", get: r => r.user_name || "Admin" }
+      ],
+      "dead-slow-stock": [
+        { label: "SKU", get: r => r.sku || "—" },
+        { label: "Product Name", get: r => r.name || "" },
+        { label: "Brand", get: r => r.brand || "—" },
+        { label: "Supplier", get: r => r.supplier_name || "Unassigned" },
+        { label: "Current Stock", get: r => r.current_stock ?? 0 },
+        { label: "Purchase Rate (₹)", get: r => fmtNum(r.purchase_rate) },
+        { label: "Tied-Up Capital (₹)", get: r => fmtNum(r.tied_capital) },
+        { label: "Last Movement", get: r => (r.last_movement_date ? fmtDt(r.last_movement_date) : "No Recent Movement") }
+      ]
+    };
+
+    const cols = schemaByType[activeReportType];
+    if (Array.isArray(cols) && cols.length > 0) {
+      return {
+        headers: cols.map(c => c.label),
+        dataRows: (rows || []).map(r => cols.map(c => {
+          const val = c.get(r);
+          return val !== undefined && val !== null ? val : "";
+        }))
+      };
+    }
+
+    const keys = rows && rows.length > 0
+      ? Object.keys(rows[0]).filter(k => typeof rows[0][k] !== "object" || rows[0][k] === null)
+      : [];
+    return {
+      headers: keys,
+      dataRows: (rows || []).map(r => keys.map(k => (r[k] !== undefined && r[k] !== null ? r[k] : "")))
+    };
+  }
+
   const printBtn = document.getElementById("printInvReportBtn");
   if (printBtn) {
-    printBtn.addEventListener("click", function () {
+    printBtn.addEventListener("click", async function () {
       const btn = this;
       if (btn.disabled) return;
       setButtonLoading(btn, true, "Preparing Report...");
-      setTimeout(() => {
-        try {
-          const repObj = reportOptions.find(o => o.key === activeReportType);
-          let compLabel = "Consolidated Report";
-          if (compId !== 'all' && window.currentCompanies) {
-            const found = window.currentCompanies.find(c => String(c.id) === String(compId));
-            if (found) compLabel = found.name;
-          } else if (window.currentUser && window.currentUser.company_name) {
-            compLabel = window.currentUser.company_name;
-          }
-          if (headerTitle) headerTitle.textContent = `${repObj?.name || 'Inventory Report'} — ${compLabel}`;
-          if (headerSub) headerSub.textContent = `Generated on: ${new Date().toLocaleString('en-IN')} | Search Filter: "${searchInp?.value || 'None'}"`;
+      let printWin = null;
+      try {
+        const repObj = reportOptions.find(o => o.key === activeReportType);
+        const compLabel = resolveReportCompanyLabel();
+        const headerTitle = document.getElementById("invReportPrintTitle");
+        const headerSub = document.getElementById("invReportPrintSub");
+        const filterSummary = `Generated on: ${new Date().toLocaleString('en-IN')} | Search Filter: "${searchInp?.value || 'None'}"`;
+        if (headerTitle) headerTitle.textContent = `${repObj?.name || 'Inventory Report'} — ${compLabel}`;
+        if (headerSub) headerSub.textContent = filterSummary;
 
-          const printArea = document.getElementById("invReportPrintArea");
-          if (!printArea) return;
-          const printContents = printArea.innerHTML;
-          const printWin = window.open('', '', 'height=700,width=900');
-          if (!printWin) {
-            alert("Please allow popups to print report.");
-            return;
-          }
-          printWin.document.write('<html><head><title>Print Report</title>');
-          printWin.document.write('<style>body{font-family:sans-serif;padding:20px;color:#000;} table{width:100%;border-collapse:collapse;margin-top:10px;} th,td{border:1px solid #ddd;padding:8px;font-size:12px;text-align:left;} th{background:#f5f5f5;font-weight:bold;} .badge{padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;display:inline-block;}</style>');
-          printWin.document.write('</head><body>');
-          const invCompBanner = window.renderPrintCompanyBlock(compId !== 'all' ? compId : compLabel, `<div style="font-size:18px;font-weight:800;text-transform:uppercase;">${esc(compLabel)}</div><div style="font-size:12px;color:#475569;">${esc(repObj?.name || 'Inventory Report')}</div>`, { size: 44 });
-          printWin.document.write(`<div style="border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;">${invCompBanner}</div>`);
-          printWin.document.write(printContents);
-          printWin.document.write('</body></html>');
-          printWin.document.close();
-          printWin.focus();
-          setTimeout(() => { printWin.print(); printWin.close(); }, 500);
-        } catch (err) {
-          console.error("Print error:", err);
-          showToast("Print error: " + err.message, "error");
-        } finally {
-          setTimeout(() => setButtonLoading(btn, false), 600);
+        // Open print window synchronously during user gesture so popup blockers do not block it
+        printWin = window.open('', '_blank', 'height=720,width=980');
+        if (!printWin) {
+          showToast("Please allow popups for this site to print the report.", "warning");
+          return;
         }
-      }, 50);
+        printWin.document.open();
+        printWin.document.write('<html><body style="font-family:sans-serif;padding:24px;color:#334155;">⏳ Preparing full printable report, please wait...</body></html>');
+        printWin.document.close();
+
+        const { rows } = await fetchFullInventoryReport();
+        if (!rows || rows.length === 0) {
+          try { printWin.close(); } catch (_) {}
+          showToast("No records found matching the current filters to print.", "warning");
+          return;
+        }
+
+        const { headers, dataRows } = extractReportTabularData(rows);
+        const tableHtml = `
+          <table>
+            <thead>
+              <tr>${headers.map(h => `<th>${esc(h)}</th>`).join("")}</tr>
+            </thead>
+            <tbody>
+              ${dataRows.map(vals => `<tr>${vals.map(v => `<td>${esc(String(v))}</td>`).join("")}</tr>`).join("")}
+            </tbody>
+          </table>
+        `;
+        const invCompBanner = typeof window.renderPrintCompanyBlock === "function"
+          ? window.renderPrintCompanyBlock(
+              compId !== 'all' ? compId : compLabel,
+              `<div style="font-size:18px;font-weight:800;text-transform:uppercase;">${esc(compLabel)}</div><div style="font-size:13px;font-weight:600;color:#1e293b;margin-top:2px;">${esc(repObj?.name || 'Inventory Report')}</div><div style="font-size:11.5px;color:#475569;margin-top:2px;">${esc(filterSummary)} &bull; Total Records: ${rows.length}</div>`,
+              { size: 46 }
+            )
+          : `<div style="font-size:18px;font-weight:800;">${esc(compLabel)} — ${esc(repObj?.name || 'Inventory Report')}</div><div style="font-size:11.5px;color:#475569;">${esc(filterSummary)}</div>`;
+
+        printWin.document.open();
+        printWin.document.write(`
+          <html>
+          <head>
+            <title>${esc(repObj?.name || 'Inventory Report')} - ${esc(compLabel)}</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; padding: 20px; color: #0f172a; margin: 0; }
+              .rep-header { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
+              table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+              th, td { border: 1px solid #cbd5e1; padding: 6px 8px; font-size: 11.5px; text-align: left; vertical-align: top; word-break: break-word; }
+              th { background: #f1f5f9; font-weight: 700; color: #1e293b; }
+              tr:nth-child(even) td { background: #f8fafc; }
+              @media print { body { padding: 8px; } }
+            </style>
+          </head>
+          <body>
+            <div class="rep-header">${invCompBanner}</div>
+            ${tableHtml}
+          </body>
+          </html>
+        `);
+        printWin.document.close();
+        printWin.focus();
+        setTimeout(() => {
+          try { printWin.print(); } catch (_) {}
+        }, 350);
+      } catch (err) {
+        if (printWin) {
+          try { printWin.close(); } catch (_) {}
+        }
+        console.error("Print error:", err);
+        showToast("Print error: " + err.message, "error");
+      } finally {
+        setButtonLoading(btn, false);
+      }
     });
   }
 
   const exportBtn = document.getElementById("exportInvReportCsvBtn");
   if (exportBtn) {
-    exportBtn.addEventListener("click", function () {
+    exportBtn.addEventListener("click", async function () {
       const btn = this;
       if (btn.disabled) return;
       setButtonLoading(btn, true, "Exporting CSV...");
-      setTimeout(() => {
-        try {
-          exportReportToCsv();
-        } catch (err) {
-          console.error("Export error:", err);
-          showToast("Export error: " + err.message, "error");
-        } finally {
-          setTimeout(() => setButtonLoading(btn, false), 450);
-        }
-      }, 50);
+      try {
+        await exportReportToCsv();
+      } catch (err) {
+        console.error("Export error:", err);
+        showToast("Export error: " + err.message, "error");
+      } finally {
+        setButtonLoading(btn, false);
+      }
     });
   }
 
@@ -9143,29 +9332,31 @@ async function loadInventoryReportsSubTab() {
   }
 
   async function exportReportToCsv() {
-    const daysVal = document.getElementById("slowStockDaysSel")?.value || 30;
-    const q = (searchInp?.value || "").trim();
-    const res = await fetch(`${API_BASE}/inventory?action=inventory-reports&type=${activeReportType}&company_id=${compId}&days=${daysVal}&limit=all&search=${encodeURIComponent(q)}`, {
-      headers: authHeaders()
-    });
-    const d = await res.json();
-    const exportList = (d.success && d.data) ? d.data : [];
-    if (!exportList || exportList.length === 0) {
+    const { rows } = await fetchFullInventoryReport();
+    if (!rows || rows.length === 0) {
       showToast("No data to export", "warning");
       return;
     }
-    const headers = Object.keys(exportList[0]).filter(k => typeof exportList[0][k] !== 'object');
-    let csv = headers.join(",") + "\n";
-    exportList.forEach(row => {
-      csv += headers.map(h => `"${(row[h] || '').toString().replace(/"/g, '""')}"`).join(",") + "\n";
-    });
 
+    const { headers, dataRows } = extractReportTabularData(rows);
+    const escCsv = (val) => `"${String(val !== undefined && val !== null ? val : "").replace(/"/g, '""')}"`;
+    const csvLines = [
+      headers.map(escCsv).join(","),
+      ...dataRows.map(vals => vals.map(escCsv).join(","))
+    ];
+    const csv = "\uFEFF" + csvLines.join("\n");
+
+    const compSlug = resolveReportCompanyLabel().replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `inventory_report_${activeReportType}_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.href = blobUrl;
+    link.download = `inventory_report_${activeReportType}_${compSlug || "all"}_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
     link.click();
-    showToast(`CSV Export downloaded (${exportList.length} rows)!`, "success");
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    showToast(`CSV Export downloaded (${rows.length} rows)!`, "success");
   }
 
   fetchReportData();
@@ -9179,7 +9370,7 @@ async function loadHsnMasterSubTab() {
   if (!subContent) return;
 
   subContent.innerHTML = `
-    <div style="padding:20px;">
+    <div>
       <!-- Header Bar -->
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
         <div>

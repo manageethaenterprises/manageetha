@@ -6277,7 +6277,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
                  (p.current_stock * p.purchase_rate) as tied_capital,
                  (SELECT MAX(created_at) FROM inventory_transactions it WHERE it.product_id = p.id) as last_movement_date
           FROM products p
-          LEFT JOIN dealers v ON p.supplier_id = v.id
+          LEFT JOIN suppliers v ON p.supplier_id = v.id
           LEFT JOIN companies c ON p.company_id = c.id
           WHERE p.is_active = true AND p.current_stock > 0 AND (${isAll} OR p.company_id = ${cId})
             AND (

@@ -4,6 +4,7 @@ const { parsePaginationParams, buildPaginationMeta, buildSafeIlikePattern } = re
 const { toSafeDateStr, toSafeInt } = require("./sqlSafety");
 
 const SECURITY_ADMIN_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
+const SUPERADMIN_ONLY_CATEGORIES = new Set(["sales_document_modified"]);
 
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
@@ -355,6 +356,15 @@ async function ensureNotificationsSchema(sql) {
     await sql`CREATE INDEX IF NOT EXISTS idx_notifications_dedup ON notifications(user_id, dedup_key, created_at DESC)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_notifications_comp_date ON notifications(company_id, created_at DESC)`;
 
+    // Ensure invoice / sales document edit notifications are never left visible on non-superadmin employee accounts
+    await sql`
+      DELETE FROM notifications n
+      USING users u
+      WHERE n.user_id = u.id
+        AND n.category = 'sales_document_modified'
+        AND LOWER(COALESCE(u.role, '')) != 'superadmin'
+    `.catch(() => {});
+
     notifSchemaEnsured = true;
   } catch (_) {}
 }
@@ -469,24 +479,26 @@ async function emitNotification(sql, opts = {}) {
   const allCompIds = [...new Set([...(compIdVal ? [compIdVal] : []), ...extraCompIds])];
   const compNameVal = opts.companyName ? String(opts.companyName).trim().slice(0, 155) : null;
 
-  const explicitUserIds = Array.isArray(opts.targetUserIds)
+  const isSuperadminOnly = Boolean(opts.superadminOnly) || SUPERADMIN_ONLY_CATEGORIES.has(cleanCategory || "");
+
+  const explicitUserIds = (!isSuperadminOnly && Array.isArray(opts.targetUserIds))
     ? [...new Set(opts.targetUserIds.map((x) => parseInt(x, 10)).filter((x) => !isNaN(x) && x > 0))]
     : [];
-  const explicitEmpIds = Array.isArray(opts.targetEmployeeIds)
+  const explicitEmpIds = (!isSuperadminOnly && Array.isArray(opts.targetEmployeeIds))
     ? [...new Set(opts.targetEmployeeIds.map((x) => parseInt(x, 10)).filter((x) => !isNaN(x) && x > 0))]
     : [];
 
-  const rawRoles = Array.isArray(opts.roles) ? opts.roles : [];
+  const rawRoles = (!isSuperadminOnly && Array.isArray(opts.roles)) ? opts.roles : [];
   const roleSet = new Set(rawRoles.map((r) => String(r || "").trim().toLowerCase()).filter(Boolean));
   // Normalize HR aliases cleanly
   if (roleSet.has("hr") && !roleSet.has("hr_manager")) roleSet.add("hr_manager");
   if (roleSet.has("storeadmin") && !roleSet.has("admin")) roleSet.add("admin");
 
-  const includeSupers = opts.includeSuperadmins !== undefined
-    ? Boolean(opts.includeSuperadmins)
-    : roleSet.has("superadmin");
+  const includeSupers = isSuperadminOnly
+    ? true
+    : (opts.includeSuperadmins !== undefined ? Boolean(opts.includeSuperadmins) : roleSet.has("superadmin"));
   roleSet.delete("superadmin");
-  const roleList = Array.from(roleSet);
+  const roleList = isSuperadminOnly ? [] : Array.from(roleSet);
 
   const securityOnlyFlag = Boolean(opts.securityOnly);
   const includeParentRoles = opts.includeParentCompanyRoles !== false;
@@ -494,9 +506,11 @@ async function emitNotification(sql, opts = {}) {
   const actorId = opts.actorUser?.id ? (parseInt(opts.actorUser.id, 10) || null) : null;
   const actorNameVal = opts.actorName ? String(opts.actorName).trim().slice(0, 145) : formatActorLabel(opts.actorUser);
 
-  const routeMenuKey = opts.menuKey !== undefined ? (opts.menuKey || null) : (opts.matchMenuAccess !== false ? cleanTargetRoute : null);
+  const routeMenuKey = isSuperadminOnly
+    ? null
+    : (opts.menuKey !== undefined ? (opts.menuKey || null) : (opts.matchMenuAccess !== false ? cleanTargetRoute : null));
   const routeMenuPat = routeMenuKey ? `%"${routeMenuKey}"%` : null;
-  const hasAudienceFilter = roleList.length > 0 || Boolean(routeMenuKey);
+  const hasAudienceFilter = !isSuperadminOnly && (roleList.length > 0 || Boolean(routeMenuKey));
 
   const dedupKeyVal = opts.dedupKey ? String(opts.dedupKey).trim().slice(0, 155) : null;
   const dedupHoursInt = Math.max(1, Math.min(720, parseInt(opts.dedupHours || 12, 10) || 12));
@@ -881,6 +895,7 @@ async function handleNotifications(req, res) {
 
   await ensureNotificationsSchema(sql);
   const action = getNormalizedNotifAction(req);
+  const isSuperViewer = String(user.role || "").trim().toLowerCase() === "superadmin";
 
   try {
     // ═══════════════ 1. POLL (TOPBAR BELL + LIVE DESKTOP PUSH) ═══════════════
@@ -906,6 +921,7 @@ async function handleNotifications(req, res) {
           FROM notifications
           WHERE user_id = ${user.id}
             AND COALESCE(is_dismissed, false) = false
+            AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
         `,
         sql`SELECT * FROM user_notification_preferences WHERE user_id = ${user.id} LIMIT 1`,
         sortReq === "latest"
@@ -914,7 +930,9 @@ async function handleNotifications(req, res) {
                      module, category, icon, action_url, target_route, target_subtab,
                      reference_type, reference_id, actor_id, actor_name, is_read, created_at
               FROM notifications
-              WHERE user_id = ${user.id} AND COALESCE(is_dismissed, false) = false
+              WHERE user_id = ${user.id}
+                AND COALESCE(is_dismissed, false) = false
+                AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY created_at DESC, id DESC
               LIMIT ${drawerLimit}
             `
@@ -923,7 +941,9 @@ async function handleNotifications(req, res) {
                      module, category, icon, action_url, target_route, target_subtab,
                      reference_type, reference_id, actor_id, actor_name, is_read, created_at
               FROM notifications
-              WHERE user_id = ${user.id} AND COALESCE(is_dismissed, false) = false
+              WHERE user_id = ${user.id}
+                AND COALESCE(is_dismissed, false) = false
+                AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY is_read ASC, COALESCE(priority_rank, 3) ASC, created_at DESC, id DESC
               LIMIT ${drawerLimit}
             `,
@@ -937,6 +957,7 @@ async function handleNotifications(req, res) {
                 AND COALESCE(is_dismissed, false) = false
                 AND COALESCE(is_read, false) = false
                 AND id > ${sinceId}
+                AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY COALESCE(priority_rank, 3) ASC, id DESC
               LIMIT 25
             `
@@ -991,7 +1012,9 @@ async function handleNotifications(req, res) {
             COUNT(*) FILTER (WHERE COALESCE(is_read, false) = false AND priority = 'low')::int AS low_count,
             COUNT(*)::int AS total_active
           FROM notifications
-          WHERE user_id = ${user.id} AND COALESCE(is_dismissed, false) = false
+          WHERE user_id = ${user.id}
+            AND COALESCE(is_dismissed, false) = false
+            AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
         `,
         pg.isPaged
           ? sql`
@@ -1013,6 +1036,7 @@ async function handleNotifications(req, res) {
                   OR COALESCE(actor_name, '') ILIKE ${searchPat}
                   OR COALESCE(company_name, '') ILIKE ${searchPat}
                 )
+                AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
             `
           : Promise.resolve([{ total: 0 }]),
         sortMode === "latest"
@@ -1038,6 +1062,7 @@ async function handleNotifications(req, res) {
                   OR COALESCE(actor_name, '') ILIKE ${searchPat}
                   OR COALESCE(company_name, '') ILIKE ${searchPat}
                 )
+                AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY created_at DESC, id DESC
               LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
             `
@@ -1063,6 +1088,7 @@ async function handleNotifications(req, res) {
                   OR COALESCE(actor_name, '') ILIKE ${searchPat}
                   OR COALESCE(company_name, '') ILIKE ${searchPat}
                 )
+                AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY COALESCE(is_read, false) ASC, COALESCE(priority_rank, 3) ASC, created_at DESC, id DESC
               LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
             `

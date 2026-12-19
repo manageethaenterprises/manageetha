@@ -386,8 +386,10 @@ async function recordSalesDocumentModification(sql, store, {
     await safeEmitNotification(sql, {
       companyId: companyId || null,
       companyName: companyName || null,
-      roles: ["storeadmin", "sales", "accountant"],
+      roles: [],
       includeSuperadmins: true,
+      matchMenuAccess: false,
+      superadminOnly: true,
       excludeActor: false,
       actorUser: user,
       priority: hasCriticalField ? "critical" : "high",

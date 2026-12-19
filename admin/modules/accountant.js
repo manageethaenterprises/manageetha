@@ -339,7 +339,7 @@ async function loadExpensesSubTab() {
 
   on("expSearchInp", "input", () => {
     clearTimeout(expSearchTimer);
-    expSearchTimer = setTimeout(() => fetchExpenses(true), 280);
+    expSearchTimer = setTimeout(() => fetchExpenses(true), 300);
   });
 
   on("printExpBtn", "click", async () => {
@@ -4162,7 +4162,7 @@ async function loadAssetsLiabilitiesSubTab() {
   document.getElementById("assetCatFilter")?.addEventListener("change", () => fetchAssetsLiabilities(true));
   document.getElementById("assetSearchInp")?.addEventListener("input", () => {
     clearTimeout(assetSearchTimer);
-    assetSearchTimer = setTimeout(() => fetchAssetsLiabilities(true), 280);
+    assetSearchTimer = setTimeout(() => fetchAssetsLiabilities(true), 300);
   });
 
   const assetsLoader = window.createServerPagedTable({

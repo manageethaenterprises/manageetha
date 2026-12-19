@@ -20,6 +20,26 @@ function getEffectiveCompanyId() {
 }
 window.getEffectiveCompanyId = getEffectiveCompanyId;
 
+// Universal 300ms trailing debounce helper for search boxes across all modules
+window.SEARCH_DEBOUNCE_MS = 300;
+window.debounceSearch = function (fn, delay = window.SEARCH_DEBOUNCE_MS) {
+  let timer = null;
+  const debounced = function (...args) {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn.apply(this, args);
+    }, delay);
+  };
+  debounced.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return debounced;
+};
+
 // ═══════════════ UNIVERSAL BUTTON LOADING & DOUBLE-CLICK GUARD ═══════════════
 
 if (typeof window.setButtonLoading !== "function") {
@@ -1976,7 +1996,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261219_v23";
+const ERP_MODULE_VERSION = "20261219_v24";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

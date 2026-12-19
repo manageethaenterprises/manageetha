@@ -560,7 +560,7 @@ async function loadGSTReportSubTab() {
   on("auditorFlowSelect", "change", fetchTransactions);
   on("auditorSearchInput", "input", () => {
     clearTimeout(auditorSearchTimer);
-    auditorSearchTimer = setTimeout(() => fetchTransactions(), 280);
+    auditorSearchTimer = setTimeout(() => fetchTransactions(), 300);
   });
 
   // Export CSV (fetches all matching records on demand)

@@ -1557,7 +1557,7 @@ async function loadProductsSubTab() {
   on("prodSearchInp", "input", () => {
     hasExplicitSortClick = false;
     clearTimeout(prodSearchTimer);
-    prodSearchTimer = setTimeout(() => fetchProducts(true), 240);
+    prodSearchTimer = setTimeout(() => fetchProducts(true), 300);
   });
 
   on("prodCompanyFilter", "change", () => {
@@ -3142,7 +3142,7 @@ async function loadSuppliersSubTab() {
 
   on("supSearchInp", "input", () => {
     clearTimeout(supSearchTimer);
-    supSearchTimer = setTimeout(() => fetchSuppliers(true), 280);
+    supSearchTimer = setTimeout(() => fetchSuppliers(true), 300);
   });
   on("supCompanyFilter", "change", () => fetchSuppliers(true));
   on("addSupLedgerHeaderBtn", "click", () => openEntityLedgerEntryModal("supplier", null, () => fetchSuppliers(false)));
@@ -3450,7 +3450,7 @@ async function loadBranchTransferSubTab() {
   on("transferBranchFilter", "change", () => fetchTransfers(true));
   on("transferSearchInp", "input", () => {
     clearTimeout(transferSearchTimer);
-    transferSearchTimer = setTimeout(() => fetchTransfers(true), 280);
+    transferSearchTimer = setTimeout(() => fetchTransfers(true), 300);
   });
   on("openDispatchModalBtn", "click", async function () {
     const btn = this;
@@ -4289,11 +4289,11 @@ async function loadReorderSubTab() {
 
   document.getElementById("lowStockSearchInp")?.addEventListener("input", () => {
     clearTimeout(reorderSearchTimer);
-    reorderSearchTimer = setTimeout(() => fetchReorderItems(true), 280);
+    reorderSearchTimer = setTimeout(() => fetchReorderItems(true), 300);
   });
   document.getElementById("poSearchInp")?.addEventListener("input", () => {
     clearTimeout(poSearchTimer);
-    poSearchTimer = setTimeout(() => fetchPOList(true), 280);
+    poSearchTimer = setTimeout(() => fetchPOList(true), 300);
   });
 
   on("openReorderPOWizardBtn", "click", async function () {
@@ -4762,7 +4762,7 @@ async function loadInventoryPurchaseOrderSubTab() {
 
   on("poSearchInp", "input", () => {
     clearTimeout(poSearchTimer);
-    poSearchTimer = setTimeout(() => fetchPOList(true), 280);
+    poSearchTimer = setTimeout(() => fetchPOList(true), 300);
   });
 
   fetchPOList(true);
@@ -6037,7 +6037,7 @@ async function loadStockReceiptSubTab() {
 
   on("receiptSearchInp", "input", () => {
     clearTimeout(receiptSearchTimer);
-    receiptSearchTimer = setTimeout(() => fetchReceiptsLog(true), 280);
+    receiptSearchTimer = setTimeout(() => fetchReceiptsLog(true), 300);
   });
 
   on("exportReceiptsBtn", "click", async (e) => {
@@ -6966,18 +6966,23 @@ function openPurchaseProductFloatingPicker({
 
   renderList("");
 
+  let mpPickerSearchTimer = null;
   searchInp?.addEventListener("input", () => {
-    renderList(searchInp.value);
+    clearTimeout(mpPickerSearchTimer);
+    mpPickerSearchTimer = setTimeout(() => renderList(searchInp.value), 300);
   });
 
   searchInp?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
+      clearTimeout(mpPickerSearchTimer);
+      renderList(searchInp.value);
       if (currentFiltered.length === 1 && typeof onSelectSingle === "function") {
         onSelectSingle(currentFiltered[0]);
         closeActivePurchaseProductFloatingPicker();
       }
     } else if (ev.key === "Escape") {
+      clearTimeout(mpPickerSearchTimer);
       closeActivePurchaseProductFloatingPicker();
     }
   });
@@ -8620,7 +8625,7 @@ async function loadInventoryReportsSubTab() {
   if (searchInp) {
     searchInp.addEventListener("input", () => {
       clearTimeout(reportSearchTimer);
-      reportSearchTimer = setTimeout(() => reportLoader.reload(1), 280);
+      reportSearchTimer = setTimeout(() => reportLoader.reload(1), 300);
     });
   }
 
@@ -9698,7 +9703,7 @@ async function loadHsnMasterSubTab() {
   });
   document.getElementById("hsnSearchInput").addEventListener("input", () => {
     clearTimeout(hsnSearchTimer);
-    hsnSearchTimer = setTimeout(() => fetchHsnList(true), 280);
+    hsnSearchTimer = setTimeout(() => fetchHsnList(true), 300);
   });
   document.getElementById("hsnRateFilter").addEventListener("change", () => fetchHsnList(true));
 
@@ -10061,7 +10066,7 @@ async function loadPayablesSubTab() {
   document.getElementById("refreshPayablesBtn")?.addEventListener("click", () => fetchPayables(false));
   document.getElementById("payablesSearchInput")?.addEventListener("input", () => {
     clearTimeout(payablesSearchTimer);
-    payablesSearchTimer = setTimeout(() => fetchPayables(true), 280);
+    payablesSearchTimer = setTimeout(() => fetchPayables(true), 300);
   });
   document.getElementById("payablesStatusFilter")?.addEventListener("change", (e) => {
     currentStatusFilter = e.target.value;
@@ -10928,9 +10933,14 @@ function openBarcodePrintModal(products) {
   });
 
   // Search input
+  let bcSearchTimer = null;
   overlay.querySelector("#bcProductSearchInput")?.addEventListener("input", (e) => {
-    currentSearchQuery = e.target.value;
-    renderProductTable();
+    clearTimeout(bcSearchTimer);
+    const val = e.target.value;
+    bcSearchTimer = setTimeout(() => {
+      currentSearchQuery = val;
+      renderProductTable();
+    }, 300);
   });
 
   // Filter Chips click
@@ -12828,7 +12838,7 @@ function openDeletedProductsModal(companyId = "all", onRecovered = null) {
 
   document.getElementById("deletedProdSearchInp")?.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => deletedPager.reload(1), 250);
+    searchTimer = setTimeout(() => deletedPager.reload(1), 300);
   });
 
   deletedPager.reload(1);

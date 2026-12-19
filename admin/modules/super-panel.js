@@ -4387,14 +4387,14 @@ async function renderSecurityLoginLogsPage(container) {
       let blkSearchT = null;
       document.getElementById("secBlockedSearchInp")?.addEventListener("input", () => {
         clearTimeout(blkSearchT);
-        blkSearchT = setTimeout(() => blockedPager.reload(1), 250);
+        blkSearchT = setTimeout(() => blockedPager.reload(1), 300);
       });
       document.getElementById("secOnlyBlockedChk")?.addEventListener("change", () => blockedPager.reload(1));
 
       let logsSearchT = null;
       document.getElementById("secLogsSearchInp")?.addEventListener("input", () => {
         clearTimeout(logsSearchT);
-        logsSearchT = setTimeout(() => logsPager.reload(1), 250);
+        logsSearchT = setTimeout(() => logsPager.reload(1), 300);
       });
       document.getElementById("secLogsEventSel")?.addEventListener("change", () => logsPager.reload(1));
       document.getElementById("secLogsFromDate")?.addEventListener("change", () => logsPager.reload(1));
@@ -4847,11 +4847,11 @@ async function renderServerMonitorPage(container) {
       });
 
       let epT = null;
-      document.getElementById("srvEpSearchInp")?.addEventListener("input", () => { clearTimeout(epT); epT = setTimeout(() => epPager.reload(1), 250); });
+      document.getElementById("srvEpSearchInp")?.addEventListener("input", () => { clearTimeout(epT); epT = setTimeout(() => epPager.reload(1), 300); });
       document.getElementById("srvEpSortSel")?.addEventListener("change", () => epPager.reload(1));
 
       let reqT = null;
-      document.getElementById("srvReqSearchInp")?.addEventListener("input", () => { clearTimeout(reqT); reqT = setTimeout(() => reqPager.reload(1), 250); });
+      document.getElementById("srvReqSearchInp")?.addEventListener("input", () => { clearTimeout(reqT); reqT = setTimeout(() => reqPager.reload(1), 300); });
       document.getElementById("srvReqFilterSel")?.addEventListener("change", () => reqPager.reload(1));
 
       document.getElementById("srvReqExportBtn")?.addEventListener("click", async function () {
@@ -5150,7 +5150,7 @@ async function renderAuditLogsPage(container) {
   let searchTimer = null;
   document.getElementById("saAuditSearchInp")?.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => auditPager.reload(1), 250);
+    searchTimer = setTimeout(() => auditPager.reload(1), 300);
   });
 
   await auditPager.reload(1);

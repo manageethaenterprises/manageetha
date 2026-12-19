@@ -1105,7 +1105,7 @@ async function loadCustomersSubTab() {
   on("custStatusFilter", "change", () => fetchCustomers());
   on("custSearchInp", "input", () => {
     clearTimeout(custSearchTimer);
-    custSearchTimer = setTimeout(() => fetchCustomers(), 280);
+    custSearchTimer = setTimeout(() => fetchCustomers(), 300);
   });
 
   if (typeof window.attachTableSorting === "function") {
@@ -1744,7 +1744,7 @@ async function loaddealersSubTab() {
 
   on("dealerSearchInp", "input", () => {
     clearTimeout(dealerSearchTimer);
-    dealerSearchTimer = setTimeout(() => fetchdealers(), 280);
+    dealerSearchTimer = setTimeout(() => fetchdealers(), 300);
   });
 
   on("addDealerLedgerHeaderBtn", "click", () => {
@@ -2453,7 +2453,7 @@ async function loadAttendanceSubTab() {
   on("attSummaryRefreshBtn", "click", fetchAttMonthlySummary);
   on("attSummarySearchInput", "input", () => {
     clearTimeout(attSummarySearchTimer);
-    attSummarySearchTimer = setTimeout(() => fetchAttMonthlySummary(), 280);
+    attSummarySearchTimer = setTimeout(() => fetchAttMonthlySummary(), 300);
   });
 
   fetchAtt();
@@ -4158,7 +4158,7 @@ async function loadPayrollSubTab(isPayslipOnly = false) {
   on("payrollStatusFilter", "change", fetchPayroll);
   on("payrollSearchInput", "input", () => {
     clearTimeout(payrollSearchTimer);
-    payrollSearchTimer = setTimeout(() => fetchPayroll(), 280);
+    payrollSearchTimer = setTimeout(() => fetchPayroll(), 300);
   });
 
   on("pModalAutoSplitBtn", "click", handleAutoCalculateSplits);
@@ -5126,7 +5126,7 @@ async function loadAdvancesSubTab() {
 
   on("advSearchInput", "input", () => {
     clearTimeout(advSearchTimer);
-    advSearchTimer = setTimeout(() => fetchAdvances(), 280);
+    advSearchTimer = setTimeout(() => fetchAdvances(), 300);
   });
 
   on("grantAdvBtn", "click", () => {
@@ -6497,7 +6497,7 @@ async function loadHRReportsSubTab() {
 
   on("hrRptSearchInput", "input", () => {
     clearTimeout(hrRptSearchTimer);
-    hrRptSearchTimer = setTimeout(() => fetchHRReportData(), 280);
+    hrRptSearchTimer = setTimeout(() => fetchHRReportData(), 300);
   });
 
   // Export CSV handler (fetches all matching records on demand)

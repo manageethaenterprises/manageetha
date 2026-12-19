@@ -908,7 +908,7 @@ async function loadManageUsersSubTab() {
   document.getElementById("setFilterCompany")?.addEventListener("change", fetchAdminUsers);
   document.getElementById("setSearchUsers")?.addEventListener("input", () => {
     clearTimeout(setUsersSearchTimer);
-    setUsersSearchTimer = setTimeout(() => fetchAdminUsers(), 280);
+    setUsersSearchTimer = setTimeout(() => fetchAdminUsers(), 300);
   });
 
   // Close modals

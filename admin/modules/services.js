@@ -2865,17 +2865,36 @@ async function loadWarrantyReplacementSubTab() {
     });
   }
 
-  on("wrInvSearchBtn", "click", () => loadInvoicedItemsTable());
+  let wrInvSearchTimer = null;
+  let wrRegSearchTimer = null;
+
+  on("wrInvSearchBtn", "click", () => {
+    clearTimeout(wrInvSearchTimer);
+    loadInvoicedItemsTable();
+  });
+  on("wrInvSearchInp", "input", () => {
+    clearTimeout(wrInvSearchTimer);
+    wrInvSearchTimer = setTimeout(() => loadInvoicedItemsTable(), 300);
+  });
   on("wrInvSearchInp", "keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
+      clearTimeout(wrInvSearchTimer);
       loadInvoicedItemsTable();
     }
   });
-  on("wrRegSearchBtn", "click", () => loadRegisterTable());
+  on("wrRegSearchBtn", "click", () => {
+    clearTimeout(wrRegSearchTimer);
+    loadRegisterTable();
+  });
+  on("wrRegSearchInp", "input", () => {
+    clearTimeout(wrRegSearchTimer);
+    wrRegSearchTimer = setTimeout(() => loadRegisterTable(), 300);
+  });
   on("wrRegSearchInp", "keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
+      clearTimeout(wrRegSearchTimer);
       loadRegisterTable();
     }
   });

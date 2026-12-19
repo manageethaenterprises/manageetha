@@ -391,7 +391,7 @@
     let searchTimer = null;
     document.getElementById("ncSearchInp")?.addEventListener("input", () => {
       if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => notifCenterLoader.reload(1), 280);
+      searchTimer = setTimeout(() => notifCenterLoader.reload(1), 300);
     });
 
     ["ncPrioSel", "ncModSel", "ncStatusSel", "ncSortSel"].forEach((id) => {

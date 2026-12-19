@@ -6980,11 +6980,12 @@ async function loadSalesPOSSubTab() {
   const liveCustDropdown = document.getElementById("posLiveCustDropdown");
 
   if (liveNameInp && liveCustDropdown) {
+    let liveCustSearchTimer = null;
     liveNameInp.addEventListener("input", () => {
       const q = liveNameInp.value.trim().toLowerCase();
       const pType = partyTypeSel ? partyTypeSel.value : 'customer';
 
-      // Clear stale customer_id / dealer_id if typing a different name manually
+      // Clear stale customer_id / dealer_id immediately if typing a different name manually
       if (pType === 'dealer') {
         const hiddenDealerSel = document.getElementById("posdealerId");
         if (hiddenDealerSel && hiddenDealerSel.value) {
@@ -7004,79 +7005,89 @@ async function loadSalesPOSSubTab() {
       }
       updateSavedCustTag(null);
 
+      clearTimeout(liveCustSearchTimer);
       if (!q || pType === 'supplier') {
         liveCustDropdown.style.display = "none";
         return;
       }
 
-      if (pType === 'dealer') {
-        const dealerMatches = dealersList.filter(v => {
-          const tName = (v.trade_name || '').toLowerCase();
-          const lName = (v.legal_name || '').toLowerCase();
-          const vPhone = (v.phone || '').toLowerCase();
-          const vGst = (v.gstin || '').toLowerCase();
-          return tName.includes(q) || lName.includes(q) || vPhone.includes(q) || vGst.includes(q);
-        });
-        if (dealerMatches.length === 0) {
-          liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching registered dealer found. Select from dropdown or add in Dealers Master.</div>`;
-        } else {
-          liveCustDropdown.innerHTML = dealerMatches.slice(0, 15).map(v => {
-            const ordCnt = parseInt(v.total_orders || v.fy_orders_count || 0, 10) || 0;
-            return `
-              <div class="live-dealer-item" data-id="${v.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <div style="min-width:0;">
-                  <div style="font-weight:700;color:var(--text1);">🏢 ${esc(v.trade_name || v.legal_name)}</div>
-                  <div style="font-size:11px;color:var(--text3);">📞 ${esc(v.phone || 'No phone')} | GSTIN: ${esc(v.gstin || 'N/A')}</div>
+      liveCustSearchTimer = setTimeout(() => {
+        const latestQ = liveNameInp.value.trim().toLowerCase();
+        const latestType = partyTypeSel ? partyTypeSel.value : 'customer';
+        if (!latestQ || latestType === 'supplier') {
+          liveCustDropdown.style.display = "none";
+          return;
+        }
+
+        if (latestType === 'dealer') {
+          const dealerMatches = dealersList.filter(v => {
+            const tName = (v.trade_name || '').toLowerCase();
+            const lName = (v.legal_name || '').toLowerCase();
+            const vPhone = (v.phone || '').toLowerCase();
+            const vGst = (v.gstin || '').toLowerCase();
+            return tName.includes(latestQ) || lName.includes(latestQ) || vPhone.includes(latestQ) || vGst.includes(latestQ);
+          });
+          if (dealerMatches.length === 0) {
+            liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching registered dealer found. Select from dropdown or add in Dealers Master.</div>`;
+          } else {
+            liveCustDropdown.innerHTML = dealerMatches.slice(0, 15).map(v => {
+              const ordCnt = parseInt(v.total_orders || v.fy_orders_count || 0, 10) || 0;
+              return `
+                <div class="live-dealer-item" data-id="${v.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-weight:700;color:var(--text1);">🏢 ${esc(v.trade_name || v.legal_name)}</div>
+                    <div style="font-size:11px;color:var(--text3);">📞 ${esc(v.phone || 'No phone')} | GSTIN: ${esc(v.gstin || 'N/A')}</div>
+                  </div>
+                  ${window.renderPartyOrdersBadge(ordCnt, v.fy_orders_count, 'Dealer')}
                 </div>
-                ${window.renderPartyOrdersBadge(ordCnt, v.fy_orders_count, 'Dealer')}
+              `;
+            }).join("");
+
+            liveCustDropdown.querySelectorAll(".live-dealer-item").forEach(item => {
+              item.addEventListener("click", () => {
+                const venObj = dealersList.find(x => x.id == item.dataset.id);
+                fillDealerDetails(venObj);
+                liveCustDropdown.style.display = "none";
+              });
+            });
+          }
+          liveCustDropdown.style.display = "block";
+          return;
+        }
+
+        const matches = customersList.filter(c => {
+          const nameMatch = (c.name || '').toLowerCase().includes(latestQ);
+          const phoneMatch = (c.phone || '').includes(latestQ);
+          const fatherMatch = (c.father_name || '').toLowerCase().includes(latestQ);
+          return nameMatch || phoneMatch || fatherMatch;
+        });
+
+        if (matches.length === 0) {
+          liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching customer in DB. New customer will be auto-saved to Customer Register upon billing!</div>`;
+        } else {
+          liveCustDropdown.innerHTML = matches.slice(0, 15).map(c => {
+            const ordCnt = parseInt(c.total_purchases || c.fy_purchases_count || 0, 10) || 0;
+            return `
+              <div class="live-cust-item" data-id="${c.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div style="min-width:0;">
+                  <div style="font-weight:700;color:var(--text1);">${esc(c.name)} ${c.father_name ? `<span style="font-weight:400;color:var(--text3);">(S/o ${esc(c.father_name)})</span>` : ''}</div>
+                  <div style="font-size:11px;color:var(--text3);">📞 ${esc(c.phone || 'No phone')} | 🏡 ${esc(c.village || c.address || '—')}</div>
+                </div>
+                ${window.renderPartyOrdersBadge(ordCnt, c.fy_purchases_count, 'Customer')}
               </div>
             `;
           }).join("");
 
-          liveCustDropdown.querySelectorAll(".live-dealer-item").forEach(item => {
+          liveCustDropdown.querySelectorAll(".live-cust-item").forEach(item => {
             item.addEventListener("click", () => {
-              const venObj = dealersList.find(x => x.id == item.dataset.id);
-              fillDealerDetails(venObj);
+              const custObj = customersList.find(x => x.id == item.dataset.id);
+              fillCustomerDetails(custObj);
               liveCustDropdown.style.display = "none";
             });
           });
         }
         liveCustDropdown.style.display = "block";
-        return;
-      }
-
-      const matches = customersList.filter(c => {
-        const nameMatch = (c.name || '').toLowerCase().includes(q);
-        const phoneMatch = (c.phone || '').includes(q);
-        const fatherMatch = (c.father_name || '').toLowerCase().includes(q);
-        return nameMatch || phoneMatch || fatherMatch;
-      });
-
-      if (matches.length === 0) {
-        liveCustDropdown.innerHTML = `<div style="padding:10px;color:var(--text3);font-size:12px;">No matching customer in DB. New customer will be auto-saved to Customer Register upon billing!</div>`;
-      } else {
-        liveCustDropdown.innerHTML = matches.slice(0, 15).map(c => {
-          const ordCnt = parseInt(c.total_purchases || c.fy_purchases_count || 0, 10) || 0;
-          return `
-            <div class="live-cust-item" data-id="${c.id}" style="padding:10px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div style="min-width:0;">
-                <div style="font-weight:700;color:var(--text1);">${esc(c.name)} ${c.father_name ? `<span style="font-weight:400;color:var(--text3);">(S/o ${esc(c.father_name)})</span>` : ''}</div>
-                <div style="font-size:11px;color:var(--text3);">📞 ${esc(c.phone || 'No phone')} | 🏡 ${esc(c.village || c.address || '—')}</div>
-              </div>
-              ${window.renderPartyOrdersBadge(ordCnt, c.fy_purchases_count, 'Customer')}
-            </div>
-          `;
-        }).join("");
-
-        liveCustDropdown.querySelectorAll(".live-cust-item").forEach(item => {
-          item.addEventListener("click", () => {
-            const custObj = customersList.find(x => x.id == item.dataset.id);
-            fillCustomerDetails(custObj);
-            liveCustDropdown.style.display = "none";
-          });
-        });
-      }
-      liveCustDropdown.style.display = "block";
+      }, 300);
     });
 
     document.addEventListener("click", (evt) => {
@@ -7771,10 +7782,13 @@ async function loadSalesPOSSubTab() {
     e.stopPropagation();
   });
 
-  // WHILE SEARCHING: keep open automatically! User doesn't need to click!
+  // WHILE SEARCHING: keep open automatically & wait 300ms after last keystroke before filtering!
+  let posProdSearchTimer = null;
   posSearchInp?.addEventListener("input", (e) => {
     if (posDropdownMenu) posDropdownMenu.style.display = "flex";
-    renderProductDropdown(e.target.value);
+    clearTimeout(posProdSearchTimer);
+    const val = e.target.value;
+    posProdSearchTimer = setTimeout(() => renderProductDropdown(val), 300);
   });
 
   // IF NOT SEARCHING: keep collapsed until user clicks on search input or toggle button
@@ -10167,7 +10181,7 @@ async function loadHistorySubTab() {
 
     document.getElementById("salesHistorySearchInp")?.addEventListener("input", () => {
       clearTimeout(salesHistorySearchTimer);
-      salesHistorySearchTimer = setTimeout(() => salesHistoryPager.reload(1), 250);
+      salesHistorySearchTimer = setTimeout(() => salesHistoryPager.reload(1), 300);
     });
 
     await salesHistoryPager.reload(1);
@@ -10906,9 +10920,9 @@ async function loadInvoicesSubTab() {
   });
   skuInpEl?.addEventListener("input", () => {
     clearTimeout(globalFilterTimer);
-    globalFilterTimer = setTimeout(triggerAllInvoiceFilters, 250);
+    globalFilterTimer = setTimeout(triggerAllInvoiceFilters, 300);
     clearTimeout(dlFetchTimer);
-    dlFetchTimer = setTimeout(() => lazySuggestSkuProducts(skuInpEl.value || ""), 200);
+    dlFetchTimer = setTimeout(() => lazySuggestSkuProducts(skuInpEl.value || ""), 300);
   });
   document.getElementById("invFromDateFilter")?.addEventListener("change", triggerAllInvoiceFilters);
   document.getElementById("invToDateFilter")?.addEventListener("change", triggerAllInvoiceFilters);
@@ -10927,11 +10941,11 @@ async function loadInvoicesSubTab() {
 
   document.getElementById("pendingDcSearchInp")?.addEventListener("input", () => {
     clearTimeout(pendingDcSearchTimer);
-    pendingDcSearchTimer = setTimeout(() => pendingDcsPager.reload(1), 250);
+    pendingDcSearchTimer = setTimeout(() => pendingDcsPager.reload(1), 300);
   });
   document.getElementById("invSearchInp")?.addEventListener("input", () => {
     clearTimeout(invSearchTimer);
-    invSearchTimer = setTimeout(() => invPager.reload(1), 250);
+    invSearchTimer = setTimeout(() => invPager.reload(1), 300);
   });
 
   document.getElementById("btnCreateCustomInvoice")?.addEventListener("click", function () {
@@ -11151,7 +11165,7 @@ async function loadPaymentReceiptsSubTab() {
 
     document.getElementById("receiptsSearchInp")?.addEventListener("input", () => {
       clearTimeout(receiptsSearchTimer);
-      receiptsSearchTimer = setTimeout(() => receiptsPager.reload(1), 250);
+      receiptsSearchTimer = setTimeout(() => receiptsPager.reload(1), 300);
     });
 
     await receiptsPager.reload(1);
@@ -11587,10 +11601,13 @@ async function loadReturnsSubTab() {
     }
   });
 
-  btnSearch?.addEventListener("click", () => soldItemsPager.reload(1));
+  btnSearch?.addEventListener("click", () => {
+    clearTimeout(soldSearchTimer);
+    soldItemsPager.reload(1);
+  });
   searchInp?.addEventListener("input", () => {
     clearTimeout(soldSearchTimer);
-    soldSearchTimer = setTimeout(() => soldItemsPager.reload(1), 250);
+    soldSearchTimer = setTimeout(() => soldItemsPager.reload(1), 300);
   });
   searchInp?.addEventListener("keyup", (e) => { if (e.key === "Enter") { clearTimeout(soldSearchTimer); soldItemsPager.reload(1); } });
 

@@ -121,7 +121,7 @@ const MENU_ITEMS = [
   { cat: "service", key: "svc_get_details", label: "Get Details", icon: "🔍", sort: 1 },
   { cat: "service", key: "svc_warranty", label: "Warranty Services", icon: "🛡️", sort: 2 },
   { cat: "service", key: "svc_paid", label: "Paid Services", icon: "💰", sort: 3 },
-  { cat: "service", key: "svc_mechanics", label: "Mechanics & Staff", icon: "🔧", sort: 4 },
+  { cat: "service", key: "svc_mechanics", label: "Technicians & Staff", icon: "🔧", sort: 4 },
   { cat: "service", key: "svc_payments", label: "Payments & Spare Parts", icon: "💸", sort: 5 },
   { cat: "service", key: "svc_receipts", label: "Receipts", icon: "🧾", sort: 6 },
   { cat: "service", key: "svc_replacement", label: "Warranty Replacement", icon: "🔄", sort: 7 },

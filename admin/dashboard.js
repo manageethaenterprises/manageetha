@@ -1665,7 +1665,7 @@ const ALIAS_TO_CANONICAL_MAP = {
   'svc_get_details': 'svc_get_details', 'service': 'svc_get_details', 'get_details': 'svc_get_details',
   'svc_warranty': 'svc_warranty', 'warranty': 'svc_warranty',
   'svc_paid': 'svc_paid', 'paid': 'svc_paid',
-  'svc_mechanics': 'svc_mechanics', 'mechanics': 'svc_mechanics', 'staff': 'svc_mechanics',
+  'svc_mechanics': 'svc_mechanics', 'mechanics': 'svc_mechanics', 'staff': 'svc_mechanics', 'technicians': 'svc_mechanics',
   'svc_payments': 'svc_payments', 'payments': 'svc_payments',
   'svc_receipts': 'svc_receipts',
   'svc_replacement': 'svc_replacement', 'replacement': 'svc_replacement',
@@ -1976,7 +1976,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261219_v22";
+const ERP_MODULE_VERSION = "20261219_v23";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

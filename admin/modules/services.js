@@ -9,7 +9,7 @@ window.renderServicesModule = async function (tabKey, container) {
     { key: 'svc_get_details', label: 'Get Details & Warranty Check', icon: '🔍', aliases: ['service', 'get_details'] },
     { key: 'svc_warranty', label: 'Warranty Services', icon: '🛡️', aliases: ['warranty'] },
     { key: 'svc_paid', label: 'Paid Services', icon: '💰', aliases: ['paid'] },
-    { key: 'svc_mechanics', label: 'Mechanics & Staff', icon: '🔧', aliases: ['mechanics', 'staff'] },
+    { key: 'svc_mechanics', label: 'Technicians & Staff', icon: '🔧', aliases: ['mechanics', 'staff', 'technicians'] },
     { key: 'svc_payments', label: 'Payments & Spare Parts', icon: '💸', aliases: ['payments'] },
     { key: 'svc_receipts', label: 'Service Receipts', icon: '🧾', aliases: ['receipts'] },
     { key: 'svc_replacement', label: 'Warranty Replacement', icon: '🔄', aliases: ['replacement'] }
@@ -1692,15 +1692,15 @@ async function loadMechanicsSubTab() {
 
   subContent.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-      <h3 style="font-size:16px;font-weight:700;color:var(--text1);">Mechanics & Service Technicians Master</h3>
-      <button class="btn btn-primary" id="addMechBtn" style="font-weight:700;">+ Add Mechanic</button>
+      <h3 style="font-size:16px;font-weight:700;color:var(--text1);">Technicians & Staff</h3>
+      <button class="btn btn-primary" id="addMechBtn" style="font-weight:700;">+ Add Technician</button>
     </div>
 
     <div class="table-container">
       <table class="data-table">
         <thead>
           <tr>
-            <th>Mechanic Name</th>
+            <th>Technician Name</th>
             <th>Phone Number</th>
             <th>Role</th>
             <th>Specialization</th>
@@ -1709,7 +1709,7 @@ async function loadMechanicsSubTab() {
           </tr>
         </thead>
         <tbody id="mechTableBody">
-          <tr><td colspan="${isSuperAdmin ? 6 : 5}" style="text-align:center;padding:20px;"><div class="spinner"></div> Loading mechanics...</td></tr>
+          <tr><td colspan="${isSuperAdmin ? 6 : 5}" style="text-align:center;padding:20px;"><div class="spinner"></div> Loading technicians & staff...</td></tr>
         </tbody>
       </table>
     </div>
@@ -1728,11 +1728,11 @@ async function loadMechanicsSubTab() {
         tbody: "mechTableBody",
         paginationContainer: "mechPagination",
         infoContainer: "mechInfo",
-        emptyHtml: `<tr><td colspan="${isSuperAdmin ? 6 : 5}" style="text-align:center;padding:24px;color:var(--text3);">No mechanics found.</td></tr>`,
+        emptyHtml: `<tr><td colspan="${isSuperAdmin ? 6 : 5}" style="text-align:center;padding:24px;color:var(--text3);">No technicians or staff found.</td></tr>`,
         fetchPage: async (page, limit, signal) => {
           const res = await fetch(`${API_BASE}/services?action=mechanics-list&company_id=${compId}&page=${page}&limit=${limit}`, { headers: authHeaders(), signal });
           const data = await res.json();
-          if (!data.success) throw new Error(data.error || "Failed to load mechanics");
+          if (!data.success) throw new Error(data.error || "Failed to load technicians & staff");
           const rows = data.mechanics || [];
           return {
             items: rows,
@@ -1743,12 +1743,12 @@ async function loadMechanicsSubTab() {
           <tr>
             <td style="font-weight:600;color:var(--text1);">${esc(m.name)}</td>
             <td>${esc(m.phone || '—')}</td>
-            <td>${esc(m.role || 'Mechanic')}</td>
+            <td>${esc(m.role || 'Technician')}</td>
             <td>${esc(m.specialization || 'General Repair')}</td>
             <td><span class="badge badge-success">Active</span></td>
             ${isSuperAdmin ? `
               <td>
-                <button class="btn btn-sm btn-outline-danger deleteMechBtn" data-id="${m.id}" title="Delete Mechanic">🗑️ Delete</button>
+                <button class="btn btn-sm btn-outline-danger deleteMechBtn" data-id="${m.id}" title="Delete Technician">🗑️ Delete</button>
               </td>
             ` : ''}
           </tr>
@@ -1776,7 +1776,7 @@ async function loadMechanicsSubTab() {
     overlay.innerHTML = `
       <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:460px;width:100%;padding:24px;border:1px solid var(--border);">
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:16px;">
-          <h3 style="font-size:16px;font-weight:700;color:var(--text1);margin:0;">👨‍🔧 Add New Mechanic</h3>
+          <h3 style="font-size:16px;font-weight:700;color:var(--text1);margin:0;">👨‍🔧 Add New Technician</h3>
           <button class="btn btn-sm btn-outline closeMModal">&times;</button>
         </div>
 
@@ -1792,7 +1792,7 @@ async function loadMechanicsSubTab() {
           ` : ''}
 
           <div class="form-group" style="margin-bottom:10px;">
-            <label class="form-label">Mechanic Full Name *</label>
+            <label class="form-label">Technician Full Name *</label>
             <input type="text" id="nmName" class="form-input" required placeholder="e.g. Raju Technician">
           </div>
           <div class="form-group" style="margin-bottom:10px;">
@@ -1805,7 +1805,7 @@ async function loadMechanicsSubTab() {
           </div>
           <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px;">
             <button type="button" class="btn btn-secondary closeMModal">Cancel</button>
-            <button type="submit" id="nmSubmitBtn" class="btn btn-primary" style="font-weight:700;">Save Mechanic</button>
+            <button type="submit" id="nmSubmitBtn" class="btn btn-primary" style="font-weight:700;">Save Technician</button>
           </div>
         </form>
       </div>

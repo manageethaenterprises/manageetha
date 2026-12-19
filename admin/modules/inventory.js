@@ -8752,10 +8752,44 @@ async function loadInventoryReportsSubTab() {
       ]
     };
 
+    function classifyPrintReportCol(label) {
+      const k = String(label || "").trim().toLowerCase();
+      if (k === "sku" || k === "bill / invoice #" || k === "gstin") return "col-sku";
+      if (k === "date" || k === "date & time" || k === "last movement") return "col-date";
+      if (k === "unit") return "col-unit";
+      if (k === "rack location") return "col-rack";
+      if (k === "status" || k === "bill attachment" || k === "type" || k === "adjustment type") return "col-status";
+      if (k === "phone" || k === "performed by" || k === "handled by" || k === "adjusted by") return "col-contact";
+      if (k === "brand") return "col-brand";
+      if (k === "model" || k === "brand / model") return "col-model";
+      if (k === "assigned supplier" || k === "supplier" || k === "trade name" || k === "company") return "col-supplier";
+      if (
+        k.includes("(₹)") ||
+        k.endsWith("%") ||
+        [
+          "in stock",
+          "min level",
+          "current stock",
+          "min threshold",
+          "deficit qty",
+          "items count",
+          "total purchase bills",
+          "times purchased",
+          "total qty bought",
+          "adjusted qty",
+          "quantity"
+        ].includes(k)
+      ) {
+        return "col-num";
+      }
+      return "col-wide";
+    }
+
     const cols = schemaByType[activeReportType];
     if (Array.isArray(cols) && cols.length > 0) {
       return {
         headers: cols.map(c => c.label),
+        columns: cols.map(c => ({ label: c.label, cls: classifyPrintReportCol(c.label) })),
         dataRows: (rows || []).map(r => cols.map(c => {
           const val = c.get(r);
           return val !== undefined && val !== null ? val : "";
@@ -8768,6 +8802,7 @@ async function loadInventoryReportsSubTab() {
       : [];
     return {
       headers: keys,
+      columns: keys.map(k => ({ label: k, cls: classifyPrintReportCol(k) })),
       dataRows: (rows || []).map(r => keys.map(k => (r[k] !== undefined && r[k] !== null ? r[k] : "")))
     };
   }
@@ -8789,7 +8824,7 @@ async function loadInventoryReportsSubTab() {
         if (headerSub) headerSub.textContent = filterSummary;
 
         // Open print window synchronously during user gesture so popup blockers do not block it
-        printWin = window.open('', '_blank', 'height=720,width=980');
+        printWin = window.open('', '_blank', 'height=760,width=1200');
         if (!printWin) {
           showToast("Please allow popups for this site to print the report.", "warning");
           return;
@@ -8805,16 +8840,40 @@ async function loadInventoryReportsSubTab() {
           return;
         }
 
-        const { headers, dataRows } = extractReportTabularData(rows);
+        const { headers, columns, dataRows } = extractReportTabularData(rows);
+        const colDefs = Array.isArray(columns) && columns.length === headers.length
+          ? columns
+          : headers.map(h => ({ label: h, cls: "col-wide" }));
+
+        function formatPrintCellHtml(rawVal, colDef) {
+          const text = String(rawVal ?? "");
+          const safe = esc(text);
+          if (colDef && colDef.cls === "col-status") {
+            const lower = text.trim().toLowerCase();
+            if (lower === "out of stock") return `<span class="rep-pill rep-pill-danger">${safe}</span>`;
+            if (lower === "low stock") return `<span class="rep-pill rep-pill-warn">${safe}</span>`;
+            if (lower === "in stock" || lower === "attached" || lower === "in" || lower === "receipt") {
+              return `<span class="rep-pill rep-pill-ok">${safe}</span>`;
+            }
+          }
+          return safe;
+        }
+
+        const pageOrientation = headers.length >= 8 ? "A4 landscape" : "A4 portrait";
         const tableHtml = `
-          <table>
-            <thead>
-              <tr>${headers.map(h => `<th>${esc(h)}</th>`).join("")}</tr>
-            </thead>
-            <tbody>
-              ${dataRows.map(vals => `<tr>${vals.map(v => `<td>${esc(String(v))}</td>`).join("")}</tr>`).join("")}
-            </tbody>
-          </table>
+          <div class="rep-table-wrap">
+            <table>
+              <thead>
+                <tr>${colDefs.map(c => `<th class="${esc(c.cls)}">${esc(c.label)}</th>`).join("")}</tr>
+              </thead>
+              <tbody>
+                ${dataRows.map(vals => `<tr>${vals.map((v, idx) => {
+                  const colDef = colDefs[idx] || { cls: "col-wide" };
+                  return `<td class="${esc(colDef.cls)}">${formatPrintCellHtml(v, colDef)}</td>`;
+                }).join("")}</tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
         `;
         const invCompBanner = typeof window.renderPrintCompanyBlock === "function"
           ? window.renderPrintCompanyBlock(
@@ -8830,13 +8889,76 @@ async function loadInventoryReportsSubTab() {
           <head>
             <title>${esc(repObj?.name || 'Inventory Report')} - ${esc(compLabel)}</title>
             <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; padding: 20px; color: #0f172a; margin: 0; }
+              @page { size: ${pageOrientation}; margin: 10mm; }
+              * { box-sizing: border-box; }
+              body {
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+                padding: 18px 20px;
+                color: #0f172a;
+                margin: 0;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+              }
               .rep-header { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; }
-              table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-              th, td { border: 1px solid #cbd5e1; padding: 6px 8px; font-size: 11.5px; text-align: left; vertical-align: top; word-break: break-word; }
-              th { background: #f1f5f9; font-weight: 700; color: #1e293b; }
+              .rep-table-wrap { width: 100%; overflow-x: auto; }
+              table { width: 100%; border-collapse: collapse; margin-top: 6px; table-layout: auto; }
+              thead { display: table-header-group; }
+              tr { page-break-inside: avoid; break-inside: avoid; }
+              th, td {
+                border: 1px solid #cbd5e1;
+                padding: 6px 8px;
+                font-size: 11px;
+                line-height: 1.35;
+                text-align: left;
+                vertical-align: middle;
+                word-break: normal;
+                overflow-wrap: normal;
+              }
+              th {
+                background: #f1f5f9;
+                font-weight: 700;
+                color: #0f172a;
+                font-size: 10.5px;
+                white-space: normal;
+                word-break: normal;
+                overflow-wrap: normal;
+              }
               tr:nth-child(even) td { background: #f8fafc; }
-              @media print { body { padding: 8px; } }
+
+              th.col-sku, td.col-sku { width: 1%; white-space: nowrap; }
+              td.col-sku { font-weight: 700; color: #312e81; }
+              th.col-date, td.col-date { width: 1%; white-space: nowrap; }
+              th.col-unit, td.col-unit { width: 1%; white-space: nowrap; text-align: center; }
+              th.col-rack, td.col-rack { width: 1%; text-align: center; }
+              td.col-rack { white-space: nowrap; }
+              th.col-status, td.col-status { width: 1%; white-space: nowrap; text-align: center; }
+              th.col-num, td.col-num { width: 1%; text-align: right; }
+              td.col-num { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; color: #0f172a; }
+              th.col-contact, td.col-contact { width: 1%; white-space: nowrap; }
+              th.col-brand, td.col-brand { min-width: 82px; white-space: normal; word-break: normal; overflow-wrap: normal; }
+              th.col-model, td.col-model { min-width: 96px; white-space: normal; word-break: normal; overflow-wrap: break-word; }
+              th.col-supplier, td.col-supplier { min-width: 125px; max-width: 195px; white-space: normal; word-break: normal; overflow-wrap: break-word; }
+              th.col-wide, td.col-wide { min-width: 175px; white-space: normal; word-break: normal; overflow-wrap: break-word; }
+              td.col-wide { font-weight: 600; color: #0f172a; }
+
+              .rep-pill {
+                display: inline-block;
+                padding: 2px 7px;
+                border-radius: 999px;
+                font-size: 10px;
+                font-weight: 700;
+                white-space: nowrap;
+              }
+              .rep-pill-ok { color: #15803d; background: #f0fdf4; border: 1px solid #bbf7d0; }
+              .rep-pill-warn { color: #b45309; background: #fffbeb; border: 1px solid #fde68a; }
+              .rep-pill-danger { color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; }
+
+              @media print {
+                body { padding: 4px; }
+                .rep-table-wrap { overflow: visible; }
+                th, td { padding: 5px 6px; font-size: 10.5px; }
+                th { font-size: 10px; }
+              }
             </style>
           </head>
           <body>
@@ -9100,7 +9222,7 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>SKU</th>
-          <th>Product Name</th>
+          <th class="col-prod-name">Product Name</th>
           <th>In Stock</th>
           <th>Purchase Rate (₹)</th>
           <th>Selling Price (₹)</th>
@@ -9113,7 +9235,7 @@ async function loadInventoryReportsSubTab() {
       tbody.innerHTML = records.map(r => `
         <tr>
           <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
           <td>${r.current_stock || 0}</td>
           <td>${formatCurrency(r.purchase_rate)}</td>
           <td>${formatCurrency(r.selling_price)}</td>
@@ -9127,8 +9249,8 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>SKU</th>
-          <th>Product Name</th>
-          <th>Brand / Model</th>
+          <th class="col-prod-name">Product Name</th>
+          <th class="col-brand-model">Brand / Model</th>
           <th>Current Stock</th>
           <th>Min Threshold</th>
           <th>Deficit Qty</th>
@@ -9142,8 +9264,8 @@ async function loadInventoryReportsSubTab() {
         return `
           <tr>
             <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
-            <td style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
-            <td>${esc(r.brand || '—')}</td>
+            <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
+            <td class="col-brand-model">${esc(r.brand || '—')}</td>
             <td><span class="badge badge-danger">${r.current_stock || 0}</span></td>
             <td>${r.min_stock || 0}</td>
             <td style="font-weight:700;color:var(--warning);">+${def} NOS</td>
@@ -9156,7 +9278,7 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>Date & Time</th>
-          <th>Product Name</th>
+          <th class="col-prod-name">Product Name</th>
           <th>SKU</th>
           <th>Type</th>
           <th>Quantity</th>
@@ -9169,7 +9291,7 @@ async function loadInventoryReportsSubTab() {
         return `
           <tr>
             <td>${formatDate(r.created_at)}</td>
-            <td style="font-weight:600;color:var(--text1);">${esc(r.product_name || 'Product')}</td>
+            <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.product_name || 'Product')}</td>
             <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
             <td><span class="badge ${isInc ? 'badge-success' : 'badge-warning'}">${(r.transaction_type || 'movement').toUpperCase()}</span></td>
             <td style="font-weight:700;color:${isInc ? 'var(--success)' : 'var(--danger)'};">${isInc ? '+' : '-'}${Math.abs(r.quantity || 0)}</td>
@@ -9238,7 +9360,7 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>SKU</th>
-          <th>Product Name</th>
+          <th class="col-prod-name">Product Name</th>
           <th>Brand</th>
           <th>Times Purchased</th>
           <th>Total Qty Bought</th>
@@ -9249,7 +9371,7 @@ async function loadInventoryReportsSubTab() {
       tbody.innerHTML = records.map(r => `
         <tr>
           <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</td>
           <td>${esc(r.brand || '—')}</td>
           <td>${r.total_purchases_count || 0}</td>
           <td style="font-weight:600;">${r.total_qty_purchased || 0} NOS</td>
@@ -9261,7 +9383,7 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>Date</th>
-          <th>Product Name</th>
+          <th class="col-prod-name">Product Name</th>
           <th>SKU</th>
           <th>Type</th>
           <th>Quantity</th>
@@ -9272,7 +9394,7 @@ async function loadInventoryReportsSubTab() {
       tbody.innerHTML = records.map(r => `
         <tr>
           <td>${formatDate(r.created_at)}</td>
-          <td style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</td>
           <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
           <td><span class="badge badge-outline">${(r.transaction_type || 'log').toUpperCase()}</span></td>
           <td>${r.quantity || 0}</td>
@@ -9284,7 +9406,7 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>Date</th>
-          <th>Product Name</th>
+          <th class="col-prod-name">Product Name</th>
           <th>SKU</th>
           <th>Adjustment Type</th>
           <th>Adjusted Qty</th>
@@ -9295,7 +9417,7 @@ async function loadInventoryReportsSubTab() {
       tbody.innerHTML = records.map(r => `
         <tr>
           <td>${formatDate(r.created_at)}</td>
-          <td style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.product_name)}</td>
           <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
           <td><span class="badge badge-warning">${(r.transaction_type || 'adjustment').toUpperCase()}</span></td>
           <td style="font-weight:700;color:var(--danger);">${r.quantity || 0}</td>
@@ -9307,8 +9429,8 @@ async function loadInventoryReportsSubTab() {
       thead.innerHTML = `
         <tr>
           <th>SKU</th>
-          <th>Product Name</th>
-          <th>Brand / Model</th>
+          <th class="col-prod-name">Product Name</th>
+          <th class="col-brand-model">Brand / Model</th>
           <th>Supplier</th>
           <th>Current Stock</th>
           <th>Purchase Rate (₹)</th>
@@ -9319,8 +9441,8 @@ async function loadInventoryReportsSubTab() {
       tbody.innerHTML = records.map(r => `
         <tr>
           <td><span class="badge badge-purple">${esc(r.sku || '—')}</span></td>
-          <td style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
-          <td>${esc(r.brand || '—')}</td>
+          <td class="col-prod-name" style="font-weight:600;color:var(--text1);">${esc(r.name)}</td>
+          <td class="col-brand-model">${esc(r.brand || '—')}</td>
           <td>${esc(r.supplier_name || 'Unassigned')}</td>
           <td style="font-weight:700;color:var(--warning);">${r.current_stock || 0} NOS</td>
           <td>${formatCurrency(r.purchase_rate)}</td>

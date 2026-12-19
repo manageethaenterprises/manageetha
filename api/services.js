@@ -6,7 +6,98 @@ const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
 
+let servicesBootSchemaDone = false;
+
 const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
+
+async function ensureServicesSchema(sql) {
+  if (servicesBootSchemaDone) return;
+  try {
+    await Promise.all([
+      sql`
+        CREATE TABLE IF NOT EXISTS mechanics (
+          id SERIAL PRIMARY KEY,
+          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+          name VARCHAR(255) NOT NULL,
+          phone VARCHAR(20),
+          role VARCHAR(100),
+          specialization VARCHAR(255),
+          is_active BOOLEAN DEFAULT true,
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `.catch(() => {}),
+      sql`
+        CREATE TABLE IF NOT EXISTS service_jobs (
+          id SERIAL PRIMARY KEY,
+          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+          job_number VARCHAR(50) NOT NULL,
+          customer_id INT REFERENCES customers(id) ON DELETE SET NULL,
+          product_id INT REFERENCES products(id) ON DELETE SET NULL,
+          sale_id INT REFERENCES sales(id) ON DELETE SET NULL,
+          invoice_id INT REFERENCES invoices(id) ON DELETE SET NULL,
+          serial_number VARCHAR(100),
+          service_type VARCHAR(20),
+          warranty_eligible BOOLEAN DEFAULT false,
+          complaint TEXT,
+          diagnosis TEXT,
+          mechanic_id INT REFERENCES mechanics(id) ON DELETE SET NULL,
+          status VARCHAR(30) DEFAULT 'open',
+          technician_remarks TEXT,
+          labor_charge NUMERIC(15,2) DEFAULT 0,
+          total_parts_cost NUMERIC(15,2) DEFAULT 0,
+          gst_amount NUMERIC(15,2) DEFAULT 0,
+          grand_total NUMERIC(15,2) DEFAULT 0,
+          paid_amount NUMERIC(15,2) DEFAULT 0,
+          pending_amount NUMERIC(15,2) DEFAULT 0,
+          payment_status VARCHAR(30) DEFAULT 'unpaid',
+          barcode_ref VARCHAR(100),
+          created_at TIMESTAMP DEFAULT NOW(),
+          closed_at TIMESTAMP
+        )
+      `.catch(() => {}),
+      sql`
+        CREATE TABLE IF NOT EXISTS service_parts (
+          id SERIAL PRIMARY KEY,
+          job_id INT REFERENCES service_jobs(id) ON DELETE CASCADE,
+          product_id INT REFERENCES products(id) ON DELETE SET NULL,
+          part_name VARCHAR(255),
+          quantity INT NOT NULL,
+          unit_price NUMERIC(15,2),
+          discount NUMERIC(15,2) DEFAULT 0,
+          hsn VARCHAR(20),
+          gst_rate NUMERIC(5,2),
+          cgst NUMERIC(15,2),
+          sgst NUMERIC(15,2),
+          igst NUMERIC(15,2),
+          total NUMERIC(15,2),
+          from_inventory BOOLEAN DEFAULT false
+        )
+      `.catch(() => {}),
+      sql`
+        CREATE TABLE IF NOT EXISTS service_payments (
+          id SERIAL PRIMARY KEY,
+          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+          job_id INT REFERENCES service_jobs(id) ON DELETE CASCADE,
+          payment_date TIMESTAMP DEFAULT NOW(),
+          payment_mode VARCHAR(50) DEFAULT 'cash',
+          bank_sub_type VARCHAR(50),
+          transaction_ref VARCHAR(100),
+          cheque_dd_no VARCHAR(50),
+          cheque_dd_date DATE,
+          receiving_bank VARCHAR(100),
+          bank_account_id INT,
+          amount NUMERIC(15,2) NOT NULL,
+          cashier_id INT,
+          notes TEXT,
+          receipt_number VARCHAR(50),
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `.catch(() => {})
+    ]);
+  } catch (e) {}
+  await ensureAuditColumnsForTables(sql, "services", MODULE_AUDIT_TABLES.services);
+  servicesBootSchemaDone = true;
+}
 
 function verifyToken(req) {
   let token = null;
@@ -35,7 +126,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
     // Non-superadmin users always scoped to their own company
     const compQuery = user.role === "superadmin" ? (req.query.company_id || "all") : user.company_id;
     const isAll = user.role === "superadmin" && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
-    await ensureAuditColumnsForTables(sql, "services", MODULE_AUDIT_TABLES.services);
+    await ensureServicesSchema(sql);
 
     // ═══════════════ LOOKUP WARRANTY & SALE DETAILS ═══════════════
     if (action === "lookup-warranty") {
@@ -217,7 +308,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const searchPat = searchQ ? `%${searchQ}%` : null;
       const typeFilter = String(req.query.type || req.query.tab || "all").toLowerCase().trim();
       const todayIso = new Date().toISOString().slice(0, 10);
-      const cId = isAll ? null : parseInt(compQuery, 10);
+      const cId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || null);
 
       let totalCount = 0;
       let summary = null;
@@ -275,7 +366,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         LEFT JOIN mechanics m ON sj.mechanic_id = m.id
         LEFT JOIN companies c ON sj.company_id = c.id
         LEFT JOIN products p ON sj.product_id = p.id
-        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
+        LEFT JOIN users u_mod ON u_mod.id = sj.modified_by
         WHERE (${isAll} OR sj.company_id = ${cId})
           AND (
             ${typeFilter === 'all' || typeFilter === ''}
@@ -580,7 +671,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
       const searchPat = searchQ ? `%${searchQ}%` : null;
-      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+      const cId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || null);
 
       let totalCount = 0;
       if (pg.isPaged) {
@@ -611,7 +702,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         LEFT JOIN service_jobs sj ON sp.job_id = sj.id
         LEFT JOIN customers cust ON sj.customer_id = cust.id
         LEFT JOIN companies c ON sp.company_id = c.id
-        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sp.modified_by, sj.created_by)
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sp.modified_by, sp.cashier_id)
         WHERE (${isAll} OR sp.company_id = ${cId})
           AND (
             ${searchPat === null}
@@ -646,7 +737,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         LEFT JOIN mechanics m ON sj.mechanic_id = m.id
         LEFT JOIN companies c ON sj.company_id = c.id
         LEFT JOIN products p ON sj.product_id = p.id
-        LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
+        LEFT JOIN users u_mod ON u_mod.id = sj.modified_by
         WHERE sj.id = ${jobId}
       `;
       if (jobRows.length === 0) return res.status(404).json({ error: "Job not found" });
@@ -663,7 +754,7 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
       const searchPat = searchQ ? `%${searchQ}%` : null;
-      const cId = isAll ? null : (parseInt(compQuery, 10) || user.company_id);
+      const cId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || null);
 
       let totalCount = 0;
       if (pg.isPaged) {

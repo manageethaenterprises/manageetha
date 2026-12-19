@@ -127,7 +127,7 @@ async function loadGSTReportSubTab() {
         </div>
 
         <!-- Row 2: Date Pickers, Module Selector, Flow Selector & Generate Button -->
-        <div class="reports-filter-row" style="border-top:1px solid rgba(255,255,255,0.06);padding-top:12px;">
+        <div class="reports-filter-row" style="border-top:1px solid var(--border);padding-top:12px;">
           <div class="reports-inputs-group">
             <div style="display:flex;align-items:center;gap:6px;">
               <label style="font-size:12px;color:var(--text3);font-weight:600;margin:0;">From:</label>

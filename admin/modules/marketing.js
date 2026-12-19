@@ -1405,8 +1405,12 @@ async function loadSMSSubTab() {
 
   on("smsSendForm", "submit", async (e) => {
     e.preventDefault();
+    const activeCompId = (selectedCompanyId && selectedCompanyId !== "all")
+      ? parseInt(selectedCompanyId, 10)
+      : (window.currentUser?.company_id || currentCompanies[0]?.id || 1);
     const payload = {
-      company_id: currentCompanies[0]?.id || 1,
+      company_id: activeCompId,
+      template_id: document.getElementById("smsTpl")?.value || null,
       recipient_phone: document.getElementById("smsPhone").value.trim(),
     };
 
@@ -1419,6 +1423,8 @@ async function loadSMSSubTab() {
       const data = await res.json();
       if (data.success) {
         showToast(data.message, "success");
+        const phoneInp = document.getElementById("smsPhone");
+        if (phoneInp) phoneInp.value = "";
         fetchSmsLogs();
       } else showToast(data.error, "error");
     } catch (err) {

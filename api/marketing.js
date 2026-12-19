@@ -62,17 +62,31 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
   if (!marketingBootSchemaDone) {
     try {
-      await sql`
-        CREATE TABLE IF NOT EXISTS email_templates (
-          id SERIAL PRIMARY KEY,
-          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
-          template_name VARCHAR(255) NOT NULL,
-          subject VARCHAR(255) NOT NULL,
-          body_html TEXT NOT NULL,
-          created_at TIMESTAMP DEFAULT NOW(),
-          updated_at TIMESTAMP DEFAULT NOW()
-        )
-      `;
+      await Promise.all([
+        sql`
+          CREATE TABLE IF NOT EXISTS email_templates (
+            id SERIAL PRIMARY KEY,
+            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+            template_name VARCHAR(255) NOT NULL,
+            subject VARCHAR(255) NOT NULL,
+            body_html TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT NOW(),
+            updated_at TIMESTAMP DEFAULT NOW()
+          )
+        `.catch(() => {}),
+        sql`
+          CREATE TABLE IF NOT EXISTS sms_logs (
+            id SERIAL PRIMARY KEY,
+            company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+            template_id INT,
+            phone VARCHAR(30),
+            message_text TEXT,
+            status VARCHAR(50) DEFAULT 'delivered',
+            provider_response TEXT,
+            created_at TIMESTAMP DEFAULT NOW()
+          )
+        `.catch(() => {})
+      ]);
     } catch (e) {}
     await ensureAuditColumnsForTables(sql, "marketing", MODULE_AUDIT_TABLES.marketing);
     marketingBootSchemaDone = true;
@@ -89,7 +103,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
       const searchPat = searchQ ? `%${searchQ}%` : null;
-      const cId = isAll ? null : parseInt(compQuery, 10);
+      const cId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || null);
 
       let totalCount = 0;
       if (pg.isPaged) {
@@ -120,15 +134,16 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
     }
 
     else if (action === "sms-send") {
-      const { company_id, template_id, recipient_phone, variables_json } = req.body;
-      const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : null) : user.company_id;
+      const { company_id, template_id, recipient_phone } = req.body;
+      const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id, 10) : null) : user.company_id;
+      const tplId = template_id ? (parseInt(template_id, 10) || null) : null;
 
       if (!recipient_phone) return res.status(400).json({ error: "Recipient phone number required" });
 
       const log = await sql`
         INSERT INTO sms_logs (company_id, template_id, phone, message_text, status, provider_response)
         VALUES (
-          ${compId || user.company_id || 1}, ${template_id || null}, ${recipient_phone},
+          ${compId || user.company_id || 1}, ${tplId}, ${recipient_phone},
           ${'Airtel/Jio DLT SMS broadcast sent to ' + recipient_phone}, 'delivered', 'DLT_STATUS_SUCCESS_200'
         )
         RETURNING *

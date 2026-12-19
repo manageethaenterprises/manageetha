@@ -1486,6 +1486,19 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
       )
     `;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS sms_logs (
+        id SERIAL PRIMARY KEY,
+        company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+        template_id INT,
+        phone VARCHAR(30),
+        message_text TEXT,
+        status VARCHAR(50) DEFAULT 'delivered',
+        provider_response TEXT,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `;
+
     // ═══════════════════════════════════════════════════════════
     // SYSTEM: NOTIFICATIONS, AUDIT, SEQUENCES
     // ═══════════════════════════════════════════════════════════

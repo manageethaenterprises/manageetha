@@ -176,13 +176,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(sj.status, ''), 'closed') as payment_status,
                      'Service Revenue' as category_label,
                      COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description,
-                     COALESCE(sj.modified_by, sj.created_by) as modified_by,
+                     sj.modified_by as modified_by,
                      COALESCE(NULLIF(CASE WHEN sj.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sj.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(sj.modified_at, sj.created_at) as modified_at
               FROM service_jobs sj
               LEFT JOIN companies c ON sj.company_id = c.id
               LEFT JOIN customers cust ON sj.customer_id = cust.id
-              LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
+              LEFT JOIN users u_mod ON u_mod.id = sj.modified_by
               WHERE sj.created_at::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY sj.created_at DESC
             `;
@@ -209,13 +209,13 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(sj.status, ''), 'closed') as payment_status,
                      'Service Revenue' as category_label,
                      COALESCE(NULLIF(sj.service_type, ''), 'Vehicle / Equipment Service') as description,
-                     COALESCE(sj.modified_by, sj.created_by) as modified_by,
+                     sj.modified_by as modified_by,
                      COALESCE(NULLIF(CASE WHEN sj.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(sj.modified_by_name) END, ''), u_mod.username) as modified_by_name,
                      COALESCE(sj.modified_at, sj.created_at) as modified_at
               FROM service_jobs sj
               LEFT JOIN companies c ON sj.company_id = c.id
               LEFT JOIN customers cust ON sj.customer_id = cust.id
-              LEFT JOIN users u_mod ON u_mod.id = COALESCE(sj.modified_by, sj.created_by)
+              LEFT JOIN users u_mod ON u_mod.id = sj.modified_by
               WHERE sj.company_id = ${targetCompId} AND sj.created_at::date BETWEEN ${startDate}::date AND ${endDate}::date
               ORDER BY sj.created_at DESC
             `;

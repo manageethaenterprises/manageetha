@@ -4045,17 +4045,17 @@ async function renderSecurityLoginLogsPage(container) {
               <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">🚫 Blocked IPs &amp; Failed-Attempt Trackers</h3>
               <div style="font-size:12px;color:var(--text3);">Unblock locked IPs/accounts immediately or manually block suspicious IPs.</div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
+            <div class="sec-filter-bar">
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;white-space:nowrap;">
                 <input type="checkbox" id="secOnlyBlockedChk" checked> Only Currently Blocked
               </label>
-              <input type="text" id="secBlockedSearchInp" class="form-input" placeholder="🔍 Search IP / Username..." style="width:200px;font-size:12.5px;padding:6px 10px;">
-              <input type="text" id="secManualBlockIpInp" class="form-input" placeholder="IP to block (e.g. 1.2.3.4)" style="width:165px;font-size:12.5px;padding:6px 10px;">
-              <button type="button" id="secManualBlockBtn" class="btn btn-sm btn-danger" style="font-weight:600;">🚫 Block IP</button>
+              <input type="text" id="secBlockedSearchInp" class="form-input" placeholder="🔍 Search IP / Username...">
+              <input type="text" id="secManualBlockIpInp" class="form-input" placeholder="IP to block (e.g. 1.2.3.4)">
+              <button type="button" id="secManualBlockBtn" class="btn btn-sm btn-danger" style="font-weight:600;white-space:nowrap;">🚫 Block IP</button>
             </div>
           </div>
           <div class="table-container">
-            <table class="data-table">
+            <table class="data-table sec-logs-table">
               <thead>
                 <tr>
                   <th>IP Address</th>
@@ -4082,8 +4082,8 @@ async function renderSecurityLoginLogsPage(container) {
         <div class="card" style="padding:18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
             <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">📜 Complete Login &amp; Security Audit Logs</h3>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <select id="secLogsEventSel" class="form-select" style="width:170px;font-size:12.5px;padding:6px 10px;">
+            <div class="sec-filter-bar">
+              <select id="secLogsEventSel" class="form-select">
                 <option value="all">All Events</option>
                 <option value="login_success">✅ Login Success</option>
                 <option value="login_failed">❌ Login Failed</option>
@@ -4095,14 +4095,14 @@ async function renderSecurityLoginLogsPage(container) {
                 <option value="otp_failed">⚠️ Wrong Security OTP</option>
                 <option value="logout">🚪 Logout</option>
               </select>
-              <input type="date" id="secLogsFromDate" class="form-input" style="font-size:12.5px;padding:6px 8px;" title="From Date">
-              <input type="date" id="secLogsToDate" class="form-input" style="font-size:12.5px;padding:6px 8px;" title="To Date">
-              <input type="text" id="secLogsSearchInp" class="form-input" placeholder="🔍 IP, username, browser..." style="width:210px;font-size:12.5px;padding:6px 10px;">
-              <button type="button" id="secLogsExportCsvBtn" class="btn btn-sm btn-secondary" style="font-weight:600;">📥 Export CSV</button>
+              <input type="date" id="secLogsFromDate" class="form-input sec-date-input" title="From Date">
+              <input type="date" id="secLogsToDate" class="form-input sec-date-input" title="To Date">
+              <input type="text" id="secLogsSearchInp" class="form-input" placeholder="🔍 IP, username, browser...">
+              <button type="button" id="secLogsExportCsvBtn" class="btn btn-sm btn-secondary" style="font-weight:600;white-space:nowrap;">📥 Export CSV</button>
             </div>
           </div>
           <div class="table-container">
-            <table class="data-table">
+            <table class="data-table sec-logs-table">
               <thead>
                 <tr>
                   <th>Time (IST)</th>
@@ -4188,17 +4188,17 @@ async function renderSecurityLoginLogsPage(container) {
           const isBlk = Boolean(b.is_blocked);
           return `
             <tr>
-              <td style="font-family:monospace;font-weight:700;">${esc(b.ip_address)}</td>
-              <td>${b.username_key === "__any__" ? `<span class="badge badge-outline">Entire IP</span>` : `<span class="badge badge-info">${esc(b.username_key)}</span>`}${b.last_username ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">Last: ${esc(b.last_username)}</div>` : ""}</td>
-              <td><span class="badge ${b.failed_attempts >= 5 ? "badge-danger" : "badge-warning"}">${b.failed_attempts || 0}</span></td>
-              <td>${isBlk ? `<span class="badge badge-danger">🚫 BLOCKED</span>` : `<span class="badge badge-outline">Tracked (${b.failed_attempts})</span>`}</td>
-              <td style="font-size:12px;max-width:260px;">${esc(b.block_reason || "—")}</td>
-              <td style="font-size:11.5px;">
+              <td data-label="IP Address" style="font-family:monospace;font-weight:700;">${esc(b.ip_address)}</td>
+              <td data-label="Scope / Account">${b.username_key === "__any__" ? `<span class="badge badge-outline">Entire IP</span>` : `<span class="badge badge-info">${esc(b.username_key)}</span>`}${b.last_username ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">Last: ${esc(b.last_username)}</div>` : ""}</td>
+              <td data-label="Wrong Attempts"><span class="badge ${b.failed_attempts >= 5 ? "badge-danger" : "badge-warning"}">${b.failed_attempts || 0}</span></td>
+              <td data-label="Status">${isBlk ? `<span class="badge badge-danger">🚫 BLOCKED</span>` : `<span class="badge badge-outline">Tracked (${b.failed_attempts})</span>`}</td>
+              <td data-label="Reason" class="sec-wrap-cell" style="font-size:12px;">${esc(b.block_reason || "—")}</td>
+              <td data-label="Last Attempt" style="font-size:11.5px;">
                 <div>${formatSecDateTime(b.last_attempt_at || b.blocked_at)}</div>
                 ${b.blocked_until ? `<div style="color:var(--warning);font-size:11px;">Until: ${formatSecDateTime(b.blocked_until)}</div>` : (isBlk ? `<div style="color:var(--danger);font-size:11px;">Manual Unblock Required</div>` : "")}
               </td>
-              <td>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <td data-label="Actions" class="sec-action-cell">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
                   ${isBlk || b.failed_attempts > 0 ? `<button class="btn btn-sm btn-success secUnblockRowBtn" data-id="${b.id}" data-ip="${esc(b.ip_address)}">🔓 Unblock / Reset</button>` : ""}
                   ${!isBlk ? `<button class="btn btn-sm btn-danger secBlockIpRowBtn" data-ip="${esc(b.ip_address)}">🚫 Block IP</button>` : ""}
                 </div>
@@ -4280,17 +4280,17 @@ async function renderSecurityLoginLogsPage(container) {
           const canBlock = l.ip_address && l.ip_address !== "unknown";
           return `
             <tr>
-              <td style="font-size:11.5px;white-space:nowrap;">${formatSecDateTime(l.created_at)}</td>
-              <td>${evBadge}</td>
-              <td style="font-weight:600;">${esc(l.username_attempted || "—")}</td>
-              <td style="font-size:12px;">${esc(l.role || "—")}${l.company_name ? `<div style="font-size:11px;color:var(--text3);">${esc(l.company_name)}</div>` : ""}</td>
-              <td style="font-family:monospace;font-weight:700;">
+              <td data-label="Time (IST)" class="sec-time-cell">${formatSecDateTime(l.created_at)}</td>
+              <td data-label="Event">${evBadge}</td>
+              <td data-label="Username" style="font-weight:600;">${esc(l.username_attempted || "—")}</td>
+              <td data-label="Role / Company" style="font-size:12px;">${esc(l.role || "—")}${l.company_name ? `<div style="font-size:11px;color:var(--text3);">${esc(l.company_name)}</div>` : ""}</td>
+              <td data-label="IP Address" style="font-family:monospace;font-weight:700;">
                 ${esc(l.ip_address || "unknown")}
                 ${l.ip_currently_blocked ? `<span class="badge badge-danger" style="font-size:10px;margin-left:4px;">LOCKED</span>` : ""}
               </td>
-              <td style="font-size:11.5px;" title="${esc(l.user_agent || "")}">${esc(l.device_summary || "—")}</td>
-              <td style="font-size:12px;max-width:240px;">${esc(l.failure_reason || "—")}</td>
-              <td>
+              <td data-label="Device / Browser" class="sec-wrap-cell" style="font-size:11.5px;" title="${esc(l.user_agent || "")}">${esc(l.device_summary || "—")}</td>
+              <td data-label="Details / Reason" class="sec-wrap-cell" style="font-size:12px;">${esc(l.failure_reason || "—")}</td>
+              <td data-label="Action" class="sec-action-cell">
                 ${canBlock ? (
                   l.ip_currently_blocked
                     ? `<button class="btn btn-sm btn-success secLogUnblockBtn" data-ip="${esc(l.ip_address)}">🔓 Unblock IP</button>`
@@ -4496,19 +4496,19 @@ async function renderServerMonitorPage(container) {
               <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">⚡ Endpoint Optimization Leaderboard</h3>
               <div style="font-size:12px;color:var(--text3);">Pinpoint the heaviest network-transfer endpoints, slowest handlers, and N+1 SQL hotspots.</div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <select id="srvEpSortSel" class="form-select" style="width:190px;font-size:12.5px;padding:6px 10px;">
+            <div class="sec-filter-bar">
+              <select id="srvEpSortSel" class="form-select">
                 <option value="total_bytes">Sort: Highest Network Egress</option>
                 <option value="avg_ms">Sort: Slowest Avg Latency</option>
                 <option value="avg_queries">Sort: Most DB Queries / Req</option>
                 <option value="hits">Sort: Highest Hit Count</option>
                 <option value="errors">Sort: Most 4xx/5xx Errors</option>
               </select>
-              <input type="text" id="srvEpSearchInp" class="form-input" placeholder="🔍 Filter endpoint/action..." style="width:200px;font-size:12.5px;padding:6px 10px;">
+              <input type="text" id="srvEpSearchInp" class="form-input" placeholder="🔍 Filter endpoint/action...">
             </div>
           </div>
           <div class="table-container">
-            <table class="data-table">
+            <table class="data-table sec-logs-table">
               <thead>
                 <tr>
                   <th>Endpoint / Action</th>
@@ -4533,12 +4533,12 @@ async function renderServerMonitorPage(container) {
         </div>
 
         <!-- DB TABLES & SUSPICIOUS IP SUMMARY -->
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:18px;margin-bottom:18px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:18px;margin-bottom:18px;">
           <div class="card" style="padding:18px;">
             <h3 style="margin:0 0 4px;font-size:15px;font-weight:700;color:var(--text1);">🗄️ Postgres Storage &amp; Index Health (Top 15 Tables)</h3>
             <div style="font-size:12px;color:var(--text3);margin-bottom:10px;">Review table size, live row count, and sequential vs index scans to optimize Neon compute &amp; storage.</div>
             <div class="table-container" style="max-height:360px;overflow-y:auto;">
-              <table class="data-table">
+              <table class="data-table sec-logs-table">
                 <thead>
                   <tr>
                     <th>Table</th>
@@ -4559,7 +4559,7 @@ async function renderServerMonitorPage(container) {
             <h3 style="margin:0 0 4px;font-size:15px;font-weight:700;color:var(--text1);">🛡️ Top Active &amp; Flagged IPs</h3>
             <div style="font-size:12px;color:var(--text3);margin-bottom:10px;">Monitor IPs hitting 401/403/429 rejections or heavy request traffic and block/unblock directly.</div>
             <div class="table-container" style="max-height:360px;overflow-y:auto;">
-              <table class="data-table">
+              <table class="data-table sec-logs-table">
                 <thead>
                   <tr>
                     <th>IP Address</th>
@@ -4581,20 +4581,20 @@ async function renderServerMonitorPage(container) {
         <div class="card" style="padding:18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
             <h3 style="margin:0;font-size:15px;font-weight:700;color:var(--text1);">📋 Server Request Stream</h3>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <select id="srvReqFilterSel" class="form-select" style="width:190px;font-size:12.5px;padding:6px 10px;">
+            <div class="sec-filter-bar">
+              <select id="srvReqFilterSel" class="form-select">
                 <option value="all">All Requests</option>
                 <option value="slow">🐢 Slow Requests (&ge; 500ms)</option>
                 <option value="heavy">📦 Heavy Payloads (&ge; 50KB)</option>
                 <option value="security">🛡️ Security Rejects (401/403/429)</option>
                 <option value="errors">❌ All Errors (4xx / 5xx)</option>
               </select>
-              <input type="text" id="srvReqSearchInp" class="form-input" placeholder="🔍 Endpoint, action, IP, user, error..." style="width:230px;font-size:12.5px;padding:6px 10px;">
-              <button type="button" id="srvReqExportBtn" class="btn btn-sm btn-secondary" style="font-weight:600;">📥 Export CSV</button>
+              <input type="text" id="srvReqSearchInp" class="form-input" placeholder="🔍 Endpoint, action, IP, user, error...">
+              <button type="button" id="srvReqExportBtn" class="btn btn-sm btn-secondary" style="font-weight:600;white-space:nowrap;">📥 Export CSV</button>
             </div>
           </div>
           <div class="table-container">
-            <table class="data-table">
+            <table class="data-table sec-logs-table">
               <thead>
                 <tr>
                   <th>Time (IST)</th>
@@ -4670,11 +4670,11 @@ async function renderServerMonitorPage(container) {
             ? `<tr><td colspan="5" style="text-align:center;padding:14px;color:var(--text3);">No table statistics available.</td></tr>`
             : tbls.map(t => `
               <tr>
-                <td style="font-family:monospace;font-weight:600;">${esc(t.table_name)}</td>
-                <td>${Number(t.live_rows || 0).toLocaleString()}</td>
-                <td style="font-weight:600;">${formatMonitorBytes(t.total_bytes || 0)}</td>
-                <td style="${Number(t.seq_scan) > 5000 && Number(t.seq_scan) > Number(t.idx_scan || 0) * 5 ? "color:var(--warning);font-weight:700;" : ""}">${Number(t.seq_scan || 0).toLocaleString()}</td>
-                <td>${Number(t.idx_scan || 0).toLocaleString()}</td>
+                <td data-label="Table" class="sec-wrap-cell" style="font-family:monospace;font-weight:600;">${esc(t.table_name)}</td>
+                <td data-label="Live Rows">${Number(t.live_rows || 0).toLocaleString()}</td>
+                <td data-label="Disk Size" style="font-weight:600;">${formatMonitorBytes(t.total_bytes || 0)}</td>
+                <td data-label="Seq Scans" style="${Number(t.seq_scan) > 5000 && Number(t.seq_scan) > Number(t.idx_scan || 0) * 5 ? "color:var(--warning);font-weight:700;" : ""}">${Number(t.seq_scan || 0).toLocaleString()}</td>
+                <td data-label="Index Scans">${Number(t.idx_scan || 0).toLocaleString()}</td>
               </tr>
             `).join("");
 
@@ -4684,14 +4684,14 @@ async function renderServerMonitorPage(container) {
             ? `<tr><td colspan="5" style="text-align:center;padding:14px;color:var(--text3);">No IP traffic recorded in this window yet.</td></tr>`
             : topIps.map(ip => `
               <tr>
-                <td style="font-family:monospace;font-weight:700;">
+                <td data-label="IP Address" style="font-family:monospace;font-weight:700;">
                   ${esc(ip.ip_address)}
                   ${ip.is_blocked ? `<span class="badge badge-danger" style="font-size:10px;margin-left:4px;">BLOCKED</span>` : ""}
                 </td>
-                <td>${ip.request_count || 0}</td>
-                <td><span class="badge ${(ip.security_hits || 0) > 0 ? "badge-danger" : "badge-outline"}">${ip.security_hits || 0}</span></td>
-                <td>${formatMonitorBytes(ip.total_bytes || 0)}</td>
-                <td>
+                <td data-label="Requests">${ip.request_count || 0}</td>
+                <td data-label="401/403/429"><span class="badge ${(ip.security_hits || 0) > 0 ? "badge-danger" : "badge-outline"}">${ip.security_hits || 0}</span></td>
+                <td data-label="Egress">${formatMonitorBytes(ip.total_bytes || 0)}</td>
+                <td data-label="Action" class="sec-action-cell">
                   ${ip.is_blocked
                     ? `<button class="btn btn-sm btn-success srvUnblockIpBtn" data-ip="${esc(ip.ip_address)}">🔓 Unblock</button>`
                     : `<button class="btn btn-sm btn-outline-danger srvBlockIpBtn" data-ip="${esc(ip.ip_address)}">🚫 Block</button>`
@@ -4755,17 +4755,17 @@ async function renderServerMonitorPage(container) {
         },
         renderRow: (e) => `
           <tr>
-            <td>
+            <td data-label="Endpoint / Action" class="sec-wrap-cell">
               <div style="font-family:monospace;font-weight:700;font-size:12.5px;">${esc(e.endpoint)}</div>
               ${e.action ? `<div style="font-size:11px;color:var(--primary);">action=${esc(e.action)}</div>` : ""}
             </td>
-            <td style="font-weight:700;">${Number(e.hits || 0).toLocaleString()}</td>
-            <td style="${(e.avg_ms || 0) >= 500 ? "color:var(--warning);font-weight:700;" : ""}">${e.avg_ms || 0} ms</td>
-            <td>${e.max_ms || 0} ms</td>
-            <td><strong>${e.avg_queries || 0}</strong> q (${e.avg_db_ms || 0} ms)</td>
-            <td style="font-weight:700;color:var(--primary);">${formatMonitorBytes(e.total_bytes || 0)}</td>
-            <td>${formatMonitorBytes(e.avg_bytes || 0)}</td>
-            <td>${(e.error_count || 0) > 0 ? `<span class="badge badge-danger">${e.error_count}</span>` : `<span class="badge badge-success">0</span>`}</td>
+            <td data-label="Hits" style="font-weight:700;">${Number(e.hits || 0).toLocaleString()}</td>
+            <td data-label="Avg Latency" style="${(e.avg_ms || 0) >= 500 ? "color:var(--warning);font-weight:700;" : ""}">${e.avg_ms || 0} ms</td>
+            <td data-label="Max Latency">${e.max_ms || 0} ms</td>
+            <td data-label="Avg Queries / DB"><strong>${e.avg_queries || 0}</strong> q (${e.avg_db_ms || 0} ms)</td>
+            <td data-label="Total Egress" style="font-weight:700;color:var(--primary);">${formatMonitorBytes(e.total_bytes || 0)}</td>
+            <td data-label="Avg Payload">${formatMonitorBytes(e.avg_bytes || 0)}</td>
+            <td data-label="Errors">${(e.error_count || 0) > 0 ? `<span class="badge badge-danger">${e.error_count}</span>` : `<span class="badge badge-success">0</span>`}</td>
           </tr>
         `
       });
@@ -4790,21 +4790,21 @@ async function renderServerMonitorPage(container) {
           const stClass = st >= 500 ? "badge-danger" : (st >= 400 ? "badge-warning" : "badge-success");
           return `
             <tr>
-              <td style="font-size:11.5px;white-space:nowrap;">${formatSecDateTime(r.created_at)}</td>
-              <td>
+              <td data-label="Time (IST)" class="sec-time-cell">${formatSecDateTime(r.created_at)}</td>
+              <td data-label="Endpoint" class="sec-wrap-cell">
                 <span class="badge badge-outline" style="font-size:10.5px;">${esc(r.method || "GET")}</span>
                 <span style="font-family:monospace;font-weight:600;margin-left:4px;">${esc(r.endpoint)}</span>
                 ${r.action ? `<div style="font-size:11px;color:var(--primary);">action=${esc(r.action)}</div>` : ""}
               </td>
-              <td><span class="badge ${stClass}">${st}</span></td>
-              <td style="${(r.duration_ms || 0) >= 500 ? "color:var(--warning);font-weight:700;" : ""}">${r.duration_ms || 0} ms <span style="color:var(--text3);font-size:11px;">(${r.db_ms || 0}db)</span></td>
-              <td>${r.query_count || 0}</td>
-              <td style="${(r.response_bytes || 0) >= 51200 ? "color:var(--warning);font-weight:700;" : ""}">${formatMonitorBytes(r.response_bytes || 0)}</td>
-              <td style="font-size:11.5px;">
+              <td data-label="Status"><span class="badge ${stClass}">${st}</span></td>
+              <td data-label="Latency / DB">${r.duration_ms || 0} ms <span style="color:var(--text3);font-size:11px;">(${r.db_ms || 0}db)</span></td>
+              <td data-label="SQL Queries">${r.query_count || 0}</td>
+              <td data-label="Payload" style="${(r.response_bytes || 0) >= 51200 ? "color:var(--warning);font-weight:700;" : ""}">${formatMonitorBytes(r.response_bytes || 0)}</td>
+              <td data-label="IP & User" class="sec-wrap-cell" style="font-size:11.5px;">
                 <div style="font-family:monospace;font-weight:600;">${esc(r.ip_address || "unknown")}</div>
                 <div style="color:var(--text3);">${esc(r.username || "guest")}${r.user_role ? ` (${esc(r.user_role)})` : ""}</div>
               </td>
-              <td style="font-size:11.5px;max-width:200px;color:var(--danger);">${esc(r.error_message || "—")}</td>
+              <td data-label="Error Note" class="sec-wrap-cell" style="font-size:11.5px;color:var(--danger);">${esc(r.error_message || "—")}</td>
             </tr>
           `;
         }

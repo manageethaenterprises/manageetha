@@ -1133,6 +1133,56 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
     `;
 
     await sql`
+      CREATE TABLE IF NOT EXISTS warranty_replacements (
+        id SERIAL PRIMARY KEY,
+        replacement_number VARCHAR(50) NOT NULL,
+        company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+        orig_sale_id INT REFERENCES sales(id) ON DELETE SET NULL,
+        orig_sale_item_id INT,
+        orig_invoice_number VARCHAR(100),
+        orig_challan_number VARCHAR(100),
+        orig_sale_date DATE,
+        customer_id INT REFERENCES customers(id) ON DELETE SET NULL,
+        customer_name VARCHAR(255),
+        customer_phone VARCHAR(50),
+        customer_address TEXT,
+        customer_gstin VARCHAR(50),
+        replaced_product_id INT REFERENCES products(id) ON DELETE SET NULL,
+        replaced_product_name VARCHAR(255),
+        replaced_sku VARCHAR(100),
+        replaced_brand VARCHAR(100),
+        replaced_model VARCHAR(100),
+        replaced_serial_number VARCHAR(150),
+        replaced_quantity INT NOT NULL DEFAULT 1,
+        replaced_unit_rate NUMERIC(12,2) DEFAULT 0,
+        fault_reason TEXT,
+        replacement_status VARCHAR(40) DEFAULT 'pending_billing',
+        stock_disposition VARCHAR(50) DEFAULT 'pending_service',
+        service_job_id INT REFERENCES service_jobs(id) ON DELETE SET NULL,
+        mechanic_id INT REFERENCES mechanics(id) ON DELETE SET NULL,
+        mechanic_service_notes TEXT,
+        serviced_restocked_at TIMESTAMP,
+        restocked_qty INT DEFAULT 0,
+        supplier_id INT REFERENCES suppliers(id) ON DELETE SET NULL,
+        supplier_name VARCHAR(255),
+        supplier_claim_mode VARCHAR(40),
+        supplier_claim_ref VARCHAR(120),
+        supplier_credit_amount NUMERIC(12,2) DEFAULT 0,
+        supplier_dispatched_at TIMESTAMP,
+        supplier_resolved_at TIMESTAMP,
+        new_sale_id INT REFERENCES sales(id) ON DELETE SET NULL,
+        new_invoice_number VARCHAR(100),
+        new_challan_number VARCHAR(100),
+        new_product_id INT REFERENCES products(id) ON DELETE SET NULL,
+        new_product_name VARCHAR(255),
+        new_serial_number VARCHAR(150),
+        replacement_billed_at TIMESTAMP,
+        created_by INT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMP DEFAULT NOW()
+      )
+    `;
+
+    await sql`
       CREATE TABLE IF NOT EXISTS smtp_settings (
         id SERIAL PRIMARY KEY,
         company_id INT REFERENCES companies(id) ON DELETE CASCADE,

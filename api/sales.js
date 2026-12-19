@@ -1,6 +1,11 @@
-async function resolveCompanyPaymentTerms(sql, compId, modeCandidate, explicitTerms, displayModeLabel) {
+async function resolveCompanyPaymentTerms(sql, compId, modeCandidate, explicitTerms, displayModeLabel, warrantyLine) {
+  const cleanWarrantyLine = (warrantyLine && String(warrantyLine).trim()) ? String(warrantyLine).trim() : '';
   if (explicitTerms !== undefined && explicitTerms !== null && String(explicitTerms).trim() !== '') {
-    return String(explicitTerms).trim();
+    let txt = String(explicitTerms).trim();
+    if (cleanWarrantyLine && !/warranty replacement\s*:\s*(replaced|unit replaced)/i.test(txt)) {
+      txt = `${txt}\n${cleanWarrantyLine}`;
+    }
+    return txt;
   }
   const cleanMode = String(modeCandidate || 'cash').toLowerCase().trim();
   let resolved = '';
@@ -33,6 +38,9 @@ async function resolveCompanyPaymentTerms(sql, compId, modeCandidate, explicitTe
   if (!resolved) {
     const label = String(displayModeLabel || cleanMode || 'cash').toUpperCase();
     resolved = `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${label}.\n3. Warranty as per manufacturer norms.`;
+  }
+  if (cleanWarrantyLine && !/warranty replacement\s*:\s*(replaced|unit replaced)/i.test(resolved)) {
+    resolved = `${resolved}\n${cleanWarrantyLine}`;
   }
   return resolved;
 }
@@ -966,7 +974,49 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         ORDER BY r.return_date ASC, r.id ASC
       `;
 
-      return res.status(200).json({ success: true, sale: sale[0], items, payments, returns });
+      let warrantyReplacements = [];
+      let initiatedReplacements = [];
+      try {
+        const wrRows = await sql`
+          SELECT wr.*,
+                 COALESCE(wr.replaced_product_name, p_orig.name) as replaced_product_name,
+                 COALESCE(wr.replaced_sku, p_orig.sku) as replaced_sku,
+                 COALESCE(wr.replaced_brand, p_orig.brand) as replaced_brand,
+                 COALESCE(wr.replaced_model, p_orig.model) as replaced_model,
+                 COALESCE(sup.trade_name, sup.legal_name, wr.supplier_name) as supplier_display_name,
+                 m.name as mechanic_name,
+                 sj.job_number as service_job_number,
+                 c.name as company_name, c.gstin as company_gstin,
+                 c.address as company_address, c.city as company_city, c.state as company_state,
+                 c.pincode as company_pincode, c.phone as company_phone, c.email as company_email,
+                 c.logo_data as company_logo
+          FROM warranty_replacements wr
+          LEFT JOIN products p_orig ON wr.replaced_product_id = p_orig.id
+          LEFT JOIN suppliers sup ON wr.supplier_id = sup.id
+          LEFT JOIN mechanics m ON wr.mechanic_id = m.id
+          LEFT JOIN service_jobs sj ON wr.service_job_id = sj.id
+          LEFT JOIN companies c ON wr.company_id = c.id
+          WHERE wr.new_sale_id = ${parseInt(saleId)} OR wr.orig_sale_id = ${parseInt(saleId)}
+          ORDER BY wr.created_at ASC, wr.id ASC
+        `;
+        warrantyReplacements = wrRows.filter(w => parseInt(w.new_sale_id) === parseInt(saleId));
+        initiatedReplacements = wrRows.filter(w => parseInt(w.orig_sale_id) === parseInt(saleId));
+      } catch (_) {}
+
+      if (sale[0]) {
+        sale[0].warranty_replacements = warrantyReplacements;
+        sale[0].initiated_replacements = initiatedReplacements;
+      }
+
+      return res.status(200).json({
+        success: true,
+        sale: sale[0],
+        items,
+        payments,
+        returns,
+        warranty_replacements: warrantyReplacements,
+        initiated_replacements: initiatedReplacements
+      });
     }
 
     // ═══════════════ CREATE SALE & DELIVERY CHALLAN ═══════════════
@@ -977,7 +1027,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         transporter_name, transporter_vehicle_no, sale_date, items, payment_mode, bank_sub_type,
         utr_number, transaction_ref, cheque_dd_no, cheque_dd_date, receiving_bank, bank_account_id, advance_amount,
         paid_amount, financer_id, finance_amount, discount_amount, vip_perk_notes,
-        customer_gstin, party_type, dealer_id, supplier_id, split_payments, denominations, terms_conditions
+        customer_gstin, party_type, dealer_id, supplier_id, split_payments, denominations, terms_conditions,
+        warranty_replacement_id, warranty_replacement_info
       } = req.body;
 
       // Auto-migrate columns if missing
@@ -1000,6 +1051,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(15,2) DEFAULT 0;`;
         await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_type VARCHAR(20) DEFAULT 'flat';`;
         await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS discount_value NUMERIC(15,2) DEFAULT 0;`;
+        await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS custom_meta_json JSONB;`;
         await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS bank_account_id INT REFERENCES bank_accounts(id) ON DELETE SET NULL`;
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_finalized BOOLEAN DEFAULT true;`;
         await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'generated';`;
@@ -1096,9 +1148,55 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
             ? parseFloat(req.body.grand_total)
             : null);
 
+      let wrInfo = (warranty_replacement_info && typeof warranty_replacement_info === 'object') ? { ...warranty_replacement_info } : null;
+      if (warranty_replacement_id) {
+        try {
+          const wrLookup = await sql`
+            SELECT wr.*, COALESCE(wr.replaced_product_name, p.name) as resolved_prod_name,
+                   COALESCE(wr.replaced_sku, p.sku) as resolved_sku,
+                   COALESCE(wr.replaced_brand, p.brand) as resolved_brand,
+                   COALESCE(wr.replaced_model, p.model) as resolved_model
+            FROM warranty_replacements wr
+            LEFT JOIN products p ON wr.replaced_product_id = p.id
+            WHERE wr.id = ${parseInt(warranty_replacement_id)}
+            LIMIT 1
+          `;
+          if (wrLookup.length > 0) {
+            const w = wrLookup[0];
+            wrInfo = {
+              id: w.id,
+              replacement_number: w.replacement_number,
+              orig_sale_id: w.orig_sale_id,
+              orig_invoice_number: w.orig_invoice_number,
+              orig_challan_number: w.orig_challan_number,
+              orig_sale_date: w.orig_sale_date,
+              replaced_product_id: w.replaced_product_id,
+              replaced_product_name: w.resolved_prod_name || w.replaced_product_name,
+              replaced_sku: w.resolved_sku || w.replaced_sku,
+              replaced_brand: w.resolved_brand || w.replaced_brand,
+              replaced_model: w.resolved_model || w.replaced_model,
+              replaced_serial_number: w.replaced_serial_number || (wrInfo && (wrInfo.replaced_serial_number || wrInfo.orig_serial_number)) || null,
+              replaced_quantity: parseInt(w.replaced_quantity || 1),
+              fault_reason: w.fault_reason || null,
+              stock_disposition: w.stock_disposition || null
+            };
+          }
+        } catch (_) {}
+      }
+      const wrProdLabel = wrInfo ? (wrInfo.replaced_product_name || wrInfo.orig_product_name || 'Item') : '';
+      const wrSerialLabel = wrInfo ? (wrInfo.replaced_serial_number || wrInfo.orig_serial_number || '') : '';
+      const wrOrigInvLabel = wrInfo ? (wrInfo.orig_invoice_number || '') : '';
+      const wrRepNoLabel = wrInfo ? (wrInfo.replacement_number || wrInfo.replacement_no || '') : '';
+      const isWarrantyReplacementSale = Boolean(wrInfo || String(payment_mode || '').toLowerCase().trim() === 'warranty_replacement');
+      const warrantyLine = wrInfo
+        ? `Warranty Replacement: Replaced ${wrProdLabel}${wrSerialLabel ? ` (S/N: ${wrSerialLabel})` : ''}${wrOrigInvLabel ? ` against Inv #${wrOrigInvLabel}` : ''}${wrRepNoLabel ? ` [Claim ${wrRepNoLabel}]` : ''}`
+        : (String(payment_mode || '').toLowerCase().trim() === 'warranty_replacement' ? 'Warranty Replacement: Replacement issued under warranty coverage.' : '');
+
       let grandTotal;
-      if (passedGrand !== null && passedGrand > 0) {
+      if (passedGrand !== null && (passedGrand > 0 || (passedGrand === 0 && isWarrantyReplacementSale))) {
         grandTotal = Math.round(passedGrand * 100) / 100;
+      } else if (isWarrantyReplacementSale && itemsTotalSum === 0) {
+        grandTotal = 0;
       } else {
         grandTotal = itemsTotalSum > 0 ? itemsTotalSum : Math.round((taxableSum + taxSum) * 100) / 100;
       }
@@ -1160,7 +1258,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const termsModeCandidate = (splitList.length > 1 || String(payment_mode || '').toLowerCase() === 'split')
         ? 'split'
         : String(payment_mode || 'cash').toLowerCase().trim();
-      const termsSnapshot = await resolveCompanyPaymentTerms(sql, compId, termsModeCandidate, terms_conditions, effectivePaymentMode);
+      const termsSnapshot = await resolveCompanyPaymentTerms(sql, compId, termsModeCandidate, terms_conditions, effectivePaymentMode, warrantyLine);
 
       // Auto-resolve or register customer in customers table (for both Registered & Counter bills)
       let finalCustId = customer_id ? parseInt(customer_id) : null;
@@ -1371,15 +1469,62 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       }
 
       try {
-        await sql`
-          UPDATE sales SET
-            dc_grand_total = ${grandTotal},
-            discount_type = ${req.body.discount_type || 'flat'},
-            discount_value = ${parseFloat(req.body.discount_value || 0)}
-          WHERE id = ${newSale[0].id}
-          RETURNING id
-        `;
+        if (wrInfo) {
+          const wrMetaJson = JSON.stringify({ warranty_replacement: wrInfo });
+          await sql`
+            UPDATE sales SET
+              dc_grand_total = ${grandTotal},
+              discount_type = ${req.body.discount_type || 'flat'},
+              discount_value = ${parseFloat(req.body.discount_value || 0)},
+              custom_meta_json = COALESCE(custom_meta_json, '{}'::jsonb) || ${wrMetaJson}::jsonb
+            WHERE id = ${newSale[0].id}
+            RETURNING id
+          `;
+        } else {
+          await sql`
+            UPDATE sales SET
+              dc_grand_total = ${grandTotal},
+              discount_type = ${req.body.discount_type || 'flat'},
+              discount_value = ${parseFloat(req.body.discount_value || 0)}
+            WHERE id = ${newSale[0].id}
+            RETURNING id
+          `;
+        }
       } catch (_) {}
+
+      if (wrInfo && wrInfo.id) {
+        try {
+          const linkedInvNo = shouldGenerateTaxInvoice ? invNo : null;
+          const linkedDcNo = dcNo || null;
+          const firstNewItem = Array.isArray(items) && items.length > 0 ? items[0] : {};
+          const newProdId = firstNewItem.product_id ? parseInt(firstNewItem.product_id, 10) : null;
+          const newProdName = String(firstNewItem.product_name || firstNewItem.description || '').trim() || null;
+          const newSerialNo = String(firstNewItem.serial_number || '').trim() || null;
+          await sql`
+            UPDATE warranty_replacements SET
+              new_sale_id = ${newSale[0].id},
+              new_invoice_number = ${linkedInvNo},
+              new_challan_number = ${linkedDcNo},
+              new_product_id = ${newProdId},
+              new_product_name = ${newProdName},
+              new_serial_number = ${newSerialNo},
+              replacement_status = 'billed',
+              replacement_billed_at = NOW()
+            WHERE id = ${parseInt(wrInfo.id)}
+          `;
+          try {
+            await sql`
+              UPDATE warranty_replacements SET
+                modified_by = ${user.id},
+                modified_by_name = ${user.username},
+                modified_at = CURRENT_TIMESTAMP
+              WHERE id = ${parseInt(wrInfo.id)}
+            `;
+          } catch (_) {}
+        } catch (wrLinkErr) {
+          console.warn("Warranty replacement link update warning:", wrLinkErr.message);
+        }
+      }
 
       // If generating Tax Invoice directly on POS sale (Counter Quick Bill or Direct Tax Invoice mode), record in invoices table
       if (shouldGenerateTaxInvoice) {
@@ -1574,6 +1719,36 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         referenceId: newSale[0].id
       });
 
+      let linkedWrRows = [];
+      if (wrInfo && wrInfo.id) {
+        try {
+          linkedWrRows = await sql`
+            SELECT wr.*, COALESCE(wr.replaced_product_name, p.name) as replaced_product_name,
+                   COALESCE(wr.replaced_sku, p.sku) as replaced_sku,
+                   COALESCE(wr.replaced_brand, p.brand) as replaced_brand,
+                   COALESCE(wr.replaced_model, p.model) as replaced_model,
+                   COALESCE(sup.trade_name, sup.legal_name, wr.supplier_name) as supplier_display_name,
+                   m.name as mechanic_name,
+                   sj.job_number as service_job_number,
+                   c.name as company_name, c.gstin as company_gstin,
+                   c.address as company_address, c.city as company_city, c.state as company_state,
+                   c.pincode as company_pincode, c.phone as company_phone, c.email as company_email,
+                   c.logo_data as company_logo
+            FROM warranty_replacements wr
+            LEFT JOIN products p ON wr.replaced_product_id = p.id
+            LEFT JOIN suppliers sup ON wr.supplier_id = sup.id
+            LEFT JOIN mechanics m ON wr.mechanic_id = m.id
+            LEFT JOIN service_jobs sj ON wr.service_job_id = sj.id
+            LEFT JOIN companies c ON wr.company_id = c.id
+            WHERE wr.id = ${parseInt(wrInfo.id)}
+          `;
+        } catch (_) {}
+      }
+      if (linkedWrRows.length === 0 && wrInfo) linkedWrRows = [wrInfo];
+      if (fullSaleDetails[0]) {
+        fullSaleDetails[0].warranty_replacements = linkedWrRows;
+      }
+
       return res.status(200).json({
         success: true,
         sale: fullSaleDetails[0] || newSale[0],
@@ -1581,6 +1756,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         items: items,
         payments: createdPayments,
         initial_receipt: createdPayments[0] || null,
+        warranty_replacements: linkedWrRows,
+        warranty_replacement: linkedWrRows[0] || null,
         is_direct_invoice: shouldGenerateTaxInvoice,
         invoice_number: shouldGenerateTaxInvoice ? invNo : null,
         series_key: resolvedSeriesKey,
@@ -2459,6 +2636,35 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         RETURNING id
       `;
 
+      let raisedWrRows = [];
+      try {
+        await sql`
+          UPDATE warranty_replacements SET
+            new_invoice_number = ${invNo},
+            replacement_status = 'billed',
+            replacement_billed_at = COALESCE(replacement_billed_at, NOW())
+          WHERE new_sale_id = ${sale.id}
+        `;
+        try {
+          await sql`
+            UPDATE warranty_replacements SET
+              modified_by = ${user.id},
+              modified_by_name = ${user.username},
+              modified_at = CURRENT_TIMESTAMP
+            WHERE new_sale_id = ${sale.id}
+          `;
+        } catch (_) {}
+        raisedWrRows = await sql`
+          SELECT wr.*, COALESCE(wr.replaced_product_name, p.name) as replaced_product_name,
+                 COALESCE(wr.replaced_sku, p.sku) as replaced_sku,
+                 COALESCE(wr.replaced_brand, p.brand) as replaced_brand,
+                 COALESCE(wr.replaced_model, p.model) as replaced_model
+          FROM warranty_replacements wr
+          LEFT JOIN products p ON wr.replaced_product_id = p.id
+          WHERE wr.new_sale_id = ${sale.id}
+        `;
+      } catch (_) {}
+
       // Fetch updated sale details and items for printing
       const fullSale = await sql`
         SELECT s.*, c.name as company_name, c.gstin as company_gstin, c.hsn_code as company_hsn,
@@ -2507,13 +2713,18 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         referenceId: sale.id
       });
 
+      if (fullSale[0]) {
+        fullSale[0].warranty_replacements = raisedWrRows;
+      }
+
       return res.status(200).json({
         success: true,
         message: `Tax Invoice #${invNo} raised successfully!`,
         invoice_number: invNo,
         sale: fullSale[0],
         items: items,
-        payments: payments
+        payments: payments,
+        warranty_replacements: raisedWrRows
       });
     }
 
@@ -2719,7 +2930,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
                  COALESCE(i.party_type, s.party_type, 'customer') as party_type,
                  COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
-                 s.supply_type, s.terms_conditions,
+                 s.supply_type, s.terms_conditions, s.custom_meta_json,
                  COALESCE(s.discount_amount, 0)::numeric as discount_amount,
                  COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                  COALESCE(s.cell_phone, cust.phone, '') as customer_phone,

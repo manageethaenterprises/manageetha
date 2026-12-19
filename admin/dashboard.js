@@ -1976,7 +1976,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261219_v21";
+const ERP_MODULE_VERSION = "20261219_v22";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -3009,7 +3009,8 @@ window.COMPANY_PAYMENT_TERM_MODES = [
   { key: "upi", icon: "📱", label: "UPI / QR / Digital Pay", placeholder: "Terms for UPI / QR / Wallet payments..." },
   { key: "finance", icon: "📄", label: "Finance / Loan / Hypothecation", placeholder: "Terms for Financed / HP / EMI orders..." },
   { key: "credit", icon: "🕒", label: "Credit / Pay Later", placeholder: "Terms for Credit sales (e.g. due period, overdue interest, RC/warranty hold)..." },
-  { key: "split", icon: "⚡", label: "Split / Multi-Mode", placeholder: "Terms for Split / Combined multi-mode payments..." }
+  { key: "split", icon: "⚡", label: "Split / Multi-Mode", placeholder: "Terms for Split / Combined multi-mode payments..." },
+  { key: "warranty_replacement", icon: "🔄", label: "Warranty Replacement", placeholder: "Terms for Warranty Replacement invoices (e.g. replaced unit & serial tracking, warranty balance)..." }
 ];
 
 window.fetchCompanyPaymentTerms = async function (companyId) {

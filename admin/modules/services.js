@@ -52,6 +52,7 @@ window.renderServicesModule = async function (tabKey, container) {
   else if (effectiveKey === 'svc_mechanics') loadMechanicsSubTab();
   else if (effectiveKey === 'svc_payments') loadPaymentsSubTab();
   else if (effectiveKey === 'svc_receipts') loadServiceReceiptsSubTab();
+  else if (effectiveKey === 'svc_replacement') loadWarrantyReplacementSubTab();
   else loadJobsSubTab(effectiveKey);
 };
 
@@ -1859,4 +1860,1036 @@ async function loadMechanicsSubTab() {
   });
 
   fetchMechanics();
+}
+
+// ── Helper: Launch Sales POS directly for Warranty Replacement Billing ──
+window.startWarrantyBillingFromClaim = function(wr) {
+  if (!wr || !wr.id) return;
+  const prefill = {
+    id: wr.id,
+    replacement_number: wr.replacement_number,
+    company_id: wr.company_id || null,
+    orig_sale_id: wr.orig_sale_id || null,
+    orig_invoice_number: wr.orig_invoice_number || '',
+    orig_challan_number: wr.orig_challan_number || '',
+    orig_sale_date: wr.orig_sale_date || null,
+    customer_id: wr.customer_id || null,
+    customer_name: wr.customer_name || '',
+    customer_phone: wr.customer_phone || '',
+    customer_address: wr.customer_address || '',
+    customer_gstin: wr.customer_gstin || '',
+    replaced_product_id: wr.replaced_product_id || null,
+    replaced_product_name: wr.replaced_product_name || 'Invoiced Product',
+    replaced_sku: wr.replaced_sku || '',
+    replaced_brand: wr.replaced_brand || '',
+    replaced_model: wr.replaced_model || '',
+    replaced_serial_number: wr.replaced_serial_number || '',
+    replaced_quantity: parseInt(wr.replaced_quantity || 1, 10) || 1,
+    replaced_unit_rate: parseFloat(wr.replaced_unit_rate || 0) || 0,
+    fault_reason: wr.fault_reason || '',
+    stock_disposition: wr.stock_disposition || 'pending_service'
+  };
+  window.erpWarrantyBillingPrefill = prefill;
+  try {
+    sessionStorage.setItem('erp_warranty_replacement_prefill', JSON.stringify(prefill));
+  } catch (_) {}
+  if (typeof window.switchTab === 'function') {
+    window.switchTab('sales_pos');
+  } else {
+    window.location.hash = 'sales_pos';
+  }
+};
+
+// ── Helper: Dual-Copy Printable Warranty Replacement Receipt ──
+window.printWarrantyReplacementReceipt = function(rep) {
+  if (!rep) return showToast("Warranty replacement record missing for receipt print", "error");
+  const compName = rep.company_name || 'MANASWINI ENTERPRISES';
+  const compLogo = rep.company_logo || '';
+  const compGstin = rep.company_gstin || '';
+  const compAddr = [rep.company_address, rep.company_city, rep.company_state, rep.company_pincode].filter(Boolean).join(', ');
+  const compPhone = rep.company_phone || '';
+  const createdStr = rep.created_at ? new Date(rep.created_at).toLocaleString('en-IN') : new Date().toLocaleString('en-IN');
+  const origDateStr = rep.orig_sale_date ? String(rep.orig_sale_date).slice(0, 10) : '—';
+  const billedDateStr = rep.replacement_billed_at ? new Date(rep.replacement_billed_at).toLocaleDateString('en-IN') : '—';
+
+  const dispMap = {
+    pending_service: 'Quarantined — Pending Mechanic Service (NOT in Inventory Stock)',
+    serviced_restocked: 'Serviced by Mechanic — Full Condition Verified (Restocked)',
+    supplier_physical_pending: 'Direct Supplier Claim — Physical Replacement Pending (NOT in Stock)',
+    supplier_physical_received: 'Direct Supplier Physical Replacement Received (Restocked)',
+    supplier_credit_pending: 'Direct Supplier Claim — Credit Note Pending (NOT in Stock)',
+    supplier_credit_settled: 'Direct Supplier Credit Note Settled (0 Stock Added)'
+  };
+  const dispLabel = dispMap[rep.stock_disposition] || String(rep.stock_disposition || 'pending_service').replace(/_/g, ' ');
+  const isBilled = Boolean(rep.new_sale_id || rep.new_invoice_number);
+
+  const renderCopy = (copyTitle, copySub, isCompanyCopy) => `
+    <div style="page-break-inside:avoid;padding:12px 14px;border:1.5px solid #1e293b;border-radius:6px;background:#fff;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:10px;gap:12px;">
+        <div style="display:flex;align-items:center;gap:10px;max-width:62%;">
+          ${compLogo ? `<img src="${esc(compLogo)}" style="width:54px;height:54px;object-fit:contain;border-radius:6px;border:1px solid #cbd5e1;padding:2px;" />` : ''}
+          <div>
+            <div style="font-size:16px;font-weight:800;color:#0f172a;letter-spacing:0.3px;">${esc(compName)}</div>
+            ${compGstin ? `<div style="font-size:10px;font-weight:700;color:#334155;">GSTIN: ${esc(compGstin)}</div>` : ''}
+            ${compAddr ? `<div style="font-size:10px;color:#475569;margin-top:2px;">${esc(compAddr)}</div>` : ''}
+            ${compPhone ? `<div style="font-size:10px;color:#475569;">Ph: ${esc(compPhone)}</div>` : ''}
+          </div>
+        </div>
+        <div style="text-align:right;background:#f8fafc;border:1px solid #cbd5e1;padding:8px 10px;border-radius:6px;min-width:210px;">
+          <div style="font-size:12px;font-weight:800;color:#4f46e5;text-transform:uppercase;letter-spacing:0.5px;">WARRANTY REPLACEMENT RECEIPT</div>
+          <div style="font-size:10px;font-weight:800;color:#0f172a;background:#e0e7ff;display:inline-block;padding:2px 7px;border-radius:4px;margin:3px 0;">${esc(copyTitle)}</div>
+          <div style="font-size:11px;margin-top:3px;"><strong>Claim No:</strong> <span style="font-family:monospace;font-weight:800;">${esc(rep.replacement_number || ('WRP-' + rep.id))}</span></div>
+          <div style="font-size:10px;color:#475569;"><strong>Date:</strong> ${esc(createdStr)}</div>
+          <div style="font-size:10px;color:#475569;"><strong>Orig Inv #:</strong> ${esc(rep.orig_invoice_number || '—')} (${esc(origDateStr)})</div>
+        </div>
+      </div>
+
+      <div style="font-size:10px;font-weight:700;color:#475569;text-align:right;margin-top:-6px;margin-bottom:8px;">${esc(copySub)}</div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+        <div style="border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;background:#f8fafc;">
+          <div style="font-size:10px;font-weight:800;color:#334155;text-transform:uppercase;margin-bottom:3px;">Customer / Party Details</div>
+          <div style="font-size:12px;font-weight:700;color:#0f172a;">${esc(rep.customer_name || 'Walk-in Customer')}</div>
+          ${rep.customer_phone ? `<div style="font-size:10.5px;color:#334155;">Phone: ${esc(rep.customer_phone)}</div>` : ''}
+          ${rep.customer_address ? `<div style="font-size:10.5px;color:#334155;">Address: ${esc(rep.customer_address)}</div>` : ''}
+          ${rep.customer_gstin ? `<div style="font-size:10.5px;color:#334155;">GSTIN: ${esc(rep.customer_gstin)}</div>` : ''}
+        </div>
+        <div style="border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;background:#f8fafc;">
+          <div style="font-size:10px;font-weight:800;color:#334155;text-transform:uppercase;margin-bottom:3px;">Replacement Issue & Stock Control</div>
+          <div style="font-size:11px;color:#0f172a;"><strong>Billing Status:</strong> ${isBilled ? `BILLED — New Inv/DC #${esc(rep.new_invoice_number || rep.new_challan_number || rep.new_sale_id)} (${esc(billedDateStr)})` : 'PENDING NEW INVOICE / BILLING'}</div>
+          ${rep.new_product_name ? `<div style="font-size:10.5px;color:#15803d;font-weight:700;margin-top:2px;">New Item Issued: ${esc(rep.new_product_name)}${rep.new_serial_number ? ` (S/N: ${esc(rep.new_serial_number)})` : ''}</div>` : ''}
+          <div style="font-size:10px;color:#b45309;font-weight:700;margin-top:3px;">Stock Quarantine Status: ${esc(dispLabel)}</div>
+        </div>
+      </div>
+
+      <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px;">
+        <thead>
+          <tr style="background:#1e293b;color:#fff;">
+            <th style="padding:6px 8px;text-align:left;border:1px solid #334155;">#</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #334155;">Replaced Defective Product</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #334155;">SKU / Brand / Model</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #334155;">Serial / Chassis No</th>
+            <th style="padding:6px 8px;text-align:center;border:1px solid #334155;">Qty</th>
+            <th style="padding:6px 8px;text-align:left;border:1px solid #334155;">Fault / Claim Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;">1</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;">${esc(rep.replaced_product_name || 'Invoiced Item')}</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;">${esc([rep.replaced_sku, rep.replaced_brand, rep.replaced_model].filter(Boolean).join(' / ') || '—')}</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;font-family:monospace;font-weight:800;color:#4f46e5;">${esc(rep.replaced_serial_number || '—')}</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">${parseInt(rep.replaced_quantity || 1, 10)}</td>
+            <td style="padding:7px 8px;border:1px solid #cbd5e1;">
+              <div>${esc(rep.fault_reason || 'Warranty Replacement')}</div>
+              ${rep.supplier_display_name ? `<div style="font-size:9.5px;color:#475569;margin-top:2px;">Supplier: ${esc(rep.supplier_display_name)}${rep.supplier_claim_ref ? ` (Ref: ${esc(rep.supplier_claim_ref)})` : ''}</div>` : ''}
+              ${rep.mechanic_name ? `<div style="font-size:9.5px;color:#475569;margin-top:2px;">Mechanic: ${esc(rep.mechanic_name)}${rep.service_job_number ? ` (Job #${esc(rep.service_job_number)})` : ''}</div>` : ''}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div style="font-size:9.5px;color:#334155;background:#f8fafc;padding:6px 8px;border:1px dashed #94a3b8;border-radius:4px;margin-bottom:16px;">
+        <strong>Terms & Verification Note:</strong> Replaced unit returned under Warranty Replacement Claim #${esc(rep.replacement_number)}. Returned item stays quarantined and is NOT added to sellable inventory until certified in full working condition by an authorized mechanic or replaced physically by the supplier. Mode/Terms of Payment on linked invoice reflects: Warranty Replacement (${esc(rep.replaced_product_name || 'Item')}${rep.replaced_serial_number ? `, S/N: ${esc(rep.replaced_serial_number)}` : ''}).
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:22px;padding-top:6px;">
+        <div style="width:44%;">
+          <div style="border-top:1px solid #334155;padding-top:4px;font-size:10px;font-weight:700;color:#0f172a;">
+            ${isCompanyCopy ? 'Customer Signature (Required for Company Copy)' : 'Customer Acknowledgement'}
+          </div>
+          <div style="font-size:9px;color:#64748b;">Name: ${esc(rep.customer_name || '___________________')}</div>
+        </div>
+        <div style="width:44%;text-align:right;">
+          <div style="border-top:1px solid #334155;padding-top:4px;font-size:10px;font-weight:700;color:#0f172a;">
+            For ${esc(compName)} (Authorized Signatory)
+          </div>
+          <div style="font-size:9px;color:#64748b;">Verified By / Stamp</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const w = window.open('', '_blank', 'width=900,height=780');
+  if (!w) return showToast("Pop-up blocked! Please allow pop-ups to print receipt.", "error");
+  w.document.write(`
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Warranty Replacement Receipt - ${esc(rep.replacement_number || rep.id)}</title>
+      <style>
+        body { font-family: Arial, Helvetica, sans-serif; margin: 14px; color: #0f172a; background: #fff; }
+        .page-break { page-break-before: always; break-before: page; }
+        @media print {
+          body { margin: 8mm; }
+          .no-print { display: none !important; }
+        }
+      </style>
+    </head>
+    <body>
+      ${renderCopy('CUSTOMER COPY', 'Retain for warranty replacement & service tracking reference', false)}
+      <div class="page-break"></div>
+      ${renderCopy('COMPANY COPY (CUSTOMER SIGNATURE REQUIRED)', 'Office & Inventory Quarantine Audit Copy', true)}
+      <script>window.onload = function() { setTimeout(function() { window.print(); }, 250); };</script>
+    </body>
+    </html>
+  `);
+  w.document.close();
+};
+
+// ── SubTab: Warranty Replacement Center (Invoiced Lookup, Billing Launch, Stock Quarantine & Dual-Mode Supplier Claims) ──
+async function loadWarrantyReplacementSubTab() {
+  const subContent = document.getElementById("srvSubContent");
+  const userObj = window.currentUser || (typeof currentUser !== 'undefined' ? currentUser : null) || JSON.parse(localStorage.getItem('erp_user') || '{}');
+  const isSuperAdmin = userObj && (userObj.role === 'superadmin' || userObj.username === 'superadmin');
+  const compId = isSuperAdmin ? (typeof selectedCompanyId !== 'undefined' ? (selectedCompanyId || 'all') : 'all') : (userObj?.company_id || (typeof selectedCompanyId !== 'undefined' ? selectedCompanyId : 'all') || 'all');
+
+  subContent.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+      <div>
+        <h3 style="font-size:17px;font-weight:800;color:var(--text1);margin:0;">🔄 Warranty Replacement & Stock Quarantine Desk</h3>
+        <p style="font-size:12px;color:var(--text3);margin:4px 0 0;">
+          Select already invoiced items to initiate replacement, launch direct replacement billing, quarantine defective units out of stock until mechanic verification, or dispatch direct supplier claims (Physical Replacement / Credit Note).
+        </p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-outline" id="wrRefreshBtn" style="font-weight:700;">↻ Refresh All</button>
+      </div>
+    </div>
+
+    <div style="background:linear-gradient(135deg, rgba(245,158,11,0.10), rgba(79,70,229,0.08));border:1px solid rgba(245,158,11,0.35);border-radius:10px;padding:10px 14px;margin-bottom:16px;font-size:12px;color:var(--text1);display:flex;align-items:center;gap:10px;">
+      <span style="font-size:18px;">🛡️</span>
+      <div>
+        <strong>Inventory Quarantine Guard Active:</strong> Defective items returned for Warranty Replacement are <strong>NEVER added back to inventory stock</strong> on claim creation. Stock increases ONLY after a <strong>Mechanic services &amp; verifies full working condition</strong>, OR when a <strong>Supplier Physical Replacement</strong> unit physically arrives (Credit Note claims add 0 physical stock).
+      </div>
+    </div>
+
+    <!-- KPI CARDS -->
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(175px, 1fr));gap:12px;margin-bottom:18px;">
+      <div class="stat-card" style="padding:12px;border-left:4px solid #4f46e5;">
+        <div class="stat-label">Total Replacement Claims</div>
+        <div class="stat-value" id="wrStatTotal" style="font-size:20px;">0</div>
+      </div>
+      <div class="stat-card" style="padding:12px;border-left:4px solid #0ea5e9;">
+        <div class="stat-label">Pending Replacement Invoice</div>
+        <div class="stat-value" id="wrStatPendingBill" style="font-size:20px;color:#0284c7;">0</div>
+      </div>
+      <div class="stat-card" style="padding:12px;border-left:4px solid #f59e0b;">
+        <div class="stat-label">Quarantined (Mechanic Queue)</div>
+        <div class="stat-value" id="wrStatPendingSvc" style="font-size:20px;color:#d97706;">0</div>
+      </div>
+      <div class="stat-card" style="padding:12px;border-left:4px solid #8b5cf6;">
+        <div class="stat-label">Supplier Claims Pending</div>
+        <div class="stat-value" id="wrStatSupplier" style="font-size:20px;color:#7c3aed;">0</div>
+      </div>
+      <div class="stat-card" style="padding:12px;border-left:4px solid #16a34a;">
+        <div class="stat-label">Verified &amp; Restocked</div>
+        <div class="stat-value" id="wrStatRestocked" style="font-size:20px;color:#15803d;">0</div>
+      </div>
+    </div>
+
+    <!-- STEP 1: SELECT ALREADY INVOICED ITEM -->
+    <div class="card" style="padding:16px;margin-bottom:18px;border:1px solid var(--border);border-radius:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div>
+          <h4 style="font-size:14.5px;font-weight:800;color:var(--text1);margin:0;">1️⃣ Select Already Invoiced Item to Initiate Warranty Replacement</h4>
+          <div style="font-size:11.5px;color:var(--text3);margin-top:2px;">Search by Invoice #, Challan #, Customer Name/Phone, Product Name, SKU, Brand/Model, or Serial Number.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex:1;max-width:460px;">
+          <input type="text" id="wrInvSearchInp" class="form-input" placeholder="Search Invoice #, Serial #, SKU, Product or Customer..." style="flex:1;" />
+          <button class="btn btn-primary" id="wrInvSearchBtn" style="white-space:nowrap;">🔍 Search</button>
+        </div>
+      </div>
+
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Invoice # &amp; Date</th>
+              <th>Customer</th>
+              <th>Product / SKU / Brand</th>
+              <th>Serial / Chassis No</th>
+              <th>Qty</th>
+              <th>Default Supplier</th>
+              <th>Warranty &amp; Claim Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="wrInvoicedItemsTbody">
+            <tr><td colspan="8" style="text-align:center;padding:18px;"><div class="spinner"></div> Loading invoiced items...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px 2px;flex-wrap:wrap;gap:8px;">
+        <div id="wrInvoicedInfo"></div>
+        <div id="wrInvoicedPagination" class="pagination"></div>
+      </div>
+    </div>
+
+    <!-- STEP 2: WARRANTY REPLACEMENT REGISTER & QUARANTINE LEDGER -->
+    <div class="card" style="padding:16px;border:1px solid var(--border);border-radius:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div>
+          <h4 style="font-size:14.5px;font-weight:800;color:var(--text1);margin:0;">2️⃣ Warranty Replacements, Replacement Invoices &amp; Defective Stock Quarantine Register</h4>
+          <div style="font-size:11.5px;color:var(--text3);margin-top:2px;">Issue replacement bill in Sales, route defective unit to Mechanic (verify condition before stock) or Supplier (Physical / Credit Note), and print 2-copy receipts.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input type="text" id="wrRegSearchInp" class="form-input" placeholder="Search Claim #, Inv #, Serial #, Customer..." style="width:240px;" />
+          <button class="btn btn-sm btn-primary" id="wrRegSearchBtn">Filter</button>
+        </div>
+      </div>
+
+      <div id="wrFilterPills" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <button class="btn btn-sm btn-primary wr-filter-btn" data-filter="all">All Claims</button>
+        <button class="btn btn-sm btn-outline wr-filter-btn" data-filter="pending_billing">⏳ Pending Billing</button>
+        <button class="btn btn-sm btn-outline wr-filter-btn" data-filter="pending_service">🔧 Mechanic Queue</button>
+        <button class="btn btn-sm btn-outline wr-filter-btn" data-filter="supplier_claims">🏭 Supplier Claims</button>
+        <button class="btn btn-sm btn-outline wr-filter-btn" data-filter="restocked">✅ Restocked</button>
+        <button class="btn btn-sm btn-outline wr-filter-btn" data-filter="billed">🧾 Billed</button>
+      </div>
+
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Claim # &amp; Date</th>
+              <th>Customer &amp; Orig Invoice</th>
+              <th>Replaced Item &amp; Serial</th>
+              <th>New Replacement Invoice</th>
+              <th>Defective Unit / Stock Quarantine Status</th>
+              <th>Actions &amp; Receipt</th>
+            </tr>
+          </thead>
+          <tbody id="wrRegisterTbody">
+            <tr><td colspan="6" style="text-align:center;padding:18px;"><div class="spinner"></div> Loading warranty replacements...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px 2px;flex-wrap:wrap;gap:8px;">
+        <div id="wrRegisterInfo"></div>
+        <div id="wrRegisterPagination" class="pagination"></div>
+      </div>
+    </div>
+  `;
+
+  let cachedMechanics = null;
+  let cachedSuppliers = null;
+  let activeFilter = 'all';
+
+  async function ensureMechanicsAndSuppliers(targetCompId) {
+    const cFilter = (targetCompId && targetCompId !== 'all') ? targetCompId : compId;
+    const reqs = [];
+    if (!cachedMechanics) {
+      reqs.push(
+        fetch(`${API_BASE}/services?action=mechanics-list&company_id=${cFilter}&limit=all`, { headers: authHeaders() })
+          .then(r => r.json())
+          .then(d => { cachedMechanics = d.mechanics || []; })
+          .catch(() => { cachedMechanics = []; })
+      );
+    }
+    if (!cachedSuppliers) {
+      reqs.push(
+        fetch(`${API_BASE}/inventory?action=suppliers-list&company_id=${cFilter}&limit=all`, { headers: authHeaders() })
+          .then(r => r.json())
+          .then(d => { cachedSuppliers = d.suppliers || []; })
+          .catch(() => { cachedSuppliers = []; })
+      );
+    }
+    if (reqs.length > 0) await Promise.all(reqs);
+    return { mechanics: cachedMechanics || [], suppliers: cachedSuppliers || [] };
+  }
+
+  let invoicedLoader = null;
+  let registerLoader = null;
+  let invoicedRowsMap = new Map();
+  let registerRowsMap = new Map();
+
+  async function loadInvoicedItemsTable() {
+    const q = (document.getElementById("wrInvSearchInp")?.value || "").trim();
+    if (!invoicedLoader) {
+      invoicedLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "wrInvoicedItemsTbody",
+        paginationContainer: "wrInvoicedPagination",
+        infoContainer: "wrInvoicedInfo",
+        emptyHtml: `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text3);">No matching invoiced items found. Ensure Tax Invoice is raised for the order first.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const curQ = encodeURIComponent((document.getElementById("wrInvSearchInp")?.value || "").trim());
+          const url = `${API_BASE}/services?action=search-invoiced-items&company_id=${compId}&q=${curQ}&page=${page}&limit=${limit}`;
+          const res = await fetch(url, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load invoiced items");
+          const items = data.items || [];
+          items.forEach(it => invoicedRowsMap.set(String(it.id), it));
+          return {
+            items,
+            total: data.pagination?.total ?? items.length
+          };
+        },
+        renderRow: (it) => {
+          const saleDate = it.sale_date ? new Date(it.sale_date) : null;
+          const months = parseInt(it.warranty_months || 12, 10);
+          const daysDiff = saleDate ? Math.max(0, Math.floor((Date.now() - saleDate.getTime()) / 86400000)) : null;
+          const maxDays = months > 0 ? Math.round(months * 30.45) : 0;
+          const inWarranty = months > 0 && daysDiff !== null && daysDiff <= maxDays;
+          const replacedSum = parseInt(it.replaced_qty_sum || 0, 10);
+          const soldQty = Math.max(1, parseInt(it.quantity || 1, 10));
+          const fullyReplaced = replacedSum >= soldQty;
+
+          return `
+            <tr>
+              <td>
+                <div style="font-family:monospace;font-weight:800;color:var(--primary);">#${esc(it.invoice_number || 'INV')}</div>
+                <div style="font-size:11px;color:var(--text3);">${it.sale_date ? esc(String(it.sale_date).slice(0, 10)) : '—'}${it.challan_number ? ` • DC #${esc(it.challan_number)}` : ''}</div>
+                ${compId === 'all' && it.company_name ? `<div style="font-size:10px;color:var(--text3);">${esc(it.company_name)}</div>` : ''}
+              </td>
+              <td>
+                <div style="font-weight:700;color:var(--text1);">${esc(it.customer_name || 'Counter Customer')}</div>
+                ${it.cell_phone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(it.cell_phone)}</div>` : ''}
+              </td>
+              <td>
+                <div style="font-weight:700;color:var(--text1);">${esc(it.product_name || 'Product')}</div>
+                <div style="font-size:11px;color:var(--text3);">
+                  ${it.sku ? `<span style="font-family:monospace;color:var(--primary);font-weight:700;">${esc(it.sku)}</span>` : ''}
+                  ${[it.brand, it.model].filter(Boolean).length ? ` • ${esc([it.brand, it.model].filter(Boolean).join(' / '))}` : ''}
+                </div>
+              </td>
+              <td>
+                ${it.serial_number ? `<span class="badge badge-purple" style="font-family:monospace;font-weight:700;">${esc(it.serial_number)}</span>` : '<span style="font-size:11px;color:var(--text3);">No S/N recorded</span>'}
+              </td>
+              <td style="text-align:center;font-weight:700;">
+                ${soldQty}
+                ${replacedSum > 0 ? `<div style="font-size:10px;color:#d97706;">(${replacedSum} replaced)</div>` : ''}
+              </td>
+              <td style="font-size:12px;">${esc(it.default_supplier_name || '—')}</td>
+              <td>
+                ${months === 0
+                  ? `<span class="badge badge-secondary">No Warranty</span>`
+                  : `<span class="badge ${inWarranty ? 'badge-success' : 'badge-warning'}">${inWarranty ? `🛡️ IN WARRANTY (${daysDiff}d / ${months}m)` : `⚠️ ${daysDiff}d / ${months}m`}</span>`}
+                ${it.replacement_number ? `<div style="font-size:11px;margin-top:3px;font-weight:700;color:#4f46e5;">Claim: ${esc(it.replacement_number)}${it.new_invoice_number ? ` → New Inv #${esc(it.new_invoice_number)}` : ''}</div>` : ''}
+              </td>
+              <td>
+                <button class="btn btn-sm ${fullyReplaced ? 'btn-outline' : 'btn-primary'} wrInitiateBtn" data-item-id="${it.id}" ${fullyReplaced ? 'title="All invoiced qty already claimed"' : ''}>
+                  🔄 ${fullyReplaced ? 'Claimed' : 'Initiate Replacement'}
+                </button>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tbody = document.getElementById("wrInvoicedItemsTbody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".wrInitiateBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const row = invoicedRowsMap.get(String(btn.dataset.itemId));
+              if (row) openInitiateWarrantyReplacementModal(row);
+            });
+          });
+        }
+      });
+    }
+    invoicedLoader.searchQuery = q;
+    return await invoicedLoader.reload(1);
+  }
+
+  async function loadRegisterTable() {
+    if (!registerLoader) {
+      registerLoader = window.createServerPagedTable({
+        pageSize: 10,
+        tbody: "wrRegisterTbody",
+        paginationContainer: "wrRegisterPagination",
+        infoContainer: "wrRegisterInfo",
+        emptyHtml: `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text3);">No warranty replacements recorded yet. Select an invoiced item above to initiate one.</td></tr>`,
+        fetchPage: async (page, limit, signal) => {
+          const curQ = encodeURIComponent((document.getElementById("wrRegSearchInp")?.value || "").trim());
+          const url = `${API_BASE}/services?action=warranty-replacement-list&company_id=${compId}&filter=${encodeURIComponent(activeFilter)}&q=${curQ}&search=${curQ}&page=${page}&limit=${limit}`;
+          const res = await fetch(url, { headers: authHeaders(), signal });
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || "Failed to load warranty replacements");
+          const rows = data.replacements || [];
+          rows.forEach(r => registerRowsMap.set(String(r.id), r));
+          return {
+            items: rows,
+            total: data.pagination?.total ?? rows.length,
+            summary: data.summary || null
+          };
+        },
+        onDataLoaded: (meta) => {
+          const s = meta?.summary || {};
+          if (document.getElementById("wrStatTotal")) document.getElementById("wrStatTotal").innerText = s.total_claims ?? 0;
+          if (document.getElementById("wrStatPendingBill")) document.getElementById("wrStatPendingBill").innerText = s.pending_billing ?? 0;
+          if (document.getElementById("wrStatPendingSvc")) document.getElementById("wrStatPendingSvc").innerText = s.quarantined_pending_service ?? 0;
+          if (document.getElementById("wrStatSupplier")) document.getElementById("wrStatSupplier").innerText = s.supplier_claims_pending ?? 0;
+          if (document.getElementById("wrStatRestocked")) document.getElementById("wrStatRestocked").innerText = s.restocked_count ?? 0;
+        },
+        renderRow: (r) => {
+          const isBilled = Boolean(r.new_sale_id || r.new_invoice_number);
+          const dStatus = r.stock_disposition || 'pending_service';
+          let dispBadge = `<span class="badge badge-warning">🔒 Quarantined — Pending Mechanic Service (0 Stock)</span>`;
+          if (dStatus === 'serviced_restocked') {
+            dispBadge = `<span class="badge badge-success">✅ Mechanic Serviced — Full Condition (+${r.restocked_qty || r.replaced_quantity || 1} Stock)</span>`;
+          } else if (dStatus === 'supplier_physical_pending') {
+            dispBadge = `<span class="badge badge-purple">🏭 Supplier Physical Replacement Pending (0 Stock)</span>`;
+          } else if (dStatus === 'supplier_physical_received') {
+            dispBadge = `<span class="badge badge-success">📦 Supplier Replacement Received (+${r.restocked_qty || r.replaced_quantity || 1} Stock)</span>`;
+          } else if (dStatus === 'supplier_credit_pending') {
+            dispBadge = `<span class="badge badge-info">💳 Supplier Credit Note Pending (0 Stock)</span>`;
+          } else if (dStatus === 'supplier_credit_settled') {
+            dispBadge = `<span class="badge badge-secondary">💰 Supplier Credit Settled ₹${parseFloat(r.supplier_credit_amount || 0).toFixed(2)} (0 Stock)</span>`;
+          }
+
+          return `
+            <tr>
+              <td>
+                <span class="badge badge-purple" style="font-family:monospace;font-weight:800;">${esc(r.replacement_number)}</span>
+                <div style="font-size:11px;color:var(--text3);margin-top:3px;">${r.created_at ? new Date(r.created_at).toLocaleDateString('en-IN') : '—'}</div>
+                ${compId === 'all' && r.company_name ? `<div style="font-size:10px;color:var(--text3);">${esc(r.company_name)}</div>` : ''}
+                ${isSuperAdmin && r.modified_by_username ? `<div style="font-size:10px;color:var(--text3);">By: @${esc(r.modified_by_username)}</div>` : ''}
+              </td>
+              <td>
+                <div style="font-weight:700;color:var(--text1);">${esc(r.customer_name || 'Walk-in')}</div>
+                ${r.customer_phone ? `<div style="font-size:11px;color:var(--text3);">📞 ${esc(r.customer_phone)}</div>` : ''}
+                <div style="font-size:11px;color:var(--primary);font-weight:700;margin-top:2px;">Orig Inv #${esc(r.orig_invoice_number || '—')}</div>
+              </td>
+              <td>
+                <div style="font-weight:700;">${parseInt(r.replaced_quantity || 1, 10)}x ${esc(r.replaced_product_name || 'Item')}</div>
+                ${r.replaced_serial_number ? `<div style="font-size:11px;font-family:monospace;font-weight:800;color:#4f46e5;">⚙️ S/N: ${esc(r.replaced_serial_number)}</div>` : ''}
+                ${r.fault_reason ? `<div style="font-size:11px;color:var(--text3);margin-top:2px;">Fault: ${esc(r.fault_reason)}</div>` : ''}
+              </td>
+              <td>
+                ${isBilled ? `
+                  <span class="badge badge-success">✅ Replacement Billed</span>
+                  <div style="font-family:monospace;font-weight:800;font-size:12px;color:#15803d;margin-top:3px;">
+                    ${r.new_invoice_number ? `Inv #${esc(r.new_invoice_number)}` : `DC #${esc(r.new_challan_number || r.new_sale_id)}`}
+                  </div>
+                  ${r.new_product_name ? `<div style="font-size:11px;color:var(--text2);">${esc(r.new_product_name)}${r.new_serial_number ? ` (${esc(r.new_serial_number)})` : ''}</div>` : ''}
+                ` : `
+                  <span class="badge badge-warning">⏳ Not Yet Billed</span>
+                  <div style="margin-top:5px;">
+                    <button class="btn btn-sm btn-primary wrGoToBillBtn" data-id="${r.id}" style="font-weight:700;">🧾 Select New Product &amp; Bill</button>
+                  </div>
+                `}
+              </td>
+              <td>
+                ${dispBadge}
+                ${r.mechanic_name ? `<div style="font-size:11px;color:var(--text2);margin-top:3px;">👨‍🔧 Mechanic: ${esc(r.mechanic_name)}${r.service_job_number ? ` (${esc(r.service_job_number)})` : ''}</div>` : ''}
+                ${r.supplier_display_name ? `<div style="font-size:11px;color:var(--text2);margin-top:3px;">🏭 Supplier: ${esc(r.supplier_display_name)}${r.supplier_claim_ref ? ` (Ref: ${esc(r.supplier_claim_ref)})` : ''}</div>` : ''}
+                ${r.mechanic_service_notes ? `<div style="font-size:10.5px;color:var(--text3);margin-top:2px;">Note: ${esc(r.mechanic_service_notes)}</div>` : ''}
+              </td>
+              <td>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  ${!isBilled ? `<button class="btn btn-sm btn-primary wrGoToBillBtn" data-id="${r.id}" title="Open Sales Billing with this Replacement Linked">💳 Bill</button>` : ''}
+                  ${dStatus === 'pending_service' ? `
+                    <button class="btn btn-sm btn-success wrVerifyServiceBtn" data-id="${r.id}" title="Mechanic Serviced & Full Condition Verified → Add to Stock">🔧 Verify &amp; Restock</button>
+                    <button class="btn btn-sm btn-outline wrRouteSupplierBtn" data-id="${r.id}" title="Initiate Direct Supplier Replacement (Physical or Credit Note)">🏭 Route to Supplier</button>
+                  ` : ''}
+                  ${dStatus === 'supplier_physical_pending' ? `
+                    <button class="btn btn-sm btn-success wrSupReceivedBtn" data-id="${r.id}" title="Mark Supplier Replacement Physical Unit Received (+Stock)">📦 Unit Received (+Stock)</button>
+                  ` : ''}
+                  ${dStatus === 'supplier_credit_pending' ? `
+                    <button class="btn btn-sm btn-success wrSupCreditBtn" data-id="${r.id}" title="Settle Supplier Credit Note (0 Physical Stock Added)">💰 Settle Credit</button>
+                  ` : ''}
+                  <button class="btn btn-sm btn-outline wrPrintReceiptBtn" data-id="${r.id}" title="Print Dual-Copy Warranty Replacement Receipt">🖨️ Receipt</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        },
+        onRender: () => {
+          const tbody = document.getElementById("wrRegisterTbody");
+          if (!tbody) return;
+          tbody.querySelectorAll(".wrGoToBillBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const r = registerRowsMap.get(String(btn.dataset.id));
+              if (r) window.startWarrantyBillingFromClaim(r);
+            });
+          });
+          tbody.querySelectorAll(".wrVerifyServiceBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const r = registerRowsMap.get(String(btn.dataset.id));
+              if (r) openVerifyMechanicRestockModal(r);
+            });
+          });
+          tbody.querySelectorAll(".wrRouteSupplierBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const r = registerRowsMap.get(String(btn.dataset.id));
+              if (r) openRouteSupplierModal(r);
+            });
+          });
+          tbody.querySelectorAll(".wrSupReceivedBtn").forEach(btn => {
+            btn.addEventListener("click", () => handleSupplierPhysicalReceived(btn.dataset.id));
+          });
+          tbody.querySelectorAll(".wrSupCreditBtn").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const r = registerRowsMap.get(String(btn.dataset.id));
+              if (r) openSettleSupplierCreditModal(r);
+            });
+          });
+          tbody.querySelectorAll(".wrPrintReceiptBtn").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              try {
+                const res = await fetch(`${API_BASE}/services?action=warranty-replacement-get&id=${btn.dataset.id}`, { headers: authHeaders() });
+                const data = await res.json();
+                if (!data.success || !data.replacement) return showToast(data.error || "Could not load receipt details", "error");
+                window.printWarrantyReplacementReceipt(data.replacement);
+              } catch (err) {
+                showToast("Receipt fetch error: " + err.message, "error");
+              }
+            });
+          });
+        }
+      });
+    }
+    return await registerLoader.reload(1);
+  }
+
+  async function openInitiateWarrantyReplacementModal(item) {
+    const { mechanics, suppliers } = await ensureMechanicsAndSuppliers(item.company_id);
+    const soldQty = Math.max(1, parseInt(item.quantity || 1, 10));
+    const alreadyReplaced = parseInt(item.replaced_qty_sum || 0, 10);
+    const remainingQty = Math.max(1, soldQty - alreadyReplaced);
+
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.62);z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px;";
+    overlay.innerHTML = `
+      <div class="modal-content" style="background:var(--bg-primary);border-radius:14px;max-width:680px;width:100%;padding:22px;border:1px solid var(--border);max-height:92vh;overflow-y:auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:14px;">
+          <div>
+            <h3 style="margin:0;font-size:16px;font-weight:800;color:var(--text1);">🔄 Initiate Warranty Replacement</h3>
+            <div style="font-size:12px;color:var(--text3);margin-top:2px;">Invoice <strong>#${esc(item.invoice_number)}</strong> • Customer: <strong>${esc(item.customer_name || 'Counter Customer')}</strong></div>
+          </div>
+          <button class="btn btn-sm btn-outline closeWrModal">&times;</button>
+        </div>
+
+        <div style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px;">
+          <div style="font-size:13.5px;font-weight:800;color:var(--text1);">${esc(item.product_name)}</div>
+          <div style="font-size:12px;color:var(--text3);margin-top:3px;">
+            ${item.sku ? `SKU: <strong style="color:var(--primary);">${esc(item.sku)}</strong> • ` : ''}
+            Sold Qty: <strong>${soldQty}</strong>${alreadyReplaced > 0 ? ` (Already claimed: ${alreadyReplaced})` : ''}
+            ${item.default_supplier_name ? ` • Supplier: <strong>${esc(item.default_supplier_name)}</strong>` : ''}
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:120px 1fr;gap:12px;margin-bottom:12px;">
+          <div>
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Replace Qty *</label>
+            <input type="number" id="wrQtyInp" class="form-input" value="1" min="1" max="${remainingQty}" />
+          </div>
+          <div>
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Replaced Item Serial / Chassis No *</label>
+            <input type="text" id="wrSerialInp" class="form-input" value="${esc(item.serial_number || '')}" placeholder="Enter/verify serial number of defective item..." />
+          </div>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Fault / Defect Reported by Customer</label>
+          <textarea id="wrFaultInp" class="form-input" rows="2" placeholder="Describe defect or warranty issue..."></textarea>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <label style="font-size:12px;font-weight:800;display:block;margin-bottom:6px;color:var(--text1);">Defective Unit Disposition (Quarantined — NOT Added to Sellable Stock Yet) *</label>
+          <div style="display:grid;gap:8px;">
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg-secondary);">
+              <input type="radio" name="wrDispRadio" value="pending_service" checked style="margin-top:3px;" />
+              <div>
+                <div style="font-size:12.5px;font-weight:700;color:var(--text1);">🔧 Keep in Service Quarantine (Mechanic Inspection First)</div>
+                <div style="font-size:11px;color:var(--text3);">Product stays OUT of inventory stock until our mechanic repairs it &amp; confirms full working condition.</div>
+              </div>
+            </label>
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg-secondary);">
+              <input type="radio" name="wrDispRadio" value="supplier_physical_pending" style="margin-top:3px;" />
+              <div>
+                <div style="font-size:12.5px;font-weight:700;color:var(--text1);">🏭 Direct Supplier Replacement — Way 1: Physical Unit Replacement</div>
+                <div style="font-size:11px;color:var(--text3);">Send defective unit directly to supplier for a brand-new replacement unit (+stock only when replacement arrives).</div>
+              </div>
+            </label>
+            <label style="display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg-secondary);">
+              <input type="radio" name="wrDispRadio" value="supplier_credit_pending" style="margin-top:3px;" />
+              <div>
+                <div style="font-size:12.5px;font-weight:700;color:var(--text1);">💳 Direct Supplier Replacement — Way 2: Supplier Credit Note</div>
+                <div style="font-size:11px;color:var(--text3);">Claim supplier credit against payables (0 physical units added back to sellable inventory stock).</div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div id="wrMechBox" style="padding:10px 12px;border:1px dashed var(--border);border-radius:8px;margin-bottom:14px;">
+          <div style="display:grid;grid-template-columns:1fr;gap:8px;">
+            <div>
+              <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Assign Mechanic (Optional)</label>
+              <select id="wrMechSel" class="form-select">
+                <option value="">-- Assign Mechanic Later --</option>
+                ${mechanics.map(m => `<option value="${m.id}">${esc(m.name)}${m.specialization ? ` (${esc(m.specialization)})` : ''}</option>`).join('')}
+              </select>
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="wrAutoJobChk" checked /> Auto-create Service Job ticket in Warranty/Replacement Queue
+            </label>
+          </div>
+        </div>
+
+        <div id="wrSupBox" style="display:none;padding:10px 12px;border:1px dashed #8b5cf6;border-radius:8px;margin-bottom:14px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div>
+              <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier *</label>
+              <select id="wrSupSel" class="form-select">
+                <option value="">-- Select Supplier --</option>
+                ${suppliers.map(s => {
+                  const sLabel = s.trade_name || s.legal_name || ('Supplier #' + s.id);
+                  const sel = (item.default_supplier_id && parseInt(item.default_supplier_id, 10) === parseInt(s.id, 10)) ? 'selected' : '';
+                  return `<option value="${s.id}" ${sel}>${esc(sLabel)}</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <div>
+              <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier Claim / RMA Ref</label>
+              <input type="text" id="wrSupRefInp" class="form-input" placeholder="e.g. RMA-2026-88" />
+            </div>
+          </div>
+          <div id="wrSupCreditAmtWrap" style="display:none;margin-top:10px;">
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Expected Credit Note Value (₹)</label>
+            <input type="number" id="wrSupCreditInp" class="form-input" step="0.01" min="0" value="${parseFloat(item.rate || 0).toFixed(2)}" />
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border);">
+          <button class="btn btn-outline closeWrModal">Cancel</button>
+          <button class="btn btn-secondary" id="wrSubmitSavePrintBtn">💾 Initiate &amp; Print Receipt</button>
+          <button class="btn btn-primary" id="wrSubmitGoBillBtn" style="font-weight:800;">🧾 Initiate &amp; Go to Billing (Select New Product)</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll(".closeWrModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+
+    const updateDispVisibility = () => {
+      const val = overlay.querySelector('input[name="wrDispRadio"]:checked')?.value || 'pending_service';
+      const mechBox = overlay.querySelector("#wrMechBox");
+      const supBox = overlay.querySelector("#wrSupBox");
+      const creditWrap = overlay.querySelector("#wrSupCreditAmtWrap");
+      if (val === 'pending_service') {
+        mechBox.style.display = 'block';
+        supBox.style.display = 'none';
+      } else {
+        mechBox.style.display = 'none';
+        supBox.style.display = 'block';
+        creditWrap.style.display = (val === 'supplier_credit_pending') ? 'block' : 'none';
+      }
+    };
+    overlay.querySelectorAll('input[name="wrDispRadio"]').forEach(r => r.addEventListener("change", updateDispVisibility));
+
+    async function submitCreate(goToBilling) {
+      const activeBtn = goToBilling ? overlay.querySelector("#wrSubmitGoBillBtn") : overlay.querySelector("#wrSubmitSavePrintBtn");
+      const stock_disposition = overlay.querySelector('input[name="wrDispRadio"]:checked')?.value || 'pending_service';
+      const payload = {
+        orig_sale_id: item.sale_id,
+        orig_sale_item_id: item.id,
+        replaced_product_id: item.product_id,
+        replaced_product_name: item.product_name,
+        replaced_serial_number: overlay.querySelector("#wrSerialInp").value.trim(),
+        replaced_quantity: Math.max(1, parseInt(overlay.querySelector("#wrQtyInp").value || 1, 10)),
+        fault_reason: overlay.querySelector("#wrFaultInp").value.trim(),
+        stock_disposition,
+        mechanic_id: overlay.querySelector("#wrMechSel").value || null,
+        auto_create_service_job: Boolean(overlay.querySelector("#wrAutoJobChk")?.checked),
+        supplier_id: overlay.querySelector("#wrSupSel").value || null,
+        supplier_claim_ref: overlay.querySelector("#wrSupRefInp").value.trim(),
+        supplier_credit_amount: parseFloat(overlay.querySelector("#wrSupCreditInp")?.value || 0) || 0
+      };
+
+      setButtonLoading(activeBtn, true, "Saving...");
+      try {
+        const res = await fetch(`${API_BASE}/services?action=warranty-replacement-create`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!data.success) {
+          showToast(data.error || "Failed to initiate warranty replacement", "error");
+          return;
+        }
+        showToast(data.message || "Warranty replacement initiated!", "success");
+        overlay.remove();
+        await Promise.all([loadInvoicedItemsTable(), loadRegisterTable()]);
+        if (goToBilling && data.replacement) {
+          window.startWarrantyBillingFromClaim(data.replacement);
+        } else if (data.replacement) {
+          const detRes = await fetch(`${API_BASE}/services?action=warranty-replacement-get&id=${data.replacement.id}`, { headers: authHeaders() });
+          const detData = await detRes.json();
+          if (detData.success && detData.replacement) {
+            window.printWarrantyReplacementReceipt(detData.replacement);
+          }
+        }
+      } catch (err) {
+        showToast("Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(activeBtn, false);
+      }
+    }
+
+    overlay.querySelector("#wrSubmitSavePrintBtn").addEventListener("click", () => submitCreate(false));
+    overlay.querySelector("#wrSubmitGoBillBtn").addEventListener("click", () => submitCreate(true));
+  }
+
+  async function openVerifyMechanicRestockModal(r) {
+    const { mechanics } = await ensureMechanicsAndSuppliers(r.company_id);
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.62);z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px;";
+    overlay.innerHTML = `
+      <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:520px;width:100%;padding:20px;border:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:15.5px;font-weight:800;">🔧 Verify Mechanic Service &amp; Restore to Stock</h3>
+          <button class="btn btn-sm btn-outline closeVModal">&times;</button>
+        </div>
+        <div style="font-size:12.5px;margin-bottom:12px;background:var(--bg-secondary);padding:10px;border-radius:8px;">
+          <div>Claim: <strong style="font-family:monospace;">${esc(r.replacement_number)}</strong></div>
+          <div>Product: <strong>${parseInt(r.replaced_quantity || 1, 10)}x ${esc(r.replaced_product_name)}</strong>${r.replaced_serial_number ? ` (S/N: ${esc(r.replaced_serial_number)})` : ''}</div>
+        </div>
+        <div style="margin-bottom:12px;">
+          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Serviced By Mechanic *</label>
+          <select id="vrMechSel" class="form-select">
+            <option value="">-- Select Mechanic --</option>
+            ${mechanics.map(m => `<option value="${m.id}" ${parseInt(r.mechanic_id || 0, 10) === parseInt(m.id, 10) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="margin-bottom:12px;">
+          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Repair / Condition Test Notes *</label>
+          <textarea id="vrNotesInp" class="form-input" rows="2" placeholder="Specify parts fixed/tested and full condition verification..."></textarea>
+        </div>
+        <label style="display:flex;align-items:flex-start;gap:8px;background:rgba(22,163,74,0.1);border:1px solid rgba(22,163,74,0.35);padding:10px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;margin-bottom:14px;">
+          <input type="checkbox" id="vrConfirmChk" style="margin-top:2px;" />
+          <span>I confirm the mechanic has serviced this replaced unit and verified it is in FULL WORKING CONDITION ready to add back (+${parseInt(r.replaced_quantity || 1, 10)}) to sellable inventory stock.</span>
+        </label>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-outline closeVModal">Cancel</button>
+          <button class="btn btn-success" id="vrSubmitBtn" style="font-weight:800;">✅ Confirm Full Condition &amp; Add Stock</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll(".closeVModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+
+    overlay.querySelector("#vrSubmitBtn").addEventListener("click", async () => {
+      const btn = overlay.querySelector("#vrSubmitBtn");
+      const checked = Boolean(overlay.querySelector("#vrConfirmChk").checked);
+      if (!checked) return showToast("Check the confirmation box verifying full working condition first!", "warning");
+      setButtonLoading(btn, true, "Restocking...");
+      try {
+        const res = await fetch(`${API_BASE}/services?action=warranty-replacement-resolve-stock`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            id: r.id,
+            resolution: "mechanic_serviced_restock",
+            condition_verified: true,
+            mechanic_id: overlay.querySelector("#vrMechSel").value || null,
+            mechanic_service_notes: overlay.querySelector("#vrNotesInp").value.trim()
+          })
+        });
+        const data = await res.json();
+        if (!data.success) return showToast(data.error || "Failed to verify/restock", "error");
+        showToast(data.message, "success");
+        overlay.remove();
+        await loadRegisterTable();
+      } catch (err) {
+        showToast("Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+  }
+
+  async function openRouteSupplierModal(r) {
+    const { suppliers } = await ensureMechanicsAndSuppliers(r.company_id);
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.62);z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px;";
+    overlay.innerHTML = `
+      <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:520px;width:100%;padding:20px;border:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:15.5px;font-weight:800;">🏭 Direct Replacement to Supplier (2 Ways)</h3>
+          <button class="btn btn-sm btn-outline closeRsModal">&times;</button>
+        </div>
+        <div style="margin-bottom:12px;font-size:12px;background:var(--bg-secondary);padding:10px;border-radius:8px;">
+          Claim <strong style="font-family:monospace;">${esc(r.replacement_number)}</strong> • <strong>${parseInt(r.replaced_quantity || 1, 10)}x ${esc(r.replaced_product_name)}</strong>
+        </div>
+        <div style="display:grid;gap:8px;margin-bottom:12px;">
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;cursor:pointer;">
+            <input type="radio" name="rsMode" value="supplier_physical" checked /> Way 1: Physical Unit Replacement (+Stock added only when supplier delivers replacement unit)
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;cursor:pointer;">
+            <input type="radio" name="rsMode" value="supplier_credit" /> Way 2: Supplier Credit Note (Credit ledger only — 0 Stock added)
+          </label>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Select Supplier *</label>
+          <select id="rsSupSel" class="form-select">
+            <option value="">-- Select Supplier --</option>
+            ${suppliers.map(s => {
+              const sLabel = s.trade_name || s.legal_name || ('Supplier #' + s.id);
+              const sel = (r.supplier_id && parseInt(r.supplier_id, 10) === parseInt(s.id, 10)) ? 'selected' : '';
+              return `<option value="${s.id}" ${sel}>${esc(sLabel)}</option>`;
+            }).join('')}
+          </select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
+          <div>
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Supplier RMA / Claim Ref</label>
+            <input type="text" id="rsRefInp" class="form-input" value="${esc(r.supplier_claim_ref || '')}" />
+          </div>
+          <div id="rsCreditWrap" style="display:none;">
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Credit Amount (₹)</label>
+            <input type="number" id="rsCreditInp" class="form-input" step="0.01" min="0" value="${parseFloat(r.replaced_unit_rate || 0).toFixed(2)}" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-outline closeRsModal">Cancel</button>
+          <button class="btn btn-primary" id="rsSubmitBtn" style="font-weight:700;">🏭 Confirm Supplier Dispatch</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll(".closeRsModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+    overlay.querySelectorAll('input[name="rsMode"]').forEach(rd => {
+      rd.addEventListener("change", () => {
+        const m = overlay.querySelector('input[name="rsMode"]:checked')?.value;
+        overlay.querySelector("#rsCreditWrap").style.display = (m === 'supplier_credit') ? 'block' : 'none';
+      });
+    });
+
+    overlay.querySelector("#rsSubmitBtn").addEventListener("click", async () => {
+      const btn = overlay.querySelector("#rsSubmitBtn");
+      const mode = overlay.querySelector('input[name="rsMode"]:checked')?.value || 'supplier_physical';
+      const supplier_id = overlay.querySelector("#rsSupSel").value;
+      if (!supplier_id) return showToast("Please select a Supplier", "warning");
+      setButtonLoading(btn, true, "Saving...");
+      try {
+        const res = await fetch(`${API_BASE}/services?action=warranty-replacement-update-disposition`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            id: r.id,
+            mode,
+            supplier_id,
+            supplier_claim_ref: overlay.querySelector("#rsRefInp").value.trim(),
+            supplier_credit_amount: parseFloat(overlay.querySelector("#rsCreditInp")?.value || 0) || 0
+          })
+        });
+        const data = await res.json();
+        if (!data.success) return showToast(data.error || "Failed to route to supplier", "error");
+        showToast(data.message, "success");
+        overlay.remove();
+        await loadRegisterTable();
+      } catch (err) {
+        showToast("Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+  }
+
+  async function handleSupplierPhysicalReceived(wrId) {
+    if (!confirm("Confirm Supplier's replacement physical unit has arrived in sellable condition and add quantity back to inventory stock?")) return;
+    try {
+      const res = await fetch(`${API_BASE}/services?action=warranty-replacement-resolve-stock`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ id: wrId, resolution: "supplier_physical_received" })
+      });
+      const data = await res.json();
+      if (!data.success) return showToast(data.error || "Update failed", "error");
+      showToast(data.message, "success");
+      await loadRegisterTable();
+    } catch (err) {
+      showToast("Error: " + err.message, "error");
+    }
+  }
+
+  async function openSettleSupplierCreditModal(r) {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.62);z-index:9999;display:flex;align-items:center;justify-content:center;padding:18px;";
+    overlay.innerHTML = `
+      <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:460px;width:100%;padding:20px;border:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:15.5px;font-weight:800;">💰 Settle Supplier Credit Note</h3>
+          <button class="btn btn-sm btn-outline closeScModal">&times;</button>
+        </div>
+        <div style="font-size:12px;margin-bottom:12px;color:var(--text3);">
+          Claim <strong>${esc(r.replacement_number)}</strong> • Supplier: <strong>${esc(r.supplier_display_name || 'Supplier')}</strong>. Settling a credit note posts supplier credit ledger entry and keeps physical stock at <strong>0 added</strong>.
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Credit Note / Ref No</label>
+          <input type="text" id="scRefInp" class="form-input" value="${esc(r.supplier_claim_ref || '')}" />
+        </div>
+        <div style="margin-bottom:14px;">
+          <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;">Settled Credit Amount (₹) *</label>
+          <input type="number" id="scAmtInp" class="form-input" step="0.01" min="0" value="${parseFloat(r.supplier_credit_amount || r.replaced_unit_rate || 0).toFixed(2)}" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-outline closeScModal">Cancel</button>
+          <button class="btn btn-success" id="scSubmitBtn" style="font-weight:700;">💰 Settle Credit Note (0 Stock)</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll(".closeScModal").forEach(b => b.addEventListener("click", () => overlay.remove()));
+    overlay.querySelector("#scSubmitBtn").addEventListener("click", async () => {
+      const btn = overlay.querySelector("#scSubmitBtn");
+      setButtonLoading(btn, true, "Settling...");
+      try {
+        const res = await fetch(`${API_BASE}/services?action=warranty-replacement-resolve-stock`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            id: r.id,
+            resolution: "supplier_credit_settled",
+            supplier_claim_ref: overlay.querySelector("#scRefInp").value.trim(),
+            supplier_credit_amount: parseFloat(overlay.querySelector("#scAmtInp").value || 0) || 0
+          })
+        });
+        const data = await res.json();
+        if (!data.success) return showToast(data.error || "Settlement failed", "error");
+        showToast(data.message, "success");
+        overlay.remove();
+        await loadRegisterTable();
+      } catch (err) {
+        showToast("Error: " + err.message, "error");
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+  }
+
+  on("wrInvSearchBtn", "click", () => loadInvoicedItemsTable());
+  on("wrInvSearchInp", "keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      loadInvoicedItemsTable();
+    }
+  });
+  on("wrRegSearchBtn", "click", () => loadRegisterTable());
+  on("wrRegSearchInp", "keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      loadRegisterTable();
+    }
+  });
+  on("wrRefreshBtn", "click", () => Promise.all([loadInvoicedItemsTable(), loadRegisterTable()]));
+
+  document.querySelectorAll(".wr-filter-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeFilter = btn.dataset.filter || 'all';
+      document.querySelectorAll(".wr-filter-btn").forEach(b => {
+        b.className = b === btn ? "btn btn-sm btn-primary wr-filter-btn" : "btn btn-sm btn-outline wr-filter-btn";
+      });
+      loadRegisterTable();
+    });
+  });
+
+  await Promise.all([loadInvoicedItemsTable(), loadRegisterTable()]);
 }

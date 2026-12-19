@@ -1366,6 +1366,35 @@ async function getNextFamilyReturnNumber(sql, compId) {
   return `RET-${String(nextSeq).padStart(4, '0')}`;
 }
 
+// ── Warranty Replacement Voucher Sequence ──
+async function getNextFamilyWarrantyReplacementNumber(sql, compId) {
+  const familyInfo = await getCompanyFamilyInfo(sql, compId);
+  const familyCompIds = (familyInfo && familyInfo.familyCompIds && familyInfo.familyCompIds.length > 0)
+    ? familyInfo.familyCompIds
+    : [parseInt(compId)];
+
+  const lastRows = await sql`
+    SELECT replacement_number FROM warranty_replacements
+    WHERE company_id = ANY(${familyCompIds})
+      AND replacement_number IS NOT NULL AND replacement_number != ''
+    ORDER BY id DESC LIMIT 500
+  `;
+
+  let maxSeq = 0;
+  for (const row of lastRows) {
+    if (row.replacement_number) {
+      const match = row.replacement_number.match(/(\d+)$/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxSeq) maxSeq = num;
+      }
+    }
+  }
+
+  const nextSeq = maxSeq + 1;
+  return `WRP-${String(nextSeq).padStart(4, '0')}`;
+}
+
 module.exports = {
   ensureInvoiceSeriesSchema,
   normalizePartyType,
@@ -1393,6 +1422,7 @@ module.exports = {
   getNextFamilyAdvanceReceiptNumber,
   getNextFamilyPoNumber,
   getNextFamilyCustomInvoiceNumber,
-  getNextFamilyReturnNumber
+  getNextFamilyReturnNumber,
+  getNextFamilyWarrantyReplacementNumber
 };
 

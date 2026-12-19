@@ -1,5 +1,5 @@
 const { getSQL } = require("../shared/db");
-const { getNextFamilyServiceJobNumber, getNextFamilyServiceReceiptNumber } = require("../shared/companyFamily");
+const { getNextFamilyServiceJobNumber, getNextFamilyServiceReceiptNumber, getNextFamilyWarrantyReplacementNumber } = require("../shared/companyFamily");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
@@ -90,6 +90,55 @@ async function ensureServicesSchema(sql) {
           cashier_id INT,
           notes TEXT,
           receipt_number VARCHAR(50),
+          created_at TIMESTAMP DEFAULT NOW()
+        )
+      `.catch(() => {}),
+      sql`
+        CREATE TABLE IF NOT EXISTS warranty_replacements (
+          id SERIAL PRIMARY KEY,
+          replacement_number VARCHAR(50) NOT NULL,
+          company_id INT REFERENCES companies(id) ON DELETE CASCADE,
+          orig_sale_id INT REFERENCES sales(id) ON DELETE SET NULL,
+          orig_sale_item_id INT,
+          orig_invoice_number VARCHAR(100),
+          orig_challan_number VARCHAR(100),
+          orig_sale_date DATE,
+          customer_id INT REFERENCES customers(id) ON DELETE SET NULL,
+          customer_name VARCHAR(255),
+          customer_phone VARCHAR(50),
+          customer_address TEXT,
+          customer_gstin VARCHAR(50),
+          replaced_product_id INT REFERENCES products(id) ON DELETE SET NULL,
+          replaced_product_name VARCHAR(255),
+          replaced_sku VARCHAR(100),
+          replaced_brand VARCHAR(100),
+          replaced_model VARCHAR(100),
+          replaced_serial_number VARCHAR(150),
+          replaced_quantity INT NOT NULL DEFAULT 1,
+          replaced_unit_rate NUMERIC(12,2) DEFAULT 0,
+          fault_reason TEXT,
+          replacement_status VARCHAR(40) DEFAULT 'pending_billing',
+          stock_disposition VARCHAR(50) DEFAULT 'pending_service',
+          service_job_id INT REFERENCES service_jobs(id) ON DELETE SET NULL,
+          mechanic_id INT REFERENCES mechanics(id) ON DELETE SET NULL,
+          mechanic_service_notes TEXT,
+          serviced_restocked_at TIMESTAMP,
+          restocked_qty INT DEFAULT 0,
+          supplier_id INT REFERENCES suppliers(id) ON DELETE SET NULL,
+          supplier_name VARCHAR(255),
+          supplier_claim_mode VARCHAR(40),
+          supplier_claim_ref VARCHAR(120),
+          supplier_credit_amount NUMERIC(12,2) DEFAULT 0,
+          supplier_dispatched_at TIMESTAMP,
+          supplier_resolved_at TIMESTAMP,
+          new_sale_id INT REFERENCES sales(id) ON DELETE SET NULL,
+          new_invoice_number VARCHAR(100),
+          new_challan_number VARCHAR(100),
+          new_product_id INT REFERENCES products(id) ON DELETE SET NULL,
+          new_product_name VARCHAR(255),
+          new_serial_number VARCHAR(150),
+          replacement_billed_at TIMESTAMP,
+          created_by INT REFERENCES users(id) ON DELETE SET NULL,
           created_at TIMESTAMP DEFAULT NOW()
         )
       `.catch(() => {})
@@ -960,6 +1009,642 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       if (updated.length === 0) return res.status(404).json({ error: "Mechanic not found" });
 
       return res.status(200).json({ success: true, message: `Mechanic '${updated[0].name}' deleted successfully` });
+    }
+
+    // ═══════════════ WARRANTY REPLACEMENTS ═══════════════
+    else if (action === "search-invoiced-items") {
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const cId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || null);
+
+      let totalCount = 0;
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM sale_items si
+          JOIN sales s ON si.sale_id = s.id
+          LEFT JOIN invoices inv ON inv.sale_id = s.id
+          LEFT JOIN products p ON si.product_id = p.id
+          WHERE (${isAll} OR s.company_id = ${cId})
+            AND COALESCE(s.is_custom, false) = false
+            AND (inv.id IS NOT NULL OR NULLIF(TRIM(COALESCE(s.invoice_number, '')), '') IS NOT NULL)
+            AND (
+              ${searchPat === null}
+              OR COALESCE(inv.invoice_number, '') ILIKE ${searchPat}
+              OR COALESCE(s.invoice_number, '') ILIKE ${searchPat}
+              OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+              OR COALESCE(s.customer_name, '') ILIKE ${searchPat}
+              OR COALESCE(s.cell_phone, '') ILIKE ${searchPat}
+              OR COALESCE(p.sku, '') ILIKE ${searchPat}
+              OR COALESCE(p.name, '') ILIKE ${searchPat}
+              OR COALESCE(p.brand, '') ILIKE ${searchPat}
+              OR COALESCE(p.model, '') ILIKE ${searchPat}
+              OR COALESCE(si.description, '') ILIKE ${searchPat}
+              OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+            )
+        `;
+        totalCount = cntRows[0]?.total || 0;
+      }
+
+      const rows = await sql`
+        SELECT si.*,
+               COALESCE(NULLIF(TRIM(inv.invoice_number), ''), s.invoice_number) as invoice_number,
+               s.challan_number,
+               s.sale_date,
+               s.warranty_term,
+               s.warranty_months,
+               s.customer_id,
+               s.customer_name,
+               s.cell_phone,
+               s.village,
+               s.mandal,
+               s.customer_gstin,
+               s.company_id,
+               c.name as company_name,
+               COALESCE(p.name, si.description, 'Invoiced Product') as product_name,
+               p.sku,
+               p.brand,
+               p.model,
+               p.supplier_id as default_supplier_id,
+               COALESCE(sup.trade_name, sup.legal_name) as default_supplier_name,
+               COALESCE(wr_agg.replaced_qty_sum, 0)::int as replaced_qty_sum,
+               wr_agg.latest_replacement_number as replacement_number,
+               wr_agg.latest_replacement_id as replacement_id,
+               wr_agg.latest_new_invoice_number as new_invoice_number
+        FROM sale_items si
+        JOIN sales s ON si.sale_id = s.id
+        LEFT JOIN invoices inv ON inv.sale_id = s.id
+        LEFT JOIN products p ON si.product_id = p.id
+        LEFT JOIN suppliers sup ON p.supplier_id = sup.id
+        LEFT JOIN companies c ON s.company_id = c.id
+        LEFT JOIN (
+          SELECT orig_sale_id,
+                 orig_sale_item_id,
+                 replaced_product_id,
+                 LOWER(TRIM(COALESCE(replaced_serial_number, ''))) as norm_sn,
+                 SUM(COALESCE(replaced_quantity, 1))::int as replaced_qty_sum,
+                 MAX(replacement_number) as latest_replacement_number,
+                 MAX(id)::int as latest_replacement_id,
+                 MAX(new_invoice_number) as latest_new_invoice_number
+          FROM warranty_replacements
+          GROUP BY orig_sale_id, orig_sale_item_id, replaced_product_id, LOWER(TRIM(COALESCE(replaced_serial_number, '')))
+        ) wr_agg ON wr_agg.orig_sale_id = si.sale_id
+                 AND (
+                   wr_agg.orig_sale_item_id = si.id
+                   OR (
+                     NULLIF(TRIM(COALESCE(si.serial_number, '')), '') IS NOT NULL
+                     AND wr_agg.norm_sn = LOWER(TRIM(COALESCE(si.serial_number, '')))
+                   )
+                   OR (
+                     NULLIF(TRIM(COALESCE(si.serial_number, '')), '') IS NULL
+                     AND wr_agg.orig_sale_item_id IS NULL
+                     AND wr_agg.replaced_product_id = si.product_id
+                   )
+                 )
+        WHERE (${isAll} OR s.company_id = ${cId})
+          AND COALESCE(s.is_custom, false) = false
+          AND (inv.id IS NOT NULL OR NULLIF(TRIM(COALESCE(s.invoice_number, '')), '') IS NOT NULL)
+          AND (
+            ${searchPat === null}
+            OR COALESCE(inv.invoice_number, '') ILIKE ${searchPat}
+            OR COALESCE(s.invoice_number, '') ILIKE ${searchPat}
+            OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
+            OR COALESCE(s.customer_name, '') ILIKE ${searchPat}
+            OR COALESCE(s.cell_phone, '') ILIKE ${searchPat}
+            OR COALESCE(p.sku, '') ILIKE ${searchPat}
+            OR COALESCE(p.name, '') ILIKE ${searchPat}
+            OR COALESCE(p.brand, '') ILIKE ${searchPat}
+            OR COALESCE(p.model, '') ILIKE ${searchPat}
+            OR COALESCE(si.description, '') ILIKE ${searchPat}
+            OR COALESCE(si.serial_number, '') ILIKE ${searchPat}
+          )
+        ORDER BY COALESCE(inv.invoice_date, s.sale_date, s.created_at) DESC, si.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+
+      return res.status(200).json({
+        success: true,
+        items: rows,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
+    }
+
+    else if (action === "warranty-replacement-list") {
+      const pg = parsePaginationParams(req, 10);
+      const searchQ = normalizeSearchQuery(req);
+      const searchPat = searchQ ? `%${searchQ}%` : null;
+      const filter = String(req.query.filter || "all").toLowerCase().trim();
+      const cId = isAll ? null : (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || null);
+
+      let totalCount = 0;
+      let summary = null;
+      const sumRows = await sql`
+        SELECT
+          COUNT(*)::int as total_claims,
+          COUNT(*) FILTER (WHERE new_sale_id IS NULL)::int as pending_billing,
+          COUNT(*) FILTER (WHERE stock_disposition = 'pending_service')::int as quarantined_pending_service,
+          COUNT(*) FILTER (WHERE stock_disposition IN ('supplier_physical_pending', 'supplier_credit_pending'))::int as supplier_claims_pending,
+          COUNT(*) FILTER (WHERE stock_disposition IN ('serviced_restocked', 'supplier_physical_received'))::int as restocked_count,
+          COUNT(*) FILTER (WHERE new_sale_id IS NOT NULL)::int as billed_count
+        FROM warranty_replacements
+        WHERE (${isAll} OR company_id = ${cId})
+      `;
+      const sRow = sumRows[0] || {};
+      summary = {
+        total_claims: sRow.total_claims || 0,
+        pending_billing: sRow.pending_billing || 0,
+        quarantined_pending_service: sRow.quarantined_pending_service || 0,
+        supplier_claims_pending: sRow.supplier_claims_pending || 0,
+        restocked_count: sRow.restocked_count || 0,
+        billed_count: sRow.billed_count || 0
+      };
+
+      if (pg.isPaged) {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int as total
+          FROM warranty_replacements wr
+          WHERE (${isAll} OR wr.company_id = ${cId})
+            AND (
+              ${filter === 'all' || filter === ''}
+              OR (${filter === 'pending_billing'} AND wr.new_sale_id IS NULL)
+              OR (${filter === 'pending_service'} AND wr.stock_disposition = 'pending_service')
+              OR (${filter === 'supplier_claims'} AND wr.stock_disposition IN ('supplier_physical_pending', 'supplier_credit_pending', 'supplier_physical_received', 'supplier_credit_settled'))
+              OR (${filter === 'restocked'} AND wr.stock_disposition IN ('serviced_restocked', 'supplier_physical_received'))
+              OR (${filter === 'billed'} AND wr.new_sale_id IS NOT NULL)
+            )
+            AND (
+              ${searchPat === null}
+              OR COALESCE(wr.replacement_number, '') ILIKE ${searchPat}
+              OR COALESCE(wr.orig_invoice_number, '') ILIKE ${searchPat}
+              OR COALESCE(wr.new_invoice_number, '') ILIKE ${searchPat}
+              OR COALESCE(wr.customer_name, '') ILIKE ${searchPat}
+              OR COALESCE(wr.customer_phone, '') ILIKE ${searchPat}
+              OR COALESCE(wr.replaced_product_name, '') ILIKE ${searchPat}
+              OR COALESCE(wr.replaced_serial_number, '') ILIKE ${searchPat}
+              OR COALESCE(wr.supplier_name, '') ILIKE ${searchPat}
+            )
+        `;
+        totalCount = cntRows[0]?.total || 0;
+      }
+
+      const rows = await sql`
+        SELECT wr.*,
+               c.name as company_name,
+               c.gstin as company_gstin,
+               c.address as company_address,
+               c.phone as company_phone,
+               c.logo_data as company_logo,
+               m.name as mechanic_name,
+               sj.job_number as service_job_number,
+               sj.status as service_job_status,
+               COALESCE(sup.trade_name, sup.legal_name, wr.supplier_name) as supplier_display_name,
+               u_mod.username as modified_by_username
+        FROM warranty_replacements wr
+        LEFT JOIN companies c ON wr.company_id = c.id
+        LEFT JOIN mechanics m ON wr.mechanic_id = m.id
+        LEFT JOIN service_jobs sj ON wr.service_job_id = sj.id
+        LEFT JOIN suppliers sup ON wr.supplier_id = sup.id
+        LEFT JOIN users u_mod ON u_mod.id = COALESCE(wr.modified_by, wr.created_by)
+        WHERE (${isAll} OR wr.company_id = ${cId})
+          AND (
+            ${filter === 'all' || filter === ''}
+            OR (${filter === 'pending_billing'} AND wr.new_sale_id IS NULL)
+            OR (${filter === 'pending_service'} AND wr.stock_disposition = 'pending_service')
+            OR (${filter === 'supplier_claims'} AND wr.stock_disposition IN ('supplier_physical_pending', 'supplier_credit_pending', 'supplier_physical_received', 'supplier_credit_settled'))
+            OR (${filter === 'restocked'} AND wr.stock_disposition IN ('serviced_restocked', 'supplier_physical_received'))
+            OR (${filter === 'billed'} AND wr.new_sale_id IS NOT NULL)
+          )
+          AND (
+            ${searchPat === null}
+            OR COALESCE(wr.replacement_number, '') ILIKE ${searchPat}
+            OR COALESCE(wr.orig_invoice_number, '') ILIKE ${searchPat}
+            OR COALESCE(wr.new_invoice_number, '') ILIKE ${searchPat}
+            OR COALESCE(wr.customer_name, '') ILIKE ${searchPat}
+            OR COALESCE(wr.customer_phone, '') ILIKE ${searchPat}
+            OR COALESCE(wr.replaced_product_name, '') ILIKE ${searchPat}
+            OR COALESCE(wr.replaced_serial_number, '') ILIKE ${searchPat}
+            OR COALESCE(wr.supplier_name, '') ILIKE ${searchPat}
+          )
+        ORDER BY wr.created_at DESC, wr.id DESC
+        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+      `;
+      hydrateActorUsernames(rows);
+
+      return res.status(200).json({
+        success: true,
+        replacements: rows,
+        summary,
+        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+      });
+    }
+
+    else if (action === "warranty-replacement-get") {
+      const wrId = parseInt(req.query.id || req.body?.id, 10);
+      if (!wrId) return res.status(400).json({ error: "Warranty Replacement ID required" });
+
+      const rows = await sql`
+        SELECT wr.*,
+               c.name as company_name,
+               c.gstin as company_gstin,
+               c.address as company_address,
+               c.city as company_city,
+               c.state as company_state,
+               c.phone as company_phone,
+               c.logo_data as company_logo,
+               m.name as mechanic_name,
+               sj.job_number as service_job_number,
+               sj.status as service_job_status,
+               COALESCE(sup.trade_name, sup.legal_name, wr.supplier_name) as supplier_display_name,
+               ns.payment_mode as new_payment_mode,
+               ns.grand_total as new_grand_total,
+               ns.paid_amount as new_paid_amount
+        FROM warranty_replacements wr
+        LEFT JOIN companies c ON wr.company_id = c.id
+        LEFT JOIN mechanics m ON wr.mechanic_id = m.id
+        LEFT JOIN service_jobs sj ON wr.service_job_id = sj.id
+        LEFT JOIN suppliers sup ON wr.supplier_id = sup.id
+        LEFT JOIN sales ns ON wr.new_sale_id = ns.id
+        WHERE wr.id = ${wrId}
+      `;
+      if (rows.length === 0) return res.status(404).json({ error: "Warranty replacement record not found" });
+
+      return res.status(200).json({ success: true, replacement: rows[0] });
+    }
+
+    else if (action === "warranty-replacement-create") {
+      const {
+        orig_sale_id,
+        orig_sale_item_id,
+        replaced_product_id,
+        replaced_product_name,
+        replaced_serial_number,
+        replaced_quantity,
+        fault_reason,
+        stock_disposition,
+        mechanic_id,
+        supplier_id,
+        supplier_claim_mode,
+        supplier_claim_ref,
+        supplier_credit_amount,
+        auto_create_service_job
+      } = req.body || {};
+
+      const saleIdInt = parseInt(orig_sale_id, 10);
+      const qtyInt = Math.max(1, parseInt(replaced_quantity || 1, 10) || 1);
+      if (!saleIdInt) return res.status(400).json({ error: "Valid invoiced Sale ID is required" });
+
+      const saleRows = await sql`
+        SELECT s.*, inv.invoice_number as inv_no_ref
+        FROM sales s
+        LEFT JOIN invoices inv ON inv.sale_id = s.id
+        WHERE s.id = ${saleIdInt}
+        LIMIT 1
+      `;
+      if (saleRows.length === 0) return res.status(404).json({ error: "Original invoiced sale record not found" });
+      const saleObj = saleRows[0];
+
+      const origInvNo = (saleObj.inv_no_ref || saleObj.invoice_number || "").trim();
+      if (!origInvNo) {
+        return res.status(400).json({ error: "Selected sale does not have a generated Tax Invoice yet. Select an already invoiced item." });
+      }
+
+      const compId = parseInt(saleObj.company_id || user.company_id || 1, 10);
+      let saleItemObj = null;
+      if (orig_sale_item_id) {
+        const siRows = await sql`SELECT * FROM sale_items WHERE id = ${parseInt(orig_sale_item_id, 10)} AND sale_id = ${saleIdInt} LIMIT 1`;
+        saleItemObj = siRows[0] || null;
+      }
+
+      const prodIdInt = (replaced_product_id ? parseInt(replaced_product_id, 10) : null) || (saleItemObj?.product_id ? parseInt(saleItemObj.product_id, 10) : null);
+      let prodObj = {};
+      if (prodIdInt) {
+        const pRows = await sql`SELECT * FROM products WHERE id = ${prodIdInt} LIMIT 1`;
+        prodObj = pRows[0] || {};
+      }
+
+      const finalSerial = String(replaced_serial_number || saleItemObj?.serial_number || "").trim();
+      if (finalSerial) {
+        const dupWr = await sql`
+          SELECT replacement_number FROM warranty_replacements
+          WHERE orig_sale_id = ${saleIdInt}
+            AND LOWER(TRIM(COALESCE(replaced_serial_number, ''))) = LOWER(TRIM(${finalSerial}))
+          LIMIT 1
+        `;
+        if (dupWr.length > 0) {
+          return res.status(400).json({ error: `Serial # '${finalSerial}' from Invoice #${origInvNo} already has Warranty Replacement #${dupWr[0].replacement_number}.` });
+        }
+      } else if (saleItemObj) {
+        const sumWr = await sql`
+          SELECT COALESCE(SUM(replaced_quantity), 0)::int as sum_qty
+          FROM warranty_replacements
+          WHERE orig_sale_id = ${saleIdInt}
+            AND (orig_sale_item_id = ${saleItemObj.id} OR replaced_product_id = ${prodIdInt || null})
+        `;
+        const soldQty = parseInt(saleItemObj.quantity || 1, 10) || 1;
+        if ((sumWr[0]?.sum_qty || 0) + qtyInt > soldQty) {
+          return res.status(400).json({ error: `Already initiated ${sumWr[0].sum_qty} of ${soldQty} invoiced units for warranty replacement.` });
+        }
+      }
+
+      const allowedDispositions = ["pending_service", "supplier_physical_pending", "supplier_credit_pending"];
+      const disp = allowedDispositions.includes(String(stock_disposition || "").trim())
+        ? String(stock_disposition).trim()
+        : "pending_service";
+
+      let resolvedSupId = supplier_id ? parseInt(supplier_id, 10) : (prodObj.supplier_id ? parseInt(prodObj.supplier_id, 10) : null);
+      let resolvedSupName = null;
+      if (resolvedSupId) {
+        const supRows = await sql`SELECT COALESCE(trade_name, legal_name) as sup_name FROM suppliers WHERE id = ${resolvedSupId} LIMIT 1`;
+        resolvedSupName = supRows[0]?.sup_name || null;
+      }
+
+      let supClaimMode = null;
+      let supDispatchedAt = null;
+      if (disp === "supplier_physical_pending") {
+        if (!resolvedSupId) return res.status(400).json({ error: "Select a Supplier for direct supplier physical replacement." });
+        supClaimMode = "physical_replacement";
+        supDispatchedAt = new Date();
+      } else if (disp === "supplier_credit_pending") {
+        if (!resolvedSupId) return res.status(400).json({ error: "Select a Supplier for supplier credit note replacement." });
+        supClaimMode = "credit_note";
+        supDispatchedAt = new Date();
+      }
+
+      const repNo = await getNextFamilyWarrantyReplacementNumber(sql, compId);
+      const itemTitle = prodObj.name || replaced_product_name || saleItemObj?.description || "Invoiced Product";
+      const custAddr = [saleObj.village, saleObj.mandal].filter(Boolean).join(", ");
+      const unitRate = parseFloat(saleItemObj?.rate || prodObj.selling_rate || 0) || 0;
+
+      let createdServiceJob = null;
+      let linkedJobId = null;
+      if (disp === "pending_service" && auto_create_service_job !== false) {
+        try {
+          const jobNum = await getNextFamilyServiceJobNumber(sql, compId);
+          const mechId = mechanic_id ? parseInt(mechanic_id, 10) : null;
+          const jobComplaint = `Warranty Replacement #${repNo} (Orig Inv #${origInvNo}): ${fault_reason || "Defective unit returned by customer — inspect & restore to full condition before restocking"}`;
+          const sjRes = await sql`
+            INSERT INTO service_jobs (
+              company_id, job_number, customer_id, product_id, sale_id, serial_number,
+              service_type, warranty_eligible, complaint, mechanic_id, labor_charge,
+              total_parts_cost, grand_total, paid_amount, pending_amount, payment_status,
+              status, barcode_ref
+            ) VALUES (
+              ${compId}, ${jobNum}, ${saleObj.customer_id || null}, ${prodIdInt || null}, ${saleIdInt}, ${finalSerial || null},
+              'replacement', true, ${jobComplaint}, ${mechId}, 0,
+              0, 0, 0, 0, 'paid',
+              'open', ${finalSerial || repNo}
+            )
+            RETURNING *
+          `;
+          createdServiceJob = sjRes[0] || null;
+          linkedJobId = createdServiceJob?.id || null;
+        } catch (sjErr) {
+          console.warn("Auto-create replacement service job warning:", sjErr.message);
+        }
+      }
+
+      // IMPORTANT: Never add replaced defective product into products.current_stock here.
+      // Stock is only restored once serviced by mechanic in full condition OR physical supplier replacement is received.
+      const inserted = await sql`
+        INSERT INTO warranty_replacements (
+          replacement_number, company_id, orig_sale_id, orig_sale_item_id, orig_invoice_number, orig_challan_number, orig_sale_date,
+          customer_id, customer_name, customer_phone, customer_address, customer_gstin,
+          replaced_product_id, replaced_product_name, replaced_sku, replaced_brand, replaced_model,
+          replaced_serial_number, replaced_quantity, replaced_unit_rate, fault_reason,
+          replacement_status, stock_disposition, service_job_id, mechanic_id,
+          supplier_id, supplier_name, supplier_claim_mode, supplier_claim_ref, supplier_credit_amount, supplier_dispatched_at,
+          created_by
+        ) VALUES (
+          ${repNo}, ${compId}, ${saleIdInt}, ${saleItemObj?.id || null}, ${origInvNo}, ${saleObj.challan_number || null}, ${saleObj.sale_date || null},
+          ${saleObj.customer_id || null}, ${saleObj.customer_name || 'Counter Customer'}, ${saleObj.cell_phone || null}, ${custAddr || null}, ${saleObj.customer_gstin || null},
+          ${prodIdInt || null}, ${itemTitle}, ${prodObj.sku || null}, ${prodObj.brand || null}, ${prodObj.model || null},
+          ${finalSerial || null}, ${qtyInt}, ${unitRate}, ${fault_reason || 'Warranty defect replacement initiated'},
+          'pending_billing', ${disp}, ${linkedJobId}, ${mechanic_id ? parseInt(mechanic_id, 10) : null},
+          ${resolvedSupId || null}, ${resolvedSupName}, ${supClaimMode}, ${supplier_claim_ref || null}, ${parseFloat(supplier_credit_amount || 0) || 0}, ${supDispatchedAt},
+          ${user.id}
+        )
+        RETURNING *
+      `;
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        roles: ["storeadmin", "service", "sales", "inventory"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "services",
+        category: "warranty_replacement_initiated",
+        icon: "🔄",
+        title: `Warranty Replacement #${repNo} Initiated`,
+        message: `${qtyInt}x ${itemTitle}${finalSerial ? ` (S/N: ${finalSerial})` : ""} from Inv #${origInvNo}. Held out of stock (${disp.replace(/_/g, " ")}).`,
+        targetRoute: "svc_replacement",
+        referenceType: "warranty_replacements",
+        referenceId: inserted[0]?.id
+      });
+
+      return res.status(200).json({
+        success: true,
+        replacement: inserted[0],
+        service_job: createdServiceJob,
+        message: `Warranty Replacement #${repNo} initiated! Defective item quarantined (NOT added to sellable stock yet).`
+      });
+    }
+
+    else if (action === "warranty-replacement-update-disposition") {
+      const { id, mode, supplier_id, supplier_claim_ref, supplier_credit_amount, mechanic_id, notes } = req.body || {};
+      const wrId = parseInt(id, 10);
+      if (!wrId) return res.status(400).json({ error: "Replacement ID required" });
+
+      const existingRows = await sql`SELECT * FROM warranty_replacements WHERE id = ${wrId} LIMIT 1`;
+      if (existingRows.length === 0) return res.status(404).json({ error: "Warranty replacement record not found" });
+      const wr = existingRows[0];
+
+      if (["serviced_restocked", "supplier_physical_received", "supplier_credit_settled"].includes(wr.stock_disposition)) {
+        return res.status(400).json({ error: `Stock disposition is already finalized (${wr.stock_disposition}).` });
+      }
+
+      if (mode === "supplier_physical" || mode === "supplier_credit") {
+        const supId = parseInt(supplier_id, 10);
+        if (!supId) return res.status(400).json({ error: "Supplier selection is required for direct supplier replacement." });
+        const supRows = await sql`SELECT COALESCE(trade_name, legal_name) as sup_name FROM suppliers WHERE id = ${supId} LIMIT 1`;
+        const supName = supRows[0]?.sup_name || "Supplier";
+        const nextDisp = mode === "supplier_physical" ? "supplier_physical_pending" : "supplier_credit_pending";
+        const claimMode = mode === "supplier_physical" ? "physical_replacement" : "credit_note";
+        const creditAmt = mode === "supplier_credit" ? (parseFloat(supplier_credit_amount || 0) || 0) : 0;
+
+        const updated = await sql`
+          UPDATE warranty_replacements SET
+            stock_disposition = ${nextDisp},
+            supplier_id = ${supId},
+            supplier_name = ${supName},
+            supplier_claim_mode = ${claimMode},
+            supplier_claim_ref = ${supplier_claim_ref || wr.supplier_claim_ref || null},
+            supplier_credit_amount = ${creditAmt},
+            supplier_dispatched_at = COALESCE(supplier_dispatched_at, NOW()),
+            mechanic_service_notes = COALESCE(${notes || null}, mechanic_service_notes)
+          WHERE id = ${wrId}
+          RETURNING *
+        `;
+        return res.status(200).json({
+          success: true,
+          replacement: updated[0],
+          message: mode === "supplier_physical"
+            ? `Direct supplier physical replacement initiated with ${supName}. Stock stays quarantined until replacement unit arrives.`
+            : `Direct supplier credit note claim raised with ${supName}.`
+        });
+      } else if (mode === "pending_service") {
+        const mechId = mechanic_id ? parseInt(mechanic_id, 10) : wr.mechanic_id;
+        const updated = await sql`
+          UPDATE warranty_replacements SET
+            stock_disposition = 'pending_service',
+            mechanic_id = ${mechId || null},
+            mechanic_service_notes = COALESCE(${notes || null}, mechanic_service_notes)
+          WHERE id = ${wrId}
+          RETURNING *
+        `;
+        return res.status(200).json({
+          success: true,
+          replacement: updated[0],
+          message: "Defective unit assigned to mechanic inspection / service queue."
+        });
+      } else {
+        return res.status(400).json({ error: "Invalid disposition mode" });
+      }
+    }
+
+    else if (action === "warranty-replacement-resolve-stock") {
+      const { id, resolution, condition_verified, mechanic_id, mechanic_service_notes, supplier_claim_ref, supplier_credit_amount } = req.body || {};
+      const wrId = parseInt(id, 10);
+      if (!wrId) return res.status(400).json({ error: "Replacement ID required" });
+
+      const existingRows = await sql`SELECT * FROM warranty_replacements WHERE id = ${wrId} LIMIT 1`;
+      if (existingRows.length === 0) return res.status(404).json({ error: "Warranty replacement record not found" });
+      const wr = existingRows[0];
+
+      if (["serviced_restocked", "supplier_physical_received", "supplier_credit_settled"].includes(wr.stock_disposition)) {
+        return res.status(400).json({ error: `Stock disposition already completed (${wr.stock_disposition}). Cannot restock twice.` });
+      }
+
+      const qty = Math.max(1, parseInt(wr.replaced_quantity || 1, 10) || 1);
+      const prodId = wr.replaced_product_id ? parseInt(wr.replaced_product_id, 10) : null;
+
+      if (resolution === "mechanic_serviced_restock") {
+        if (condition_verified !== true) {
+          return res.status(400).json({ error: "Mechanic must verify full working condition before adding product back to inventory stock." });
+        }
+        const mechId = mechanic_id ? parseInt(mechanic_id, 10) : wr.mechanic_id;
+        let mechName = "Mechanic";
+        if (mechId) {
+          const mRows = await sql`SELECT name FROM mechanics WHERE id = ${mechId} LIMIT 1`;
+          if (mRows[0]?.name) mechName = mRows[0].name;
+        }
+        const svcNotes = mechanic_service_notes || "Serviced by mechanic and verified in full working condition.";
+
+        if (prodId) {
+          await sql`UPDATE products SET current_stock = current_stock + ${qty} WHERE id = ${prodId}`;
+          try {
+            await sql`
+              INSERT INTO inventory_transactions (company_id, product_id, transaction_type, quantity, reference_type, reference_id, performed_by, notes)
+              VALUES (${wr.company_id}, ${prodId}, 'in', ${qty}, 'warranty_replacement_service', ${wrId}, ${user.id}, ${`Warranty Replacement #${wr.replacement_number} serviced by ${mechName} (Full Condition): ${svcNotes}`})
+            `;
+          } catch (_) {}
+        }
+
+        if (wr.service_job_id) {
+          try {
+            await sql`
+              UPDATE service_jobs SET
+                mechanic_id = COALESCE(${mechId || null}, mechanic_id),
+                diagnosis = ${svcNotes},
+                status = 'repaired',
+                closed_at = NOW()
+              WHERE id = ${wr.service_job_id}
+            `;
+          } catch (_) {}
+        }
+
+        const updated = await sql`
+          UPDATE warranty_replacements SET
+            stock_disposition = 'serviced_restocked',
+            mechanic_id = COALESCE(${mechId || null}, mechanic_id),
+            mechanic_service_notes = ${svcNotes},
+            serviced_restocked_at = NOW(),
+            restocked_qty = ${prodId ? qty : 0}
+          WHERE id = ${wrId}
+          RETURNING *
+        `;
+        return res.status(200).json({
+          success: true,
+          replacement: updated[0],
+          message: prodId
+            ? `Verified serviced in full condition by ${mechName}! +${qty} unit(s) added back to inventory stock.`
+            : `Verified serviced in full condition by ${mechName}!`
+        });
+      } else if (resolution === "supplier_physical_received") {
+        if (prodId) {
+          await sql`UPDATE products SET current_stock = current_stock + ${qty} WHERE id = ${prodId}`;
+          try {
+            await sql`
+              INSERT INTO inventory_transactions (company_id, product_id, transaction_type, quantity, reference_type, reference_id, performed_by, notes)
+              VALUES (${wr.company_id}, ${prodId}, 'in', ${qty}, 'warranty_replacement_supplier', ${wrId}, ${user.id}, ${`Physical replacement unit received from ${wr.supplier_name || 'Supplier'} for #${wr.replacement_number}${supplier_claim_ref ? ' (Ref: ' + supplier_claim_ref + ')' : ''}`})
+            `;
+          } catch (_) {}
+        }
+
+        const updated = await sql`
+          UPDATE warranty_replacements SET
+            stock_disposition = 'supplier_physical_received',
+            supplier_claim_mode = 'physical_replacement',
+            supplier_claim_ref = COALESCE(${supplier_claim_ref || null}, supplier_claim_ref),
+            supplier_resolved_at = NOW(),
+            restocked_qty = ${prodId ? qty : 0}
+          WHERE id = ${wrId}
+          RETURNING *
+        `;
+        return res.status(200).json({
+          success: true,
+          replacement: updated[0],
+          message: prodId
+            ? `Supplier replacement unit received from ${wr.supplier_name || 'Supplier'} and +${qty} unit(s) added to inventory!`
+            : `Supplier physical replacement received!`
+        });
+      } else if (resolution === "supplier_credit_settled") {
+        const creditAmt = parseFloat(supplier_credit_amount !== undefined ? supplier_credit_amount : wr.supplier_credit_amount || 0) || 0;
+        if (wr.supplier_id && creditAmt > 0) {
+          try {
+            await sql`
+              INSERT INTO entity_ledger (
+                company_id, entity_type, entity_id, post_date, document_no, entry_type,
+                narration, debit, credit, payment_mode, reference_id, created_by
+              ) VALUES (
+                ${wr.company_id}, 'supplier', ${wr.supplier_id}, CURRENT_DATE, ${supplier_claim_ref || wr.supplier_claim_ref || wr.replacement_number}, 'warranty_credit',
+                ${`Warranty Replacement Credit Note for #${wr.replacement_number} (${wr.replaced_product_name || 'Item'})`}, 0, ${creditAmt}, 'credit_note', ${wrId}, ${user.id}
+              )
+            `;
+          } catch (_) {}
+        }
+
+        const updated = await sql`
+          UPDATE warranty_replacements SET
+            stock_disposition = 'supplier_credit_settled',
+            supplier_claim_mode = 'credit_note',
+            supplier_claim_ref = COALESCE(${supplier_claim_ref || null}, supplier_claim_ref),
+            supplier_credit_amount = ${creditAmt},
+            supplier_resolved_at = NOW(),
+            restocked_qty = 0
+          WHERE id = ${wrId}
+          RETURNING *
+        `;
+        return res.status(200).json({
+          success: true,
+          replacement: updated[0],
+          message: `Supplier credit note settled (₹${creditAmt.toFixed(2)}). Replaced item NOT added to sellable inventory.`
+        });
+      } else {
+        return res.status(400).json({ error: "Invalid stock resolution type" });
+      }
     }
 
     else {

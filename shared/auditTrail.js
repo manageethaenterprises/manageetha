@@ -80,7 +80,8 @@ const MODULE_AUDIT_TABLES = {
     "service_jobs",
     "service_parts",
     "service_payments",
-    "mechanics"
+    "mechanics",
+    "warranty_replacements"
   ],
   marketing: [
     "email_campaigns",

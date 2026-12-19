@@ -2348,6 +2348,103 @@ function renderPage3ReturnAttachment(sale, returns = [], companyObj = {}) {
   `;
 }
 
+// ── Helper: Extract Warranty Replacement Line & Records from Sale / Receipt ──
+function extractWarrantyReplacementMeta(record) {
+  if (!record) return { wrList: [], warrantySubLine: '' };
+  let wrList = Array.isArray(record.warranty_replacements) ? record.warranty_replacements.filter(Boolean) : [];
+  let metaObj = record.custom_meta_json || null;
+  if (typeof metaObj === 'string') {
+    try { metaObj = JSON.parse(metaObj); } catch (_) { metaObj = null; }
+  }
+  const metaWr = metaObj && metaObj.warranty_replacement ? metaObj.warranty_replacement : null;
+  if (wrList.length === 0 && metaWr) wrList = [metaWr];
+
+  let warrantySubLine = '';
+  if (wrList.length > 0) {
+    const w = wrList[0];
+    const prod = w.replaced_product_name || w.orig_product_name || 'Replaced Item';
+    const sn = w.replaced_serial_number || w.orig_serial_number || '';
+    const origInv = w.orig_invoice_number || '';
+    const repNo = w.replacement_number || w.replacement_no || '';
+    warrantySubLine = `Warranty Replacement: Replaced ${prod}${sn ? ` (S/N: ${sn})` : ''}${origInv ? ` [Orig Inv #${origInv}]` : ''}${repNo ? ` (${repNo})` : ''}`;
+  } else if (record.terms_conditions && /warranty replacement\s*:/i.test(String(record.terms_conditions))) {
+    const m = String(record.terms_conditions).split(/\r?\n/).find(l => /warranty replacement\s*:/i.test(l));
+    if (m) warrantySubLine = m.trim();
+  } else if (String(record.payment_mode || '').toLowerCase() === 'warranty_replacement') {
+    warrantySubLine = 'Warranty Replacement: Unit replaced under warranty coverage.';
+  }
+  return { wrList, warrantySubLine };
+}
+
+function formatSaleTermsWithWarranty(baseTerms, warrantySubLine, fallbackText) {
+  let out = String(baseTerms || '').trim() || String(fallbackText || '').trim();
+  if (warrantySubLine && !/warranty replacement\s*:\s*(replaced|unit replaced)/i.test(out)) {
+    out = out ? `${out}\n${warrantySubLine}` : warrantySubLine;
+  }
+  return out;
+}
+
+// ── Helper: Render Page 3 Warranty Replacement Attachment Voucher ──
+function renderPage3WarrantyReplacementAttachment(sale, wrList = [], companyObj = {}) {
+  if (!wrList || wrList.length === 0) return '';
+  const compName = sale.company_name || companyObj.name || 'MANASWINI ENTERPRISES';
+  const compAddr = sale.company_address || companyObj.address || 'Ramachandrapuram, AP';
+  const compGstin = sale.company_gstin || companyObj.gstin || '';
+  const compPhone = sale.company_phone || companyObj.phone || '';
+  const custName = sale.customer_name || sale.cust_name || 'Counter Customer';
+  const custPhone = sale.cell_phone || sale.cust_phone || '—';
+
+  const rowsHtml = wrList.map((w, idx) => `
+    <tr>
+      <td style="padding:6px;border:1px solid #cbd5e1;text-align:center;">${idx + 1}</td>
+      <td style="padding:6px;border:1px solid #cbd5e1;font-family:monospace;font-weight:800;color:#4f46e5;">${esc(w.replacement_number || ('WRP-' + (w.id || (idx + 1))))}</td>
+      <td style="padding:6px;border:1px solid #cbd5e1;font-weight:700;">${esc(w.replaced_product_name || 'Invoiced Product')}${w.replaced_sku ? `<div style="font-size:9.5px;color:#64748b;">SKU: ${esc(w.replaced_sku)}</div>` : ''}</td>
+      <td style="padding:6px;border:1px solid #cbd5e1;font-family:monospace;font-weight:800;">${esc(w.replaced_serial_number || '—')}</td>
+      <td style="padding:6px;border:1px solid #cbd5e1;">Inv #${esc(w.orig_invoice_number || '—')}</td>
+      <td style="padding:6px;border:1px solid #cbd5e1;">${esc(w.fault_reason || 'Warranty Replacement')}</td>
+    </tr>
+  `).join('');
+
+  return `
+    <div class="page-break"></div>
+    <div style="border:1.5px solid #4f46e5;border-radius:8px;padding:14px;background:#fff;font-family:Arial,Helvetica,sans-serif;page-break-inside:avoid;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px;">
+        <div>
+          <div style="font-size:15px;font-weight:800;color:#0f172a;">${esc(compName)}</div>
+          <div style="font-size:10px;color:#475569;">${esc(compAddr)} ${compGstin ? `| GSTIN: ${esc(compGstin)}` : ''} ${compPhone ? `| Ph: ${esc(compPhone)}` : ''}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:12px;font-weight:800;color:#4f46e5;">WARRANTY REPLACEMENT ATTACHMENT</div>
+          <div style="font-size:10px;color:#334155;">Linked Invoice/DC: <b>${esc(sale.invoice_number || ('DC #' + (sale.challan_number || sale.id)))}</b></div>
+        </div>
+      </div>
+      <div style="font-size:11px;margin-bottom:8px;">
+        <strong>Customer:</strong> ${esc(custName)} &nbsp;|&nbsp; <strong>Phone:</strong> ${esc(custPhone)}
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:10.5px;margin-bottom:10px;">
+        <thead>
+          <tr style="background:#1e293b;color:#fff;">
+            <th style="padding:6px;border:1px solid #334155;">#</th>
+            <th style="padding:6px;border:1px solid #334155;">Claim Ref</th>
+            <th style="padding:6px;border:1px solid #334155;">Replaced Defective Item</th>
+            <th style="padding:6px;border:1px solid #334155;">Replaced Serial No</th>
+            <th style="padding:6px;border:1px solid #334155;">Original Invoice</th>
+            <th style="padding:6px;border:1px solid #334155;">Reason</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="font-size:9.5px;color:#334155;background:#f8fafc;border:1px dashed #94a3b8;padding:6px 8px;border-radius:4px;">
+        <strong>Quarantine Notice:</strong> The replaced defective item(s) listed above are quarantined out of sellable stock until verified in full working condition by an authorized mechanic or physically replaced by the supplier.
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-top:28px;font-size:10.5px;font-weight:700;">
+        <div style="border-top:1px solid #000;width:190px;padding-top:4px;text-align:center;">Customer Signature</div>
+        <div style="border-top:1px solid #000;width:200px;padding-top:4px;text-align:center;">For ${esc(compName)} (Authorized Signatory)</div>
+      </div>
+    </div>
+  `;
+}
+
 // ── Helper: Standalone Pure JS 1D Barcode SVG Generator (Code 39 High Contrast Compact) ──
 window.generateBarcodeSVG = function (text, height = 36, showText = true, textColor = '#dc2626') {
   if (!text) return '';
@@ -2819,6 +2916,7 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
   const compList = (window.currentCompanies && window.currentCompanies.length > 0) ? window.currentCompanies : (typeof currentCompanies !== 'undefined' ? currentCompanies : []);
   const matchedComp = compMeta?.matchedComp || compList.find(c => c.id == compIdToFind) || compList[0] || {};
   const returnsList = (returns && returns.length > 0) ? returns : (sale.returns || []);
+  const wrMeta = extractWarrantyReplacementMeta(sale);
   const websiteUrl = compMeta?.websiteUrl || matchedComp.website || sale.company_website || sale.website || 'https://manageetha.in';
 
   const compName = compMeta?.compName || matchedComp.name || sale.company_name || 'Business ERP';
@@ -3038,7 +3136,7 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
             <td style="width:50%;">
               <table style="width:100%;font-size:10px;border-collapse:collapse;" cellPadding="1">
                 <tr><td>Invoice No.<br><b>${esc(invRefStr)}</b></td><td>Dated<br><b>${invDateDisplay}</b></td></tr>
-                <tr><td>Delivery Note<br><b>${esc(sale.delivery_note || (sale.challan_number && String(sale.challan_number).toLowerCase() !== 'null' ? 'DC #' + sale.challan_number : '—'))}</b></td><td>Mode/Terms of Payment<br><b>${esc(String(sale.payment_mode || 'CASH').toUpperCase())}</b></td></tr>
+                <tr><td>Delivery Note<br><b>${esc(sale.delivery_note || (sale.challan_number && String(sale.challan_number).toLowerCase() !== 'null' ? 'DC #' + sale.challan_number : '—'))}</b></td><td>Mode/Terms of Payment<br><b>${esc(String(sale.payment_mode || 'CASH').toUpperCase())}</b>${wrMeta.warrantySubLine ? `<div style="font-size:8.5px;font-weight:700;color:#4f46e5;margin-top:1px;">${esc(wrMeta.warrantySubLine)}</div>` : ''}</td></tr>
                 <tr><td>Reference No. & Date<br><b>${esc(sale.utr_number || sale.cheque_dd_no || '—')}</b></td><td>Lead Generated By<br><b>${esc(sale.lead_generated_by || '—')}</b></td></tr>
                 <tr><td>Transport Vehicle No.<br><b>${esc(sale.motor_vehicle_no || sale.transporter_vehicle_no || '—')}</b></td><td>Dispatched By/Through<br><b>${esc(sale.dispatched_through || sale.transporter_name || 'Direct')}</b></td></tr>
                 <tr><td>Destination<br><b>${esc(sale.destination || [village, mandal].filter(v => v && v !== '—').join(', ') || '—')}</b></td><td>Delivery Note Date<br><b>${sale.delivery_note_date ? formatDate(sale.delivery_note_date) : (sale.challan_number ? formatDate(sale.sale_date) : '—')}</b></td></tr>
@@ -3189,7 +3287,7 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
             </div>
 
             <div style="margin-top:4px;font-weight:bold;text-decoration:underline;font-size:9.5px;">Terms & Conditions:</div>
-            <div style="white-space:pre-line;font-size:8.5px;color:#333;margin-top:1px;line-height:1.2;">${esc(sale.terms_conditions || '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.')}</div>
+            <div style="white-space:pre-line;font-size:8.5px;color:#333;margin-top:1px;line-height:1.2;">${esc(formatSaleTermsWithWarranty(sale.terms_conditions, wrMeta.warrantySubLine, '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.'))}</div>
           </div>
 
           <!-- RIGHT BOX: QR CODE & SIGNATURES -->
@@ -3324,6 +3422,7 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
       ${renderSingleInvoice('CUSTOMER COPY', false)}
 
       ${returnsList.length > 0 ? renderPage3ReturnAttachment(sale, returnsList, matchedComp) : ''}
+      ${wrMeta.wrList.length > 0 ? renderPage3WarrantyReplacementAttachment(sale, wrMeta.wrList, matchedComp) : ''}
     </body>
     </html>
   `;
@@ -4781,6 +4880,7 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
 
   const supplyType = sale.supply_type || 'Direct Sale';
   const payMode = (sale.payment_mode || 'cash').toLowerCase();
+  const dcWrMeta = extractWarrantyReplacementMeta(sale);
   const rawDcNo = sale.challan_number || sale.id;
   const dcRefStr = String(rawDcNo).toUpperCase().startsWith('DC') ? String(rawDcNo) : `DC-${rawDcNo}`;
 
@@ -4905,7 +5005,9 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
                 <div><span class="chk-box">${payMode === 'cash' ? '✓' : ''}</span>Cash</div>
                 <div><span class="chk-box">${payMode === 'finance' ? '✓' : ''}</span>Finance</div>
                 <div><span class="chk-box">${payMode === 'credit' ? '✓' : ''}</span>Credit</div>
+                <div><span class="chk-box">${(payMode === 'warranty_replacement' || Boolean(dcWrMeta.warrantySubLine)) ? '✓' : ''}</span>Warranty Rep.</div>
               </div>
+              ${dcWrMeta.warrantySubLine ? `<div style="font-size:9.5px;font-weight:700;color:#4f46e5;margin-top:3px;background:#eef2ff;padding:3px 6px;border-radius:4px;border:1px solid #c7d2fe;">${esc(dcWrMeta.warrantySubLine)}</div>` : ''}
 
               <div class="info-row" style="margin-top:4px;"><span class="info-label">Transporter Name :</span><span class="info-val">${esc(sale.transporter_name || '—')}</span></div>
               <div class="info-row"><span class="info-label">Vehicle No :</span><span class="info-val">${esc(sale.transporter_vehicle_no || '—')}</span></div>
@@ -4980,7 +5082,7 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
 
         <div style="border:1px solid #cbd5e1;padding:6px 8px;background:#f8fafc;margin-bottom:8px;font-size:10px;color:#1e293b;">
           <div style="font-weight:bold;color:#15803d;text-decoration:underline;margin-bottom:2px;">Company Terms &amp; Notes:</div>
-          <div style="white-space:pre-line;line-height:1.3;">${esc(sale.terms_conditions || '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.')}</div>
+          <div style="white-space:pre-line;line-height:1.3;">${esc(formatSaleTermsWithWarranty(sale.terms_conditions, dcWrMeta.warrantySubLine, '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.'))}</div>
         </div>
 
         <!-- FOOTER & BANK DETAILS -->
@@ -5078,6 +5180,7 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
       ${renderSingleDC('CUSTOMER COPY', false)}
 
       ${returnsList.length > 0 ? renderPage3ReturnAttachment(sale, returnsList, matchedComp) : ''}
+      ${dcWrMeta.wrList.length > 0 ? renderPage3WarrantyReplacementAttachment(sale, dcWrMeta.wrList, matchedComp) : ''}
     </body>
     </html>
   `;
@@ -6000,6 +6103,21 @@ async function loadSalesPOSSubTab() {
   const todayDisplayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric" });
 
   subContent.innerHTML = `
+    <div id="posWarrantyBanner" style="display:none;background:linear-gradient(135deg, rgba(79,70,229,0.12), rgba(16,185,129,0.08));border:2px solid rgba(79,70,229,0.45);border-radius:12px;padding:12px 16px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <div style="font-size:13.5px;font-weight:800;color:#4f46e5;">🔄 Warranty Replacement Billing Mode Active — Claim <span id="posWrClaimBadge" style="font-family:monospace;">—</span></div>
+          <div id="posWrClaimMeta" style="font-size:12px;color:var(--text1);margin-top:3px;">Select the new replacement product below to bill against this warranty claim.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;cursor:pointer;background:var(--bg-primary);padding:5px 10px;border-radius:8px;border:1px solid var(--border);">
+            <input type="checkbox" id="posWrDirectInvChk" checked /> Generate Tax Invoice Immediately
+          </label>
+          <button type="button" id="posWrZeroBtn" class="btn btn-sm btn-success" style="font-weight:800;">🆓 Set Free Replacement (₹0.00)</button>
+          <button type="button" id="posWrCancelBtn" class="btn btn-sm btn-outline-danger">✖️ Unlink Claim</button>
+        </div>
+      </div>
+    </div>
     <form id="posCheckoutForm" class="pos-vyapar-sheet">
       <!-- 1. TOP PARTY & INVOICE HEADER (VYAPAR-STYLE SPLIT) -->
       <div class="pos-top-grid">
@@ -6307,6 +6425,7 @@ async function loadSalesPOSSubTab() {
                 <option value="finance">🏢 Finance (Bajaj / TVS)</option>
                 <option value="credit">📑 Credit (Advance + Company Credit)</option>
                 <option value="split" style="font-weight:700;color:#7c3aed;">⚡ Split / Multi-Mode (Cash + UPI + Bank)</option>
+                <option value="warranty_replacement" style="font-weight:700;color:#4f46e5;">🔄 Warranty Replacement</option>
               </select>
             </div>
             <button type="button" id="posToggleSplitBtn" class="btn btn-sm" style="height:38px;background:#ede9fe;color:#6d28d9;border:1.5px solid #a78bfa;font-weight:800;border-radius:8px;padding:0 12px;cursor:pointer;white-space:nowrap;" title="Split bill across multiple payment modes">
@@ -6493,6 +6612,22 @@ async function loadSalesPOSSubTab() {
   let financersList = [];
   let customersList = [];
   let isSplitPayActive = false;
+  let activeWarrantyClaim = null;
+  try {
+    const rawWr = window.erpWarrantyBillingPrefill || sessionStorage.getItem("erp_warranty_replacement_prefill");
+    if (rawWr) {
+      activeWarrantyClaim = (typeof rawWr === "string") ? JSON.parse(rawWr) : rawWr;
+    }
+  } catch (_) { activeWarrantyClaim = null; }
+
+  function buildWarrantyTermLine(claim) {
+    if (!claim) return "";
+    const pName = claim.replaced_product_name || "Replaced Product";
+    const sn = claim.replaced_serial_number ? ` (S/N: ${claim.replaced_serial_number})` : "";
+    const orig = claim.orig_invoice_number ? ` against Inv #${claim.orig_invoice_number}` : "";
+    const repNo = claim.replacement_number ? ` [Claim ${claim.replacement_number}]` : "";
+    return `Warranty Replacement: Replaced ${pName}${sn}${orig}${repNo}`;
+  }
   let splitRowsData = [
     { mode: 'cash', amount: 0, ref: '' },
     { mode: 'upi', amount: 0, ref: '' }
@@ -6615,12 +6750,23 @@ async function loadSalesPOSSubTab() {
     if (badgeEl) badgeEl.textContent = String(mode).toUpperCase();
     const termsEl = document.getElementById("posTermsConditions");
     if (!termsEl) return;
-    if (!forceOverwrite && termsEl.dataset.userEdited === "true" && termsEl.value.trim() !== "") return;
+    const wrLine = buildWarrantyTermLine(activeWarrantyClaim);
+
+    if (!forceOverwrite && termsEl.dataset.userEdited === "true" && termsEl.value.trim() !== "") {
+      if (wrLine && !/warranty replacement\s*:\s*replaced/i.test(termsEl.value)) {
+        termsEl.value = `${termsEl.value.trim()}\n${wrLine}`;
+      }
+      return;
+    }
 
     const configured = (typeof window.resolveModePaymentTermText === "function" && posCompanyTermsBundle)
       ? window.resolveModePaymentTermText(posCompanyTermsBundle, mode)
       : "";
-    termsEl.value = configured || `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${String(mode).toUpperCase()}.\n3. Warranty as per manufacturer norms.`;
+    let baseText = configured || `1. All goods supplied in good working condition.\n2. Payment terms as agreed upon under ${String(mode).toUpperCase()}.\n3. Warranty as per manufacturer norms.`;
+    if (wrLine && !/warranty replacement\s*:\s*replaced/i.test(baseText)) {
+      baseText = `${baseText}\n${wrLine}`;
+    }
+    termsEl.value = baseText;
     if (forceOverwrite) termsEl.dataset.userEdited = "false";
   }
 
@@ -7435,7 +7581,8 @@ async function loadSalesPOSSubTab() {
       const rate = parseFloat(p.selling_rate || 0);
       const stock = parseInt(p.current_stock, 10) || 0;
       const isOutOfStock = stock <= 0;
-      const isZeroPrice = rate <= 0;
+      const isWrOverride = Boolean(activeWarrantyClaim || (document.getElementById("posPayMode")?.value === "warranty_replacement"));
+      const isZeroPrice = !isWrOverride && rate <= 0;
       const isDisabled = isOutOfStock || isZeroPrice;
       const modelStr = p.model ? ` [${p.model}]` : '';
 
@@ -7525,7 +7672,8 @@ async function loadSalesPOSSubTab() {
       if (!prod) return;
 
       const rate = parseFloat(prod.selling_rate || 0);
-      if (rate <= 0) {
+      const isWrOverride = Boolean(activeWarrantyClaim || (document.getElementById("posPayMode")?.value === "warranty_replacement"));
+      if (rate <= 0 && !isWrOverride) {
         showToast(`Skipped "${prod.name}": Selling price is not set (₹0.00).`, "warning");
         return;
       }
@@ -7914,14 +8062,17 @@ async function loadSalesPOSSubTab() {
     if (grandInp && !grandInp.dataset.listenerAttached) {
       grandInp.dataset.listenerAttached = "true";
       grandInp.addEventListener("input", () => {
-        grandInp.dataset.userOverridden = (grandInp.value.trim() !== "" && parseFloat(grandInp.value) > 0) ? "true" : "false";
+        const valNum = parseFloat(grandInp.value);
+        const allowZeroWr = Boolean(activeWarrantyClaim || (document.getElementById("posPayMode")?.value === "warranty_replacement"));
+        grandInp.dataset.userOverridden = (grandInp.value.trim() !== "" && !isNaN(valNum) && (valNum > 0 || (valNum === 0 && allowZeroWr))) ? "true" : "false";
         if (roundOffChk) roundOffChk.checked = false;
         updateCartUI();
       });
     }
 
     let targetGrand = standardGrand;
-    const isGrandOverridden = grandInp && grandInp.dataset.userOverridden === "true" && grandInp.value.trim() !== "" && parseFloat(grandInp.value) > 0;
+    const allowZeroWrOverride = Boolean(activeWarrantyClaim || (document.getElementById("posPayMode")?.value === "warranty_replacement"));
+    const isGrandOverridden = grandInp && grandInp.dataset.userOverridden === "true" && grandInp.value.trim() !== "" && !isNaN(parseFloat(grandInp.value)) && (parseFloat(grandInp.value) > 0 || (parseFloat(grandInp.value) === 0 && allowZeroWrOverride));
     if (isGrandOverridden) {
       targetGrand = parseFloat(grandInp.value);
     } else if (roundOffChk && roundOffChk.checked && standardGrand > 0) {
@@ -8157,7 +8308,9 @@ async function loadSalesPOSSubTab() {
     // Minimum Cost Validation & Submit Control
     const noticeEl = document.getElementById("posMinCostNotice");
     const submitBtn = document.getElementById("posSubmitBtn");
-    const isLoss = finalGrand > 0 && (finalGrand < (totalMinCost - 0.01));
+    const curPayModeVal = document.getElementById("posPayMode")?.value || "cash";
+    const isWarrantyModeActive = Boolean(activeWarrantyClaim || curPayModeVal === "warranty_replacement");
+    const isLoss = !isWarrantyModeActive && finalGrand > 0 && (finalGrand < (totalMinCost - 0.01));
 
     const currentUserObj = (typeof getUser === "function" ? getUser() : null) || (typeof currentUser !== "undefined" && currentUser ? currentUser : null) || JSON.parse(localStorage.getItem("erp_user") || "{}");
     const isSuperAdminUser = Boolean(currentUserObj && (currentUserObj.role === "superadmin" || currentUserObj.username === "superadmin"));
@@ -8201,7 +8354,13 @@ async function loadSalesPOSSubTab() {
       }
     } else {
       if (noticeEl) {
-        if (grandInp && grandInp.dataset.userOverridden === "true" && Math.abs(finalGrand - standardGrand) > 0.01) {
+        if (isWarrantyModeActive && cart.length > 0) {
+          noticeEl.style.display = "block";
+          noticeEl.style.background = "#eef2ff";
+          noticeEl.style.color = "#3730a3";
+          noticeEl.style.border = "1px solid #c7d2fe";
+          noticeEl.innerHTML = `🔄 <strong>Warranty Replacement Mode:</strong> Bill at ₹0.00 (Free Swap) OR enter customer upgrade difference amount (${formatCurrency(finalGrand)}). Minimum cost lock waived for Warranty Replacement.`;
+        } else if (grandInp && grandInp.dataset.userOverridden === "true" && Math.abs(finalGrand - standardGrand) > 0.01) {
           noticeEl.style.display = "block";
           noticeEl.style.background = "#f0fdf4";
           noticeEl.style.color = "#166534";
@@ -9412,15 +9571,16 @@ async function loadSalesPOSSubTab() {
     const calculatedGrand = Math.round((netTaxableVal + netGstVal) * 100) / 100;
 
     const grandInp = document.getElementById("posGrandTotalInput");
-    const enteredGrand = (grandInp && grandInp.dataset.userOverridden === "true" && parseFloat(grandInp.value || 0) > 0)
+    const isWrCheckout = Boolean(activeWarrantyClaim || payMode === "warranty_replacement");
+    const enteredGrand = (grandInp && grandInp.dataset.userOverridden === "true" && grandInp.value.trim() !== "" && !isNaN(parseFloat(grandInp.value)) && (parseFloat(grandInp.value) > 0 || (parseFloat(grandInp.value) === 0 && isWrCheckout)))
       ? parseFloat(grandInp.value)
       : calculatedGrand;
 
-    // Minimum Cost Protection Validation: Allow Superadmin override for damaged/slow-running stock loss sales
+    // Minimum Cost Protection Validation: Allow Superadmin override for damaged/slow-running stock loss sales (bypassed for Warranty Replacements)
     const currentUserObj = (typeof getUser === "function" ? getUser() : null) || (typeof currentUser !== "undefined" && currentUser ? currentUser : null) || JSON.parse(localStorage.getItem("erp_user") || "{}");
     const isSuperAdminUser = Boolean(currentUserObj && (currentUserObj.role === "superadmin" || currentUserObj.username === "superadmin"));
 
-    if (enteredGrand < totalMinCost - 0.01) {
+    if (!isWrCheckout && enteredGrand < totalMinCost - 0.01) {
       if (!isSuperAdminUser) {
         return showToast(`🚫 Cannot complete sale! Entered billing amount (${formatCurrency(enteredGrand)}) is less than minimum cost price (${formatCurrency(totalMinCost)} = Purchase Rate Incl Tax + Transport Expenses). Sale blocked to prevent company loss! Only Superadmin is authorized to override.`, "error");
       } else {
@@ -9453,7 +9613,8 @@ async function loadSalesPOSSubTab() {
 
     const party_type = document.getElementById("posPartyType")?.value || "customer";
     const isCounterParty = (party_type === "counter");
-    const shouldGenerateTaxInvoice = isCounterParty;
+    const wrDirectInvChk = document.getElementById("posWrDirectInvChk");
+    const shouldGenerateTaxInvoice = isCounterParty || Boolean(activeWarrantyClaim && (!wrDirectInvChk || wrDirectInvChk.checked));
     const shouldGenerateDc = false;
     const saleDateVal = new Date().toISOString().split("T")[0];
 
@@ -9539,6 +9700,8 @@ async function loadSalesPOSSubTab() {
       discount_type: discType,
       discount_value: discInpVal,
       terms_conditions: (document.getElementById("posTermsConditions")?.value || "").trim() || null,
+      warranty_replacement_id: activeWarrantyClaim ? activeWarrantyClaim.id : null,
+      warranty_replacement_info: activeWarrantyClaim ? activeWarrantyClaim : null,
       vip_perk_notes: document.getElementById("posVipGiftSelect")?.value || null,
       warranty_term: isCounterParty ? "no_warranty" : (document.getElementById("posWarrantyTerm")?.value || "1_year"),
       transporter_name: (document.getElementById("posTransName")?.value || "").trim() || null,
@@ -9617,6 +9780,9 @@ async function loadSalesPOSSubTab() {
               sale_pending_amount: (dDetails.success ? dDetails.sale : data.sale).pending_amount
             };
             printPaymentReceipt(printPayload);
+          } else if ((detailSale?.warranty_replacements?.length > 0 || data.warranty_replacement) && typeof window.printWarrantyReplacementReceipt === "function") {
+            const wrForPrint = (detailSale?.warranty_replacements && detailSale.warranty_replacements[0]) || data.warranty_replacement;
+            window.printWarrantyReplacementReceipt(wrForPrint);
           } else {
             showToast(`Order #${data.sale.id} confirmed with Zero Advance! Go to Invoices tab when you wish to raise DC or Tax Invoice.`, "info");
           }
@@ -9625,6 +9791,11 @@ async function loadSalesPOSSubTab() {
         cart = [];
         activateSplitMode(false);
         splitRowsData = [];
+        activeWarrantyClaim = null;
+        window.erpWarrantyBillingPrefill = null;
+        try { sessionStorage.removeItem("erp_warranty_replacement_prefill"); } catch (_) {}
+        const wrBannerReset = document.getElementById("posWarrantyBanner");
+        if (wrBannerReset) wrBannerReset.style.display = "none";
         counterMoreExpanded = false;
         document.getElementById("posCheckoutForm").reset();
         const termsResetEl = document.getElementById("posTermsConditions");
@@ -9667,6 +9838,74 @@ async function loadSalesPOSSubTab() {
       setButtonLoading(posSubmitBtn, false);
     }
   });
+
+  if (activeWarrantyClaim) {
+    const wrBanner = document.getElementById("posWarrantyBanner");
+    const wrClaimBadge = document.getElementById("posWrClaimBadge");
+    const wrClaimMeta = document.getElementById("posWrClaimMeta");
+    if (wrBanner) wrBanner.style.display = "block";
+    if (wrClaimBadge) wrClaimBadge.textContent = `#${activeWarrantyClaim.replacement_number || activeWarrantyClaim.id}`;
+    if (wrClaimMeta) {
+      wrClaimMeta.innerHTML = `Replacing <strong>${parseInt(activeWarrantyClaim.replaced_quantity || 1, 10)}x ${esc(activeWarrantyClaim.replaced_product_name || 'Item')}</strong>${activeWarrantyClaim.replaced_serial_number ? ` (<code style="color:#4f46e5;font-weight:800;">S/N: ${esc(activeWarrantyClaim.replaced_serial_number)}</code>)` : ''} against Inv <strong>#${esc(activeWarrantyClaim.orig_invoice_number || '—')}</strong> • Stock quarantined (NOT added back yet). Select new replacement product below.`;
+    }
+
+    if (isSuper && activeWarrantyClaim.company_id) {
+      const compSelEl = document.getElementById("posCompanySelect");
+      if (compSelEl && compSelEl.querySelector(`option[value="${activeWarrantyClaim.company_id}"]`)) {
+        compSelEl.value = String(activeWarrantyClaim.company_id);
+        await refreshCustomersList();
+      }
+    }
+
+    if (partyTypeSel) {
+      partyTypeSel.value = "customer";
+      applyPartyTypeUI("customer");
+    }
+    if (document.getElementById("posCustId")) document.getElementById("posCustId").value = activeWarrantyClaim.customer_id || "";
+    if (document.getElementById("posCustName")) document.getElementById("posCustName").value = activeWarrantyClaim.customer_name || "";
+    if (document.getElementById("posCellPhone")) document.getElementById("posCellPhone").value = activeWarrantyClaim.customer_phone || "";
+    if (document.getElementById("posVillage")) document.getElementById("posVillage").value = activeWarrantyClaim.customer_address || "";
+    if (document.getElementById("posCustGstin")) document.getElementById("posCustGstin").value = activeWarrantyClaim.customer_gstin || "";
+
+    if (payModeSelect) {
+      payModeSelect.value = "warranty_replacement";
+      payModeSelect.dispatchEvent(new Event("change"));
+    }
+    await refreshPosPaymentTerms(true);
+    await refreshPosInvoicePreview();
+
+    document.getElementById("posWrZeroBtn")?.addEventListener("click", () => {
+      const gInp = document.getElementById("posGrandTotalInput");
+      if (gInp) {
+        gInp.value = "0.00";
+        gInp.dataset.userOverridden = "true";
+        updateCartUI();
+        showToast("Grand Total set to ₹0.00 (Free Warranty Replacement).", "success");
+      }
+    });
+
+    document.getElementById("posWrCancelBtn")?.addEventListener("click", () => {
+      activeWarrantyClaim = null;
+      window.erpWarrantyBillingPrefill = null;
+      try { sessionStorage.removeItem("erp_warranty_replacement_prefill"); } catch (_) {}
+      if (wrBanner) wrBanner.style.display = "none";
+      if (payModeSelect) {
+        payModeSelect.value = "cash";
+        payModeSelect.dispatchEvent(new Event("change"));
+      }
+      syncPosTermsForPaymentMode(true);
+      updateCartUI();
+      showToast("Warranty Replacement claim link removed.", "info");
+    });
+
+    setTimeout(() => {
+      const prodSearchEl = document.getElementById("posProdSearchInp");
+      if (prodSearchEl) {
+        prodSearchEl.focus();
+        prodSearchEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 250);
+  }
 }
 
 // ── Shared Item/SKU Search & Display Helpers for Sales History & Invoices ──
@@ -10986,7 +11225,13 @@ function printPaymentReceipt(r, returns = []) {
           </tr>
           <tr>
             <td><strong>Invoice / DC #:</strong> ${esc(r.invoice_number || ('DC #' + (r.challan_number || r.sale_id)))}</td>
-            <td><strong>Payment Mode:</strong> ${(r.payment_mode || 'cash').toUpperCase()}</td>
+            <td>
+              <strong>Payment Mode:</strong> ${(r.payment_mode || 'cash').toUpperCase()}
+              ${(() => {
+                const rWr = extractWarrantyReplacementMeta(r);
+                return rWr.warrantySubLine ? `<div style="font-size:10px;font-weight:700;color:#4f46e5;margin-top:2px;">${esc(rWr.warrantySubLine)}</div>` : '';
+              })()}
+            </td>
           </tr>
           <tr>
             <td><strong>Received From:</strong> ${esc(r.customer_name || 'Counter Customer')}</td>
@@ -10997,10 +11242,10 @@ function printPaymentReceipt(r, returns = []) {
           Amount Received: ₹${amt.toFixed(2)} (${numberToWordsINR(amt)})
           ${r.notes ? `<div style="font-size:12px;color:#333;font-weight:normal;margin-top:4px;">Notes: ${esc(r.notes)}</div>` : ''}
         </div>
-        ${r.terms_conditions ? `
+        ${(r.terms_conditions || extractWarrantyReplacementMeta(r).warrantySubLine) ? `
           <div style="margin-bottom:14px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;font-size:11px;color:#1e293b;">
             <div style="font-weight:bold;text-decoration:underline;margin-bottom:2px;color:#0f172a;">Company Terms &amp; Notes:</div>
-            <div style="white-space:pre-line;line-height:1.35;">${esc(r.terms_conditions)}</div>
+            <div style="white-space:pre-line;line-height:1.35;">${esc(formatSaleTermsWithWarranty(r.terms_conditions, extractWarrantyReplacementMeta(r).warrantySubLine, ''))}</div>
           </div>
         ` : ''}
 
@@ -11032,6 +11277,20 @@ function printPaymentReceipt(r, returns = []) {
     cell_phone: r.cell_phone,
     company_name: r.company_name || matchedComp.name
   }, returnsList, matchedComp) : ''}
+      ${(() => {
+        const rcptWr = extractWarrantyReplacementMeta(r);
+        return rcptWr.wrList.length > 0 ? renderPage3WarrantyReplacementAttachment({
+          id: r.sale_id,
+          invoice_number: r.invoice_number,
+          challan_number: r.challan_number || r.sale_id,
+          customer_name: r.customer_name,
+          cell_phone: r.cell_phone,
+          company_name: r.company_name || matchedComp.name,
+          company_address: r.company_address || matchedComp.address,
+          company_gstin: r.company_gstin || matchedComp.gstin,
+          company_phone: r.company_phone || matchedComp.phone
+        }, rcptWr.wrList, matchedComp) : '';
+      })()}
     </body>
     </html>
   `;

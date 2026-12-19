@@ -653,7 +653,7 @@ function getISTTime(d = new Date()) {
         VALUES (${curUser.id}, ${targetEmail}, ${otpCode}, 0, ${expiresAt}, false)
       `;
 
-      await sendPasswordResetOtpMail(sql, {
+      const mailOut = await sendPasswordResetOtpMail(sql, {
         companyId: curUser.company_id,
         userId: curUser.id,
         username: curUser.username,
@@ -663,6 +663,10 @@ function getISTTime(d = new Date()) {
         otpCode
       });
 
+      const viaNote = mailOut?.failover_used && mailOut?.profile_name
+        ? ` (via ${mailOut.profile_name})`
+        : "";
+
       await logLoginAudit(sql, {
         userId: curUser.id,
         usernameAttempted: curUser.username,
@@ -671,7 +675,7 @@ function getISTTime(d = new Date()) {
         eventType: "otp_sent",
         ip: clientIp,
         ua: userAgent,
-        reason: `Forgot password OTP sent to ${maskEmail(targetEmail)}`
+        reason: `Forgot password OTP sent to ${maskEmail(targetEmail)}${viaNote}`
       });
 
       return res.status(200).json({
@@ -680,12 +684,16 @@ function getISTTime(d = new Date()) {
         username: curUser.username,
         masked_email: maskEmail(targetEmail),
         email_was_missing: emailWasMissing,
-        message: `OTP sent successfully to ${maskEmail(targetEmail)}. Check your inbox or spam folder.`
+        failover_used: Boolean(mailOut?.failover_used),
+        mailer: mailOut?.mailer || null,
+        message: `OTP sent successfully to ${maskEmail(targetEmail)}${viaNote}. Check your inbox or spam folder.`
       });
     } catch (error) {
       console.error("forgot-password-init error:", error);
-      return res.status(error.code === "SMTP_NOT_CONFIGURED" ? 400 : 500).json({
-        error: error.message || "Failed to send password reset OTP."
+      const statusCode = error.code === "SMTP_NOT_CONFIGURED" ? 400 : (error.quota_exceeded ? 429 : 500);
+      return res.status(statusCode).json({
+        error: error.message || "Failed to send password reset OTP.",
+        quota_exceeded: Boolean(error.quota_exceeded)
       });
     }
   }

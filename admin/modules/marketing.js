@@ -1005,20 +1005,23 @@ async function openSmtpModal(editData = null, onSavedCallback = null) {
         <div class="smtp-responsive-grid smtp-grid-2-1">
           <div class="form-group">
             <label class="form-label" style="font-weight:600;">SMTP Host / Server *</label>
-            <input type="text" id="smHost" class="form-input" value="${esc(editData?.smtp_host || 'smtp.gmail.com')}" required placeholder="e.g. smtp.hostinger.com / smtp.office365.com">
+            <input type="text" id="smHost" class="form-input" value="${esc(editData?.smtp_host || 'smtp.hostinger.com')}" required placeholder="e.g. smtp.hostinger.com / smtp.zoho.com">
           </div>
           <div class="form-group">
             <label class="form-label" style="font-weight:600;">Port *</label>
-            <input type="number" id="smPort" class="form-input" value="${editData?.smtp_port || 587}" required>
+            <input type="number" id="smPort" class="form-input" value="${editData?.smtp_port || 465}" required>
           </div>
+        </div>
+        <div style="font-size:11.5px;color:#0369a1;background:#f0f9ff;border:1px solid #bae6fd;padding:7px 10px;border-radius:6px;margin:-4px 0 12px 0;">
+          💡 <strong>Tip:</strong> Custom domain SMTPs (e.g. <code>info@inspenox.in</code> or company Hostinger/Zoho email) also serve as automatic OTP failover whenever Gmail hits its daily sending limit (<code>550-5.4.5</code>).
         </div>
 
         <div class="smtp-responsive-grid smtp-grid-2">
           <div class="form-group">
             <label class="form-label" style="font-weight:600;">Security Encryption</label>
             <select id="smSecure" class="form-select">
-              <option value="tls" ${editData?.smtp_secure === 'tls' || !editData ? 'selected' : ''}>TLS / STARTTLS (Port 587/25)</option>
-              <option value="ssl" ${editData?.smtp_secure === 'ssl' ? 'selected' : ''}>SSL / TLS (Port 465)</option>
+              <option value="tls" ${editData?.smtp_secure === 'tls' ? 'selected' : ''}>TLS / STARTTLS (Port 587/25)</option>
+              <option value="ssl" ${editData?.smtp_secure === 'ssl' || !editData ? 'selected' : ''}>SSL / TLS (Port 465)</option>
               <option value="none" ${editData?.smtp_secure === 'none' ? 'selected' : ''}>None (Unencrypted)</option>
             </select>
           </div>

@@ -359,6 +359,84 @@ async function ensureNotificationsSchema(sql) {
   } catch (_) {}
 }
 
+async function forwardNotificationEmailIfEnabled(sql, {
+  recipientIds = [],
+  companyId = null,
+  companyName = null,
+  actorId = null,
+  actorName = "System",
+  title,
+  message,
+  priorityCode = "high",
+  priorityRank = 2,
+  moduleCode = "general"
+}) {
+  try {
+    const cleanRecipIds = (recipientIds || []).map((x) => parseInt(x, 10)).filter((x) => !isNaN(x) && x > 0);
+    const moduleMutePat = `%"${moduleCode}"%`;
+    const priorityMutePat = `%"${priorityCode}"%`;
+    const emailRuleRows = await sql`
+      WITH active_email_rule AS (
+        SELECT p.min_email_priority, p.email_smtp_id, p.email_to_user_account, p.email_cc_addresses
+        FROM user_notification_preferences p
+        JOIN users u ON u.id = p.user_id
+        WHERE COALESCE(u.is_active, true) = true
+          AND LOWER(COALESCE(u.role, '')) = 'superadmin'
+          AND COALESCE(p.email_enabled, false) = true
+          AND COALESCE(p.min_email_priority, 'off') != 'off'
+          AND NOT (COALESCE(p.muted_modules_json, '[]') ILIKE ${moduleMutePat})
+          AND NOT (COALESCE(p.muted_priorities_json, '[]') ILIKE ${priorityMutePat})
+        ORDER BY p.updated_at DESC NULLS LAST, u.id ASC
+        LIMIT 1
+      )
+      SELECT r.min_email_priority, r.email_smtp_id, r.email_to_user_account, r.email_cc_addresses,
+             ARRAY(
+               SELECT DISTINCT TRIM(u2.email)
+               FROM users u2
+               WHERE ${cleanRecipIds.length > 0}
+                 AND u2.id = ANY(${cleanRecipIds}::int[])
+                 AND COALESCE(u2.is_active, true) = true
+                 AND NULLIF(TRIM(COALESCE(u2.email, '')), '') IS NOT NULL
+             ) AS user_emails
+      FROM active_email_rule r
+    `.catch(() => []);
+
+    if (!Array.isArray(emailRuleRows) || emailRuleRows.length === 0) return;
+    const rule = emailRuleRows[0];
+    if (priorityRank > getPriorityRank(rule.min_email_priority || "off")) return;
+
+    // Hourly cap on automatic background notification emails to prevent exhausting Gmail SMTP quotas
+    const recentAutoRows = await sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM email_logs
+      WHERE status = 'sent'
+        AND subject LIKE 'System Notification:%'
+        AND created_at >= NOW() - INTERVAL '1 hour'
+    `.catch(() => []);
+    if ((recentAutoRows[0]?.cnt || 0) >= 25) return;
+
+    const targets = [
+      ...(rule.email_to_user_account !== false && Array.isArray(rule.user_emails) ? rule.user_emails : []),
+      ...parseEmailList(rule.email_cc_addresses || "")
+    ];
+    if (targets.length === 0) return;
+
+    await dispatchNotificationEmailBatch(sql, {
+      recipients: targets,
+      companyId: companyId || null,
+      userId: actorId || null,
+      smtpId: rule.email_smtp_id ? parseInt(rule.email_smtp_id, 10) : null,
+      companyName: companyName || "Business ERP",
+      title,
+      message,
+      priorityCode,
+      moduleCode,
+      actorName,
+      kindLabel: "System Notification"
+    });
+  } catch (_) {}
+}
+
 /**
  * Single atomic CTE emitter resolving recipients by explicit user_ids, employee_ids,
  * role names, menu permissions, and parent-company oversight, with per-user mute & dedup filtering.
@@ -539,61 +617,22 @@ async function emitNotification(sql, opts = {}) {
     cleanCategory !== "broadcast_announcement" &&
     cleanCategory !== "sales_document_modified" &&
     cleanCategory !== "test_notification" &&
+    cleanCategory !== "security_otp_sent" &&
+    cleanCategory !== "password_reset_otp" &&
     !String(cleanCategory || "").endsWith("_digest")
   ) {
-    try {
-      const recipientIds = recipients.map((r) => parseInt(r.user_id, 10)).filter((x) => !isNaN(x) && x > 0);
-      const emailRuleRows = await sql`
-        WITH active_email_rule AS (
-          SELECT p.min_email_priority, p.email_smtp_id, p.email_to_user_account, p.email_cc_addresses
-          FROM user_notification_preferences p
-          JOIN users u ON u.id = p.user_id
-          WHERE COALESCE(u.is_active, true) = true
-            AND LOWER(COALESCE(u.role, '')) = 'superadmin'
-            AND COALESCE(p.email_enabled, false) = true
-            AND COALESCE(p.min_email_priority, 'off') != 'off'
-            AND NOT (COALESCE(p.muted_modules_json, '[]') ILIKE ${moduleMutePat})
-            AND NOT (COALESCE(p.muted_priorities_json, '[]') ILIKE ${priorityMutePat})
-          ORDER BY p.updated_at DESC NULLS LAST, u.id ASC
-          LIMIT 1
-        )
-        SELECT r.min_email_priority, r.email_smtp_id, r.email_to_user_account, r.email_cc_addresses,
-               ARRAY(
-                 SELECT DISTINCT TRIM(u2.email)
-                 FROM users u2
-                 WHERE ${recipientIds.length > 0}
-                   AND u2.id = ANY(${recipientIds}::int[])
-                   AND COALESCE(u2.is_active, true) = true
-                   AND NULLIF(TRIM(COALESCE(u2.email, '')), '') IS NOT NULL
-               ) AS user_emails
-        FROM active_email_rule r
-      `.catch(() => []);
-
-      if (Array.isArray(emailRuleRows) && emailRuleRows.length > 0) {
-        const rule = emailRuleRows[0];
-        if (priorityRank <= getPriorityRank(rule.min_email_priority || "off")) {
-          const targets = [
-            ...(rule.email_to_user_account !== false && Array.isArray(rule.user_emails) ? rule.user_emails : []),
-            ...parseEmailList(rule.email_cc_addresses || "")
-          ];
-          if (targets.length > 0) {
-            await dispatchNotificationEmailBatch(sql, {
-              recipients: targets,
-              companyId: compIdVal,
-              userId: actorId,
-              smtpId: rule.email_smtp_id ? parseInt(rule.email_smtp_id, 10) : null,
-              companyName: compNameVal || "Business ERP",
-              title: cleanTitle,
-              message: cleanMessage,
-              priorityCode,
-              moduleCode: cleanModule,
-              actorName: actorNameVal,
-              kindLabel: "System Notification"
-            });
-          }
-        }
-      }
-    } catch (_) {}
+    await forwardNotificationEmailIfEnabled(sql, {
+      recipientIds: recipients.map((r) => r.user_id),
+      companyId: compIdVal,
+      companyName: compNameVal || "Business ERP",
+      actorId,
+      actorName: actorNameVal,
+      title: cleanTitle,
+      message: cleanMessage,
+      priorityCode,
+      priorityRank,
+      moduleCode: cleanModule
+    });
   }
 
   return {
@@ -612,7 +651,7 @@ async function safeEmitNotification(sql, opts = {}) {
 
 /**
  * Checks post-deduction stock for mutated product IDs and emits CRITICAL Out-of-Stock
- * or HIGH Low-Stock alerts (deduped once per product/tier/day).
+ * or HIGH Low-Stock alerts (deduped once per product/tier/day). Batches multi-item emails into 1 digest.
  */
 async function checkAndEmitStockAlerts(sql, { productIds = [], companyId = null, actorUser = null } = {}) {
   try {
@@ -630,16 +669,21 @@ async function checkAndEmitStockAlerts(sql, { productIds = [], companyId = null,
     `;
 
     const todayStr = getIstDateString();
+    const isMulti = (rows || []).length > 1;
+    const allNotifRecipientIds = new Set();
+    const alertedRows = [];
+
     for (const p of rows || []) {
       const stock = parseInt(p.current_stock || 0, 10);
       const minStock = parseInt(p.min_stock || 5, 10);
       const isOos = stock <= 0;
-      await safeEmitNotification(sql, {
+      const emitRes = await safeEmitNotification(sql, {
         companyId: p.company_id || companyId,
         companyName: p.company_name || null,
         roles: isOos ? ["storeadmin", "inventory", "sales"] : ["storeadmin", "inventory"],
         includeSuperadmins: true,
         excludeActor: false,
+        skipEmail: isMulti,
         actorUser,
         priority: isOos ? "critical" : "high",
         module: "inventory",
@@ -657,6 +701,33 @@ async function checkAndEmitStockAlerts(sql, { productIds = [], companyId = null,
         dedupKey: `${isOos ? "oos" : "low"}_stock_${p.id}_${todayStr}`,
         dedupHours: 24,
         metadata: { sku: p.sku || null, current_stock: stock, min_stock: minStock }
+      });
+      if ((emitRes?.insertedCount || 0) > 0) alertedRows.push(p);
+      for (const rec of emitRes?.recipients || []) {
+        if (rec?.user_id) allNotifRecipientIds.add(rec.user_id);
+      }
+    }
+
+    if (isMulti && allNotifRecipientIds.size > 0 && alertedRows.length > 0) {
+      const oosItems = alertedRows.filter((r) => parseInt(r.current_stock || 0, 10) <= 0);
+      const lowItems = alertedRows.filter((r) => parseInt(r.current_stock || 0, 10) > 0);
+      const batchPrio = oosItems.length > 0 ? "critical" : "high";
+      const summaryLines = alertedRows.slice(0, 15).map((r) =>
+        `• ${r.name}${r.sku ? ` (${r.sku})` : ""}: ${parseInt(r.current_stock || 0, 10)} left (Min ${parseInt(r.min_stock || 5, 10)})`
+      );
+      if (alertedRows.length > 15) summaryLines.push(`...and ${alertedRows.length - 15} more item(s).`);
+
+      await forwardNotificationEmailIfEnabled(sql, {
+        recipientIds: [...allNotifRecipientIds],
+        companyId: alertedRows[0]?.company_id || companyId,
+        companyName: alertedRows[0]?.company_name || "Business ERP",
+        actorId: actorUser?.id || null,
+        actorName: formatActorLabel(actorUser),
+        priorityCode: batchPrio,
+        priorityRank: getPriorityRank(batchPrio),
+        moduleCode: "inventory",
+        title: `Stock Alert Summary: ${oosItems.length} Out of Stock, ${lowItems.length} Low Stock`,
+        message: `${alertedRows.length} inventory item(s) require restock:\n\n${summaryLines.join("\n")}`
       });
     }
   } catch (_) {}

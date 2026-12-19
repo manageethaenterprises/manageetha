@@ -6,11 +6,14 @@ const {
   resolveSecurityOtpRecipient,
   signSecurityPageToken,
   verifySecurityPageToken,
+  getInfoInspenoxSmtpConfig,
+  getCompanySmtpFallbackProfiles,
   getInspenoxGmailConfig,
   sendSecurityOtpEmail,
   ensureSecurityMonitorSchema,
   getSecurityPolicy,
-  logLoginAudit
+  logLoginAudit,
+  isDailySendingLimitError
 } = require("./securityMonitor");
 const { safeEmitNotification } = require("./notificationCenter");
 
@@ -83,7 +86,14 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       : "inspenox@gmail.com";
 
     const otpSession = verifySecurityPageToken(req, dbUser.id);
-    const gmailCfg = await getInspenoxGmailConfig(sql);
+    const [gmailCfg, infoSmtp, companyFallbacks] = await Promise.all([
+      getInspenoxGmailConfig(sql),
+      getInfoInspenoxSmtpConfig(sql),
+      getCompanySmtpFallbackProfiles(sql)
+    ]);
+    const gmailOk = Boolean(gmailCfg && gmailCfg.pass);
+    const infoOk = Boolean(infoSmtp);
+    const companyCount = Array.isArray(companyFallbacks) ? companyFallbacks.length : 0;
     return res.status(200).json({
       success: true,
       eligible: true,
@@ -92,11 +102,14 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       expires_at: otpSession?.exp ? otpSession.exp * 1000 : null,
       allowed_emails: allowedEmails,
       default_email: defaultEmail,
-      gmail_configured: Boolean(gmailCfg && gmailCfg.pass)
+      gmail_configured: gmailOk,
+      info_inspenox_configured: infoOk,
+      company_smtp_count: companyCount,
+      any_mailer_configured: Boolean(gmailOk || infoOk || companyCount > 0)
     });
   }
 
-  // 2. Send Inspenox OTP to info@inspenox.in or inspenox@gmail.com
+  // 2. Send Inspenox OTP (primary: inspenox@gmail.com; failover: info@inspenox.in or Company SMTP)
   if (action === "security-otp-send") {
     if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
     const ctx = await requireInspenoxSecurityAccess(sql, user, req, res, { requireOtp: false });
@@ -119,14 +132,22 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       VALUES (${ctx.dbUser.id}, ${targetEmail}, ${otpCode}, 0, ${clientIp}, ${expiresAt}, false)
     `;
 
+    let mailOut = null;
     try {
-      await sendSecurityOtpEmail(sql, targetEmail, otpCode, ctx.dbUser.username, clientIp);
+      mailOut = await sendSecurityOtpEmail(sql, targetEmail, otpCode, ctx.dbUser.username, clientIp);
     } catch (mailErr) {
-      return res.status(mailErr.code === "GMAIL_APP_PASSWORD_MISSING" ? 400 : 500).json({
+      const isQuota = Boolean(mailErr.quota_exceeded || isDailySendingLimitError(mailErr));
+      const statusCode = mailErr.code === "GMAIL_APP_PASSWORD_MISSING" ? 400 : (isQuota ? 429 : 500);
+      return res.status(statusCode).json({
         error: mailErr.message,
+        quota_exceeded: isQuota,
         gmail_app_password_missing: mailErr.code === "GMAIL_APP_PASSWORD_MISSING"
       });
     }
+
+    const senderNote = mailOut?.failover_used
+      ? ` via fallback ${mailOut.from_email}`
+      : "";
 
     await logLoginAudit(sql, {
       userId: ctx.dbUser.id,
@@ -136,28 +157,35 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
       eventType: "otp_sent",
       ip: clientIp,
       ua,
-      reason: `Security Monitor OTP sent to ${targetEmail}`
+      reason: `Security Monitor OTP sent to ${targetEmail}${senderNote}`
     });
     await safeEmitNotification(sql, {
       companyId: ctx.dbUser.company_id,
       includeSuperadmins: true,
       securityOnly: true,
       excludeActor: false,
+      skipEmail: true,
       actorUser: ctx.dbUser,
       priority: "high",
       module: "security",
       category: "security_otp_sent",
       icon: "🔐",
       title: `Security Monitor OTP Requested by ${ctx.dbUser.username}`,
-      message: `Verification code sent to ${targetEmail} from IP ${clientIp}.`,
+      message: `Verification code sent to ${targetEmail}${senderNote} from IP ${clientIp}.`,
       targetRoute: "sa_login_logs"
     });
 
     return res.status(200).json({
       success: true,
       sent_to: targetEmail,
+      sent_from: mailOut?.from_email || "inspenox@gmail.com",
+      mailer: mailOut?.mailer || "inspenox_gmail",
+      failover_used: Boolean(mailOut?.failover_used),
+      failover_reason: mailOut?.failover_reason || null,
       expires_in_seconds: 600,
-      message: `Security OTP sent cleanly to ${targetEmail}. Valid for 10 minutes.`
+      message: mailOut?.failover_used
+        ? `Security OTP sent to ${targetEmail} via fallback sender ${mailOut.from_email} (inspenox@gmail.com limit exceeded). Valid for 10 minutes.`
+        : `Security OTP sent cleanly to ${targetEmail}. Valid for 10 minutes.`
     });
   }
 

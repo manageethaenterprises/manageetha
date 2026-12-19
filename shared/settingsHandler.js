@@ -1,6 +1,17 @@
 const { getSQL } = require("./db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
-const { getInspenoxGmailConfig } = require("./securityMonitor");
+const {
+  INFO_INSPENOX_EMAIL,
+  PRIMARY_INSPENOX_GMAIL,
+  isDailySendingLimitError,
+  makeMailerCooldownKey,
+  markMailerQuotaExceeded,
+  isMailerInQuotaCooldown,
+  isGmailHostOrEmail,
+  buildSmtpTransportOptions,
+  getInfoInspenoxSmtpConfig,
+  getInspenoxGmailConfig
+} = require("./securityMonitor");
 const { ensureAuditColumnsForTables } = require("./auditTrail");
 const { safeEmitNotification } = require("./notificationCenter");
 const bcrypt = require("bcryptjs");
@@ -141,34 +152,7 @@ async function getSmtpConfigForCompany(sql, companyId, userId = null, preferredS
 }
 
 function createTransporter(smtp) {
-  const port = parseInt(smtp.smtp_port || 587, 10);
-  const sec = (smtp.smtp_secure || '').toLowerCase();
-  const isSecure = (sec === 'ssl' || port === 465);
-
-  let authUser = (smtp.smtp_user && smtp.smtp_user.trim()) ? smtp.smtp_user.trim() : (smtp.from_email ? smtp.from_email.trim() : '');
-  if (authUser && !authUser.includes('@') && smtp.from_email && smtp.from_email.includes('@')) {
-    authUser = smtp.from_email.trim();
-  }
-
-  const transportOpts = {
-    host: smtp.smtp_host ? smtp.smtp_host.trim() : '',
-    port: port,
-    secure: isSecure,
-    auth: {
-      user: authUser,
-      pass: smtp.smtp_password || ''
-    },
-    tls: {
-      rejectUnauthorized: false
-    },
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000
-  };
-  if (port === 587 || sec === 'tls' || sec === 'starttls') {
-    transportOpts.requireTLS = true;
-  }
-  return nodemailer.createTransport(transportOpts);
+  return nodemailer.createTransport(buildSmtpTransportOptions(smtp));
 }
 
 function maskEmail(email) {
@@ -218,12 +202,18 @@ async function handleSettings(req, res) {
 
       const userProfile = rows[0];
 
-      // Check if SMTP is configured for this company/user (or fallback Inspenox mailer)
+      // Check if SMTP is configured for this company/user (or fallback info@inspenox.in / Inspenox mailer)
       const smtp = await getSmtpConfigForCompany(sql, userProfile.company_id, userProfile.id);
-      const fallbackGmail = smtp ? null : await getInspenoxGmailConfig(sql).catch(() => null);
+      const [fallbackGmail, infoSmtp] = smtp
+        ? [null, null]
+        : await Promise.all([
+            getInspenoxGmailConfig(sql).catch(() => null),
+            getInfoInspenoxSmtpConfig(sql).catch(() => null)
+          ]);
       const emailConfig = {
         has_smtp: Boolean(smtp),
-        has_fallback_mailer: Boolean(fallbackGmail && fallbackGmail.pass),
+        has_fallback_mailer: Boolean((fallbackGmail && fallbackGmail.pass) || infoSmtp),
+        has_info_inspenox: Boolean(infoSmtp),
         smtp_host: smtp ? smtp.smtp_host : null,
         from_email: smtp ? maskEmail(smtp.from_email) : null,
         from_name: smtp ? (smtp.from_name || smtp.profile_name) : null
@@ -350,7 +340,7 @@ async function handleSettings(req, res) {
       `;
 
       try {
-        await sendPasswordResetOtpMail(sql, {
+        const mailOut = await sendPasswordResetOtpMail(sql, {
           companyId: curUser.company_id,
           userId: curUser.id,
           username: curUser.username,
@@ -360,15 +350,23 @@ async function handleSettings(req, res) {
           otpCode
         });
 
+        const viaNote = mailOut?.failover_used && mailOut?.profile_name
+          ? ` (via ${mailOut.profile_name})`
+          : "";
+
         return res.status(200).json({
           success: true,
-          message: `OTP sent successfully to ${maskEmail(targetEmail)}! Check your inbox/spam folder.`,
-          masked_email: maskEmail(targetEmail)
+          message: `OTP sent successfully to ${maskEmail(targetEmail)}${viaNote}! Check your inbox/spam folder.`,
+          masked_email: maskEmail(targetEmail),
+          failover_used: Boolean(mailOut?.failover_used),
+          mailer: mailOut?.mailer || null
         });
       } catch (mailErr) {
         console.error("Email send error:", mailErr);
-        return res.status(mailErr.code === "SMTP_NOT_CONFIGURED" ? 400 : 500).json({
-          error: `Failed to send email OTP: ${mailErr.message}. Please verify SMTP / mail configuration.`
+        const statusCode = mailErr.code === "SMTP_NOT_CONFIGURED" ? 400 : (mailErr.quota_exceeded ? 429 : 500);
+        return res.status(statusCode).json({
+          error: `Failed to send email OTP: ${mailErr.message}. Please verify SMTP / mail configuration.`,
+          quota_exceeded: Boolean(mailErr.quota_exceeded)
         });
       }
     }
@@ -649,7 +647,7 @@ async function handleSettings(req, res) {
       `;
 
       try {
-        await sendPasswordResetOtpMail(sql, {
+        const mailOut = await sendPasswordResetOtpMail(sql, {
           companyId: targetUser.company_id,
           userId: targetUser.id,
           username: targetUser.username,
@@ -659,13 +657,21 @@ async function handleSettings(req, res) {
           otpCode
         });
 
+        const viaNote = mailOut?.failover_used && mailOut?.profile_name
+          ? ` (via ${mailOut.profile_name})`
+          : "";
+
         return res.status(200).json({
           success: true,
-          message: `OTP successfully emailed to ${maskEmail(targetUser.email)}!`
+          message: `OTP successfully emailed to ${maskEmail(targetUser.email)}${viaNote}!`,
+          failover_used: Boolean(mailOut?.failover_used),
+          mailer: mailOut?.mailer || null
         });
       } catch (mailErr) {
-        return res.status(mailErr.code === "SMTP_NOT_CONFIGURED" ? 400 : 500).json({
-          error: `Failed to send OTP email: ${mailErr.message}`
+        const statusCode = mailErr.code === "SMTP_NOT_CONFIGURED" ? 400 : (mailErr.quota_exceeded ? 429 : 500);
+        return res.status(statusCode).json({
+          error: `Failed to send OTP email: ${mailErr.message}`,
+          quota_exceeded: Boolean(mailErr.quota_exceeded)
         });
       }
     }
@@ -677,6 +683,102 @@ async function handleSettings(req, res) {
     console.error("Settings handler error:", err);
     return res.status(500).json({ error: "Settings server error", details: err.message });
   }
+}
+
+async function buildOrderedSmtpAttempts(sql, companyId, userId = null, preferredSmtpId = null) {
+  const [primarySmtp, allRowsRaw, infoSmtp, gmailCfg] = await Promise.all([
+    getSmtpConfigForCompany(sql, companyId, userId, preferredSmtpId),
+    sql`
+      SELECT * FROM smtp_settings
+      WHERE NULLIF(TRIM(COALESCE(smtp_host, '')), '') IS NOT NULL
+        AND NULLIF(TRIM(COALESCE(from_email, '')), '') IS NOT NULL
+      ORDER BY is_default DESC, id ASC
+    `.catch(() => []),
+    getInfoInspenoxSmtpConfig(sql).catch(() => null),
+    getInspenoxGmailConfig(sql).catch(() => null)
+  ]);
+
+  const attempts = [];
+  const seenKeys = new Set();
+
+  const pushSmtpCandidate = (row, mailerKind = "erp_smtp") => {
+    if (!hasUsableSmtpConfig(row)) return;
+    const tOpts = buildSmtpTransportOptions(row);
+    const key = makeMailerCooldownKey(tOpts.host, tOpts.auth.user);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    attempts.push({
+      kind: mailerKind,
+      row,
+      tOpts,
+      inCooldown: isMailerInQuotaCooldown(tOpts.host, tOpts.auth.user)
+    });
+  };
+
+  // 1. Primary SMTP resolved for company / user / explicit SMTP ID (prefer non-inspenox@gmail when primary)
+  if (primarySmtp) {
+    const pEmail = String(primarySmtp.smtp_user || primarySmtp.from_email || "").trim().toLowerCase();
+    const pKind = pEmail === INFO_INSPENOX_EMAIL ? "info_inspenox_smtp" : "erp_smtp";
+    pushSmtpCandidate(primarySmtp, pKind);
+  }
+
+  // 2. Prioritize info@inspenox.in SMTP (DB or env), then other configured Company non-Gmail SMTPs, then other Company SMTPs
+  const sortedCompanyBackups = [...(allRowsRaw || [])]
+    .filter((r) => hasUsableSmtpConfig(r))
+    .sort((a, b) => {
+      const aAuth = String(a.smtp_user || a.from_email || "").trim().toLowerCase();
+      const bAuth = String(b.smtp_user || b.from_email || "").trim().toLowerCase();
+      const aPrimaryGmail = aAuth === PRIMARY_INSPENOX_GMAIL ? 1 : 0;
+      const bPrimaryGmail = bAuth === PRIMARY_INSPENOX_GMAIL ? 1 : 0;
+      if (aPrimaryGmail !== bPrimaryGmail) return aPrimaryGmail - bPrimaryGmail;
+
+      const aInfo = (aAuth === INFO_INSPENOX_EMAIL || String(a.from_email || "").trim().toLowerCase() === INFO_INSPENOX_EMAIL) ? 0 : 1;
+      const bInfo = (bAuth === INFO_INSPENOX_EMAIL || String(b.from_email || "").trim().toLowerCase() === INFO_INSPENOX_EMAIL) ? 0 : 1;
+      if (aInfo !== bInfo) return aInfo - bInfo;
+
+      const aGmail = isGmailHostOrEmail(a.smtp_host, a.from_email) ? 1 : 0;
+      const bGmail = isGmailHostOrEmail(b.smtp_host, b.from_email) ? 1 : 0;
+      if (aGmail !== bGmail) return aGmail - bGmail;
+
+      if (Boolean(b.is_default) !== Boolean(a.is_default)) return b.is_default ? 1 : -1;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+
+  if (infoSmtp) {
+    pushSmtpCandidate(infoSmtp, "info_inspenox_smtp");
+  }
+  for (const r of sortedCompanyBackups) {
+    const rAuth = String(r.smtp_user || r.from_email || "").trim().toLowerCase();
+    const kind = rAuth === INFO_INSPENOX_EMAIL ? "info_inspenox_smtp"
+      : (rAuth === PRIMARY_INSPENOX_GMAIL ? "inspenox_gmail" : "company_smtp");
+    if (kind !== "inspenox_gmail") {
+      pushSmtpCandidate(r, kind);
+    }
+  }
+
+  // 3. Fallback to inspenox@gmail.com only AFTER info@inspenox.in & Company SMTPs (or as primary when none are configured)
+  if (gmailCfg && gmailCfg.pass) {
+    const senderEmail = String(gmailCfg.user || PRIMARY_INSPENOX_GMAIL).trim() || PRIMARY_INSPENOX_GMAIL;
+    pushSmtpCandidate({
+      id: null,
+      profile_name: senderEmail,
+      smtp_host: "smtp.gmail.com",
+      smtp_port: 465,
+      smtp_secure: "ssl",
+      smtp_user: senderEmail,
+      smtp_password: gmailCfg.pass,
+      from_email: senderEmail,
+      from_name: ""
+    }, "inspenox_gmail");
+  }
+
+  // Run healthy candidates first; keep any cooldown candidates out unless no healthy candidate existed at all
+  const healthy = attempts.filter((a) => !a.inCooldown);
+  return {
+    candidates: healthy.length > 0 ? healthy : [],
+    skippedCooldown: attempts.filter((a) => a.inCooldown),
+    hasAnyConfigured: attempts.length > 0
+  };
 }
 
 async function sendErpMailWithFallback(sql, {
@@ -691,9 +793,11 @@ async function sendErpMailWithFallback(sql, {
   text,
   logSubject = null,
   logBodyText = null,
-  fallbackWarnPrefix = "ERP SMTP send failed, falling back to inspenox@gmail.com:"
+  fallbackWarnPrefix = "ERP SMTP send failed, falling back to info@inspenox.in / Company SMTP / inspenox@gmail.com:"
 }) {
-  const smtp = await getSmtpConfigForCompany(sql, companyId, userId, preferredSmtpId);
+  const { candidates, skippedCooldown, hasAnyConfigured } = await buildOrderedSmtpAttempts(
+    sql, companyId, userId, preferredSmtpId
+  );
   const safeFromLabel = String(fromLabel || "Business ERP").replace(/["\r\n]+/g, "").trim() || "Business ERP";
   const bccList = Array.isArray(bcc) ? bcc.filter(Boolean) : (bcc ? [bcc] : []);
   const mailContent = {
@@ -703,54 +807,72 @@ async function sendErpMailWithFallback(sql, {
     html,
     text
   };
+  const allLoggedRecipients = [to, ...bccList].filter(Boolean).join(", ").slice(0, 250);
+
+  if (!hasAnyConfigured) {
+    const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP, info@inspenox.in SMTP, or INSPENOX_GMAIL_APP_PASSWORD.");
+    err.code = "SMTP_NOT_CONFIGURED";
+    throw err;
+  }
 
   let sentVia = null;
   let fromAddr = "";
   let smtpId = null;
   let profileName = null;
+  const attemptErrors = [];
+  let quotaHit = skippedCooldown.length > 0;
+  let primaryErrorMsg = skippedCooldown.length > 0
+    ? `Daily quota cooldown active on ${skippedCooldown.map(c => c.tOpts.auth.user).join(", ")}`
+    : null;
 
-  if (hasUsableSmtpConfig(smtp)) {
-    const cleanFromName = String(smtp.from_name || "").replace(/["\r\n]+/g, "").trim();
-    const cleanFromEmail = String(smtp.from_email).trim();
-    const erpFromAddr = cleanFromName ? `"${cleanFromName}" <${cleanFromEmail}>` : cleanFromEmail;
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    const row = cand.row;
+    const cleanFromName = String(row.from_name || (cand.kind === "inspenox_gmail" || cand.kind === "info_inspenox_smtp" ? safeFromLabel : "")).replace(/["\r\n]+/g, "").trim();
+    const cleanFromEmail = String(row.from_email || cand.tOpts.auth.user).trim();
+    const candidateFromAddr = cleanFromName ? `"${cleanFromName}" <${cleanFromEmail}>` : cleanFromEmail;
     try {
-      const erpTransporter = createTransporter(smtp);
-      await erpTransporter.sendMail({ from: erpFromAddr, ...mailContent });
-      sentVia = "erp_smtp";
-      fromAddr = erpFromAddr;
-      smtpId = smtp.id || null;
-      profileName = smtp.profile_name || cleanFromEmail;
-    } catch (smtpErr) {
-      console.warn(fallbackWarnPrefix, smtpErr.message);
+      const transporter = nodemailer.createTransport(cand.tOpts);
+      await transporter.sendMail({ from: candidateFromAddr, ...mailContent });
+      sentVia = cand.kind;
+      fromAddr = candidateFromAddr;
+      smtpId = row.id || null;
+      profileName = row.profile_name || cleanFromEmail;
+      break;
+    } catch (sendErr) {
+      if (isDailySendingLimitError(sendErr)) {
+        quotaHit = true;
+        markMailerQuotaExceeded(cand.tOpts.host, cand.tOpts.auth.user);
+      }
+      if (!primaryErrorMsg) primaryErrorMsg = sendErr.message;
+      attemptErrors.push({ from: cleanFromEmail, error: sendErr.message, isQuota: isDailySendingLimitError(sendErr) });
+      console.warn(i === 0 ? fallbackWarnPrefix : `Backup SMTP failover error (${cleanFromEmail}):`, sendErr.message);
     }
   }
 
   if (!sentVia) {
-    const gmailCfg = await getInspenoxGmailConfig(sql);
-    if (!gmailCfg || !gmailCfg.pass) {
-      const err = new Error("No outgoing SMTP mail server or Gmail App Password is configured. Please configure Company SMTP or INSPENOX_GMAIL_APP_PASSWORD.");
-      err.code = "SMTP_NOT_CONFIGURED";
-      throw err;
+    const errSummary = attemptErrors.length > 0
+      ? attemptErrors.map((e) => `${e.from}: ${e.error}`).join("; ")
+      : primaryErrorMsg || "All configured mailers are in quota cooldown";
+    try {
+      await sql`
+        INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status, error_message)
+        VALUES (${companyId || null}, ${userId || null}, ${null}, ${attemptErrors[0]?.from || PRIMARY_INSPENOX_GMAIL}, ${allLoggedRecipients}, ${String(logSubject || subject || "").slice(0, 240)}, ${String(logBodyText || text || "").slice(0, 2000)}, 'failed', ${errSummary.slice(0, 1000)})
+      `;
+    } catch (_) {}
+
+    const err = new Error(
+      quotaHit
+        ? `Gmail daily sending limit exceeded (550-5.4.5). Please configure info@inspenox.in or a Company Domain SMTP profile (Hostinger/Zoho/O365) under Marketing → Email Settings (SMTP). Details: ${errSummary}`
+        : `Failed to send email (${errSummary})`
+    );
+    if (quotaHit) {
+      err.code = "GMAIL_DAILY_LIMIT_EXCEEDED";
+      err.quota_exceeded = true;
     }
-    const senderEmail = String(gmailCfg.user || "inspenox@gmail.com").trim() || "inspenox@gmail.com";
-    const gmailFromAddr = `"${safeFromLabel}" <${senderEmail}>`;
-    const gmailTransporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: { user: senderEmail, pass: gmailCfg.pass },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000
-    });
-    await gmailTransporter.sendMail({ from: gmailFromAddr, ...mailContent });
-    sentVia = "inspenox_gmail";
-    fromAddr = gmailFromAddr;
-    smtpId = null;
-    profileName = senderEmail;
+    throw err;
   }
 
-  const allLoggedRecipients = [to, ...bccList].filter(Boolean).join(", ").slice(0, 250);
   try {
     await sql`
       INSERT INTO email_logs (company_id, user_id, smtp_id, from_email, to_email, subject, body_text, status)
@@ -758,7 +880,14 @@ async function sendErpMailWithFallback(sql, {
     `;
   } catch (_) {}
 
-  return { mailer: sentVia, from_email: fromAddr, smtp_id: smtpId, profile_name: profileName };
+  return {
+    mailer: sentVia,
+    from_email: fromAddr,
+    smtp_id: smtpId,
+    profile_name: profileName,
+    failover_used: attemptErrors.length > 0 || skippedCooldown.length > 0,
+    primary_error: primaryErrorMsg
+  };
 }
 
 async function sendPasswordResetOtpMail(sql, { companyId, userId, username, fullName, companyName, targetEmail, otpCode }) {

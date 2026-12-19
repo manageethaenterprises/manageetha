@@ -2,7 +2,14 @@ const { getSQL } = require("../shared/db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
-const { withRequestMonitor } = require("../shared/securityMonitor");
+const {
+  withRequestMonitor,
+  isDailySendingLimitError,
+  isSmtpAuthError,
+  markMailerQuotaExceeded,
+  buildSmtpTransportOptions,
+  formatReadableSmtpError
+} = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification } = require("../shared/notificationCenter");
 
@@ -41,37 +48,8 @@ function appendInspenoxFooter(htmlContent) {
   return htmlContent + INSPENOX_FOOTER_HTML;
 }
 
-async function createTransporter(smtp) {
-  const port = parseInt(smtp.smtp_port || 587, 10);
-  const sec = (smtp.smtp_secure || '').toLowerCase();
-  const isSecure = sec === 'ssl' || sec === 'true' || port === 465;
-
-  let authUser = (smtp.smtp_user && smtp.smtp_user.trim()) ? smtp.smtp_user.trim() : (smtp.from_email ? smtp.from_email.trim() : '');
-  if (authUser && !authUser.includes('@') && smtp.from_email && smtp.from_email.includes('@')) {
-    authUser = smtp.from_email.trim();
-  }
-
-  const transportOpts = {
-    host: smtp.smtp_host ? smtp.smtp_host.trim() : '',
-    port: port,
-    secure: isSecure, // true for port 465, false for 587 or 25
-    auth: {
-      user: authUser,
-      pass: smtp.smtp_password || ''
-    },
-    tls: {
-      rejectUnauthorized: false
-    },
-    connectionTimeout: 15000,
-    greetingTimeout: 15000,
-    socketTimeout: 20000
-  };
-
-  if (port === 587 || sec === 'tls' || sec === 'starttls') {
-    transportOpts.requireTLS = true;
-  }
-
-  return nodemailer.createTransport(transportOpts);
+async function createTransporter(smtp, options = {}) {
+  return nodemailer.createTransport(buildSmtpTransportOptions(smtp, options));
 }
 
 module.exports = withRequestMonitor("marketing", async function handler(req, res) {
@@ -367,14 +345,16 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
       } catch (err) {
         console.error("SMTP Test Error:", err);
-        let errorMsg = err.message || "Unknown error";
-        if (errorMsg.includes("535") || errorMsg.includes("5.7.8") || errorMsg.includes("authentication failed")) {
-          errorMsg = `SMTP Authentication Failed (535 5.7.8): Hostinger rejected login for '${smtpConfig.from_email}'. Please check: 1) Password entered must be the specific Email Password created for ${smtpConfig.from_email} in Hostinger hPanel (NOT your main Hostinger account login password). 2) Make sure SMTP Username is '${smtpConfig.from_email}'. 3) Try toggling Port 465 (SSL) vs Port 587 (TLS).`;
-        } else {
-          errorMsg = `SMTP Test Failed: ${errorMsg}`;
+        const isQuota = isDailySendingLimitError(err);
+        if (isQuota) {
+          markMailerQuotaExceeded(smtpConfig.smtp_host, smtpConfig.smtp_user || smtpConfig.from_email);
         }
-        return res.status(400).json({
+        const errorMsg = isSmtpAuthError(err) || isQuota
+          ? formatReadableSmtpError(err, smtpConfig.from_email)
+          : `SMTP Test Failed: ${err.message || "Unknown error"}`;
+        return res.status(isQuota ? 429 : 400).json({
           success: false,
+          quota_exceeded: isQuota,
           error: errorMsg
         });
       }
@@ -439,16 +419,18 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         });
       } catch (e) {}
 
-      const transporter = await createTransporter(smtpProfile);
+      const transporter = await createTransporter(smtpProfile, { pooled: recipientList.length > 1 });
 
       let successCount = 0;
       let failureCount = 0;
       let lastError = null;
+      let quotaStopped = false;
 
       const todayStr = new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
       const senderName = user.username || smtpProfile.from_name || "Admin";
 
-      for (const targetEmail of recipientList) {
+      for (let rIdx = 0; rIdx < recipientList.length; rIdx++) {
+        const targetEmail = recipientList[rIdx];
         let custObj = customerMap[targetEmail.toLowerCase()] || {};
         let custName = custObj.name || "Valued Customer";
         let custPhone = custObj.phone || "";
@@ -489,9 +471,17 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         } catch (sendErr) {
           console.error(`Email delivery error for ${targetEmail}:`, sendErr);
           emailStatus = "failed";
-          errorMsg = sendErr.message;
-          lastError = sendErr.message;
+          const isQuota = isDailySendingLimitError(sendErr);
+          errorMsg = isQuota ? formatReadableSmtpError(sendErr, smtpProfile.from_email) : sendErr.message;
+          lastError = errorMsg;
           failureCount++;
+
+          if (isQuota) {
+            markMailerQuotaExceeded(smtpProfile.smtp_host, smtpProfile.smtp_user || smtpProfile.from_email);
+            quotaStopped = true;
+          } else if (isSmtpAuthError(sendErr)) {
+            quotaStopped = true;
+          }
         }
 
         // Log each individual mail send
@@ -510,10 +500,20 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
             RETURNING id
           `;
         } catch (lErr) {}
+
+        if (quotaStopped) {
+          const remaining = recipientList.length - rIdx - 1;
+          if (remaining > 0) failureCount += remaining;
+          break;
+        }
+      }
+
+      if (typeof transporter.close === "function") {
+        try { transporter.close(); } catch (_) {}
       }
 
       if (successCount === 0 && failureCount > 0) {
-        return res.status(500).json({ error: `Email Delivery Failed: ${lastError}` });
+        return res.status(quotaStopped ? 429 : 500).json({ error: `Email Delivery Failed: ${lastError}`, quota_exceeded: quotaStopped });
       }
 
       await safeEmitNotification(sql, {

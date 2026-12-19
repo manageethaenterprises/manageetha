@@ -3854,9 +3854,13 @@ async function withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlo
           ${esc(pageDesc)}
         </p>
 
-        ${!status.gmail_configured ? `
+        ${(!status.gmail_configured && !status.any_mailer_configured) ? `
           <div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);color:#d97706;border-radius:8px;padding:10px 12px;font-size:12px;margin-bottom:14px;">
-            ⚠️ <strong>Gmail App Password not configured yet:</strong> Set <code>INSPENOX_GMAIL_APP_PASSWORD</code> in Vercel Environment Variables (or <code>.env.local</code>) for <code>inspenox@gmail.com</code>.
+            ⚠️ <strong>Outgoing Mailer not configured yet:</strong> Set <code>INSPENOX_GMAIL_APP_PASSWORD</code> (or <code>INFO_INSPENOX_SMTP_PASSWORD</code>) in Vercel Environment Variables, or add an SMTP profile for <code>info@inspenox.in</code> / your company email in <strong>Marketing → Email Settings</strong>.
+          </div>
+        ` : (status.info_inspenox_configured || (status.company_smtp_count || 0) > 0) ? `
+          <div style="background:rgba(37,99,235,0.08);border:1px solid rgba(37,99,235,0.25);color:#1d4ed8;border-radius:8px;padding:8px 12px;font-size:11.5px;margin-bottom:14px;">
+            🛡️ <strong>Automatic Mailer Failover Ready:</strong> Primary <code>inspenox@gmail.com</code> (falls back automatically to ${status.info_inspenox_configured ? '<code>info@inspenox.in</code>' : ''}${status.info_inspenox_configured && (status.company_smtp_count || 0) > 0 ? ' / ' : ''}${(status.company_smtp_count || 0) > 0 ? 'Configured Company SMTP' : ''} if Gmail daily limit <code>550-5.4.5</code> is hit).
           </div>
         ` : ""}
 
@@ -3878,7 +3882,7 @@ async function withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlo
             <input type="text" id="secOtpCodeInp" class="form-input" maxlength="8" inputmode="numeric" placeholder="e.g. 482910" style="flex:1;min-width:160px;font-family:monospace;font-size:18px;font-weight:700;letter-spacing:4px;text-align:center;">
             <button type="button" id="secVerifyOtpBtn" class="btn btn-success" style="font-weight:700;">🔓 Verify &amp; Unlock</button>
           </div>
-          <div id="secOtpErrBox" style="color:var(--danger);font-size:12px;margin-top:8px;min-height:16px;"></div>
+          <div id="secOtpErrBox" style="color:var(--danger);font-size:12px;margin-top:8px;min-height:16px;line-height:1.45;"></div>
         </div>
       </div>
     `;
@@ -3904,7 +3908,9 @@ async function withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlo
           errBox.textContent = d.error || "Failed to send OTP.";
           showToast(d.error || "Failed to send OTP", "error");
         } else {
-          statusLbl.textContent = `Sent to ${d.sent_to} (valid 10m)`;
+          statusLbl.textContent = d.failover_used
+            ? `Sent to ${d.sent_to} via fallback ${d.sent_from} (valid 10m)`
+            : `Sent to ${d.sent_to} (valid 10m)`;
           statusLbl.style.color = "var(--success)";
           showToast(d.message || `OTP sent to ${d.sent_to}`, "success");
           codeInp?.focus();

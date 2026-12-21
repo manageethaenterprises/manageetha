@@ -72,7 +72,8 @@ function runHandler(handlerPath) {
       await handler(req, res);
     } catch (err) {
       console.error(`[ERROR] ${handlerPath}:`, err);
-      res.status(500).json({ error: 'Server handler failed', details: err.message });
+      const { safeErrorPayload } = require('./shared/sqlSafety');
+      res.status(500).json(safeErrorPayload('Server handler failed', err));
     }
   };
 }
@@ -137,6 +138,26 @@ app.get('/admin/erp.webmanifest', (req, res) => {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(__dirname, 'admin', 'erp.webmanifest'));
+});
+// Block direct static download of backend/config/private files before express.static
+app.use((req, res, next) => {
+  const p = String(req.path || '').toLowerCase();
+  if (
+    p.startsWith('/shared/') ||
+    p.startsWith('/desktop/') ||
+    p.startsWith('/node_modules/') ||
+    p.startsWith('/scratch/') ||
+    p.startsWith('/.') ||
+    p === '/package.json' ||
+    p === '/package-lock.json' ||
+    p === '/vercel.json' ||
+    p === '/dev-server.js' ||
+    p === '/readme.md' ||
+    /^\/api\/[^/]+\.js$/i.test(p)
+  ) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  next();
 });
 app.use(express.static(__dirname));
 

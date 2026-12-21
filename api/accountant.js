@@ -11,6 +11,8 @@ const {
   normalizeSearchQuery
 } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
+const { toSafeInt, isSuperadminUser, hasAnyRole, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
+const ACCOUNTANT_MGMT_ROLES = ["superadmin", "super_admin", "storeadmin", "store_admin", "accountant", "admin", "owner"];
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification } = require("../shared/notificationCenter");
@@ -29,8 +31,17 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
   const action = req.query.action || req.body?.action || "capital-get";
 
   try {
-    const compQuery = req.query.company_id || user.company_id;
-    const isAll = !compQuery || compQuery === "all" || isNaN(parseInt(compQuery));
+    const isSuper = isSuperadminUser(user);
+    const isAccountantUser = hasAnyRole(user, ACCOUNTANT_MGMT_ROLES);
+    const rawComp = req.query.company_id || req.body?.company_id || (isSuper ? "all" : user.company_id);
+    if (!isSuper && rawComp && rawComp !== "all" && !(await canAccessCompany(sql, user, rawComp, { allowFamily: false }))) {
+      return res.status(403).json({ error: "Access denied. Cannot access another company's financial records." });
+    }
+    const compQuery = isSuper ? rawComp : toSafeInt(user.company_id, 1);
+    const isAll = isSuper && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
+    if (action !== "bank-accounts-list" && action !== "view-doc" && action !== "document-get" && !isAccountantUser) {
+      return res.status(403).json({ error: "Access denied. Accountant, Storeadmin, or Superadmin access required." });
+    }
     await ensureAuditColumnsForTables(sql, "accountant", MODULE_AUDIT_TABLES.accountant);
 
     // ═══════════════ CAPITAL MANAGEMENT ═══════════════
@@ -506,6 +517,9 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const existing = await sql`SELECT * FROM bank_accounts WHERE id = ${accId}`;
       if (existing.length === 0) return res.status(404).json({ error: "Bank account not found" });
+      if (!isSuper && Number(existing[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot update bank account for another company." });
+      }
 
       const compId = existing[0].company_id;
       const isPri = is_primary !== undefined ? !!is_primary : existing[0].is_primary;
@@ -543,6 +557,9 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const existing = await sql`SELECT * FROM bank_accounts WHERE id = ${accId}`;
       if (existing.length === 0) return res.status(404).json({ error: "Bank account not found" });
+      if (!isSuper && Number(existing[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot adjust bank balance for another company." });
+      }
 
       let updatedBalance = parseFloat(existing[0].current_balance || 0);
       if (new_balance !== undefined && new_balance !== null && new_balance !== "") {
@@ -595,6 +612,12 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const accId = parseInt(req.query.id || req.body?.id);
       if (!accId) return res.status(400).json({ error: "Bank Account ID required" });
 
+      const existingAcc = await sql`SELECT id, company_id FROM bank_accounts WHERE id = ${accId} LIMIT 1`;
+      if (existingAcc.length === 0) return res.status(404).json({ error: "Bank account not found" });
+      if (!isSuper && Number(existingAcc[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's bank account." });
+      }
+
       const deleted = await sql`DELETE FROM bank_accounts WHERE id = ${accId} RETURNING *`;
       if (deleted.length === 0) return res.status(404).json({ error: "Bank account not found" });
 
@@ -619,6 +642,12 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
     else if (action === "bank-statements-list") {
       const bankAccId = parseInt(req.query.bank_account_id || req.body?.bank_account_id);
       if (!bankAccId) return res.status(400).json({ error: "Bank Account ID required" });
+      if (!isSuper) {
+        const accCheck = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId} LIMIT 1`;
+        if (accCheck.length > 0 && Number(accCheck[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied for another company's bank statements." });
+        }
+      }
 
       if (!bankStmtsTableEnsured) {
         try {
@@ -684,6 +713,9 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const acc = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId}`;
       if (acc.length === 0) return res.status(404).json({ error: "Bank account not found" });
+      if (!isSuper && Number(acc[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot upload statements for another company." });
+      }
 
       function toValidSqlDate(val) {
         if (!val || typeof val !== 'string') return null;
@@ -746,6 +778,12 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const stmtId = parseInt(req.query.id || req.body?.id);
       if (!stmtId) return res.status(400).json({ error: "Statement ID required" });
 
+      const stmtCheck = await sql`SELECT company_id FROM bank_statements WHERE id = ${stmtId} LIMIT 1`;
+      if (stmtCheck.length === 0) return res.status(404).json({ error: "Bank statement not found" });
+      if (!isSuper && Number(stmtCheck[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's bank statement." });
+      }
+
       await sql`DELETE FROM bank_statements WHERE id = ${stmtId}`;
       return res.status(200).json({ success: true, message: "Bank statement deleted successfully!" });
     }
@@ -758,6 +796,9 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       const accRows = await sql`SELECT * FROM bank_accounts WHERE id = ${bankAccId}`;
       if (accRows.length === 0) return res.status(404).json({ error: "Bank account not found" });
       const bankAcc = accRows[0];
+      if (!isSuper && Number(bankAcc.company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot reconcile transactions for another company." });
+      }
       const compId = bankAcc.company_id;
 
       // Inflows: Sales, Sale Payments, General Payments, Services, Capital Entries
@@ -959,6 +1000,9 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       if (txId) {
         const existing = await sql`SELECT * FROM bank_statement_transactions WHERE id = ${txId}`;
         if (existing.length === 0) return res.status(404).json({ error: "Transaction not found" });
+        if (!isSuper && Number(existing[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot validate another company's transaction." });
+        }
 
         // If previously held, enforce that a proper description is provided
         if (existing[0].status === 'held') {
@@ -985,7 +1029,10 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         if (!bankAccId) return res.status(400).json({ error: "Bank Account ID required" });
         const acc = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId}`;
         if (acc.length === 0) return res.status(404).json({ error: "Bank account not found" });
-        const compId = company_id ? parseInt(company_id) : acc[0].company_id;
+        if (!isSuper && Number(acc[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot validate transaction for another company's account." });
+        }
+        const compId = isSuper ? (company_id ? parseInt(company_id) : acc[0].company_id) : acc[0].company_id;
 
         const inserted = await sql`
           INSERT INTO bank_statement_transactions (
@@ -1063,6 +1110,11 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const txId = parseInt(id);
       if (txId) {
+        const txCheck = await sql`SELECT id, company_id FROM bank_statement_transactions WHERE id = ${txId} LIMIT 1`;
+        if (txCheck.length === 0) return res.status(404).json({ error: "Transaction not found" });
+        if (!isSuper && Number(txCheck[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot hold another company's transaction." });
+        }
         const updated = await sql`
           UPDATE bank_statement_transactions
           SET 
@@ -1096,7 +1148,10 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
         if (!bankAccId) return res.status(400).json({ error: "Bank Account ID required" });
         const acc = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId}`;
         if (acc.length === 0) return res.status(404).json({ error: "Bank account not found" });
-        const compId = company_id ? parseInt(company_id) : acc[0].company_id;
+        if (!isSuper && Number(acc[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot hold transaction for another company's account." });
+        }
+        const compId = isSuper ? (company_id ? parseInt(company_id) : acc[0].company_id) : acc[0].company_id;
 
         const inserted = await sql`
           INSERT INTO bank_statement_transactions (
@@ -1177,6 +1232,12 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const bankAccId = parseInt(req.query.bank_account_id || req.body?.bank_account_id);
       if (!bankAccId) return res.status(400).json({ error: "Bank Account ID required" });
+      if (!isSuper) {
+        const accCheck = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId} LIMIT 1`;
+        if (accCheck.length > 0 && Number(accCheck[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied for another company's transactions." });
+        }
+      }
 
       const pg = parsePaginationParams(req, 10);
       let fromDate = (req.query.from_date || req.body?.from_date || '').trim() || null;
@@ -1281,6 +1342,9 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
       for (const item of items) {
         try {
           if (item.id) {
+            const txCheck = await sql`SELECT company_id FROM bank_statement_transactions WHERE id = ${parseInt(item.id)} LIMIT 1`;
+            if (txCheck.length === 0) continue;
+            if (!isSuper && Number(txCheck[0].company_id) !== Number(user.company_id)) continue;
             await sql`
               UPDATE bank_statement_transactions
               SET status = 'validated', validated_at = NOW(), validated_by = ${user.id}, updated_at = NOW()
@@ -1292,7 +1356,8 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
             if (!bankAccId) continue;
             const acc = await sql`SELECT company_id FROM bank_accounts WHERE id = ${bankAccId}`;
             if (acc.length === 0) continue;
-            const compId = item.company_id ? parseInt(item.company_id) : acc[0].company_id;
+            if (!isSuper && Number(acc[0].company_id) !== Number(user.company_id)) continue;
+            const compId = isSuper ? (item.company_id ? parseInt(item.company_id) : acc[0].company_id) : acc[0].company_id;
 
             await sql`
               INSERT INTO bank_statement_transactions (
@@ -1324,6 +1389,12 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
     else if (action === "statement-transaction-delete") {
       const txId = parseInt(req.query.id || req.body?.id);
       if (!txId) return res.status(400).json({ error: "Transaction ID required" });
+
+      const txCheck = await sql`SELECT id, company_id FROM bank_statement_transactions WHERE id = ${txId} LIMIT 1`;
+      if (txCheck.length === 0) return res.status(404).json({ error: "Transaction not found" });
+      if (!isSuper && Number(txCheck[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's transaction." });
+      }
 
       await sql`DELETE FROM bank_statement_transactions WHERE id = ${txId}`;
       return res.status(200).json({ success: true, message: "Statement transaction removed successfully!" });
@@ -1508,6 +1579,11 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       let result;
       if (id && parseInt(id) > 0) {
+        const existingAL = await sql`SELECT id, company_id FROM assets_liabilities WHERE id = ${parseInt(id)} LIMIT 1`;
+        if (existingAL.length === 0) return res.status(404).json({ error: "Asset / Liability record not found." });
+        if (!isSuperAdminUser && Number(existingAL[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot modify another company's asset/liability entry." });
+        }
         result = await sql`
           UPDATE assets_liabilities SET
             company_id = ${compId},
@@ -1556,6 +1632,12 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
       const itemId = parseInt(req.query.id || req.body?.id);
       if (!itemId) return res.status(400).json({ error: "Asset / Liability ID required." });
+
+      const existingAL = await sql`SELECT id, company_id FROM assets_liabilities WHERE id = ${itemId} LIMIT 1`;
+      if (existingAL.length === 0) return res.status(404).json({ error: "Asset / Liability record not found." });
+      if (!isSuperAdminUser && Number(existingAL[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's asset/liability entry." });
+      }
 
       const deleted = await sql`DELETE FROM assets_liabilities WHERE id = ${itemId} RETURNING *`;
       if (deleted.length === 0) return res.status(404).json({ error: "Asset / Liability record not found." });
@@ -1626,6 +1708,6 @@ module.exports = withRequestMonitor("accountant", async function handler(req, re
 
   } catch (error) {
     console.error(`api/accountant error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

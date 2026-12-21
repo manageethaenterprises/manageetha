@@ -16,6 +16,7 @@ const {
   sendPasswordResetOtpMail
 } = require("../shared/settingsHandler");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
+const { generateSecureOtp, safeErrorPayload } = require("../shared/sqlSafety");
 const { handleNotifications, safeEmitNotification } = require("../shared/notificationCenter");
 const {
   ALLOWED_SECURITY_EMAILS,
@@ -40,9 +41,13 @@ async function ensureUsersLogoutCol(sql) {
 module.exports = withRequestMonitor("auth", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
+  const rawAction = req.query.action || req.body?.action;
+  if (rawAction === "not-found" || rawAction === "forbidden") {
+    return res.status(404).json({ error: "Not found" });
+  }
+
   const action =
-    req.query.action ||
-    req.body?.action ||
+    rawAction ||
     (req.url && req.url.includes("/login")
       ? "login"
       : req.url && req.url.includes("/logout")
@@ -282,7 +287,7 @@ function getISTTime(d = new Date()) {
       });
     } catch (error) {
       console.error("Login error:", error);
-      return res.status(500).json({ error: "Login failed", details: error.message });
+      return res.status(500).json(safeErrorPayload("Login failed", error));
     }
   }
 
@@ -525,7 +530,7 @@ function getISTTime(d = new Date()) {
 
       return res.status(200).json({ success: true, message: "Password changed successfully" });
     } catch (error) {
-      return res.status(500).json({ error: "Failed to change password", details: error.message });
+      return res.status(500).json(safeErrorPayload("Failed to change password", error));
     }
   }
 
@@ -632,7 +637,7 @@ function getISTTime(d = new Date()) {
 
       await ensureSettingsTables(sql);
 
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const otpCode = generateSecureOtp(6);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
       await sql`UPDATE password_reset_otps SET is_used = true WHERE user_id = ${curUser.id} AND is_used = false`;
@@ -860,7 +865,7 @@ function getISTTime(d = new Date()) {
       });
     } catch (error) {
       console.error("forgot-password-reset error:", error);
-      return res.status(500).json({ error: "Failed to reset password", details: error.message });
+      return res.status(500).json(safeErrorPayload("Failed to reset password", error));
     }
   }
 

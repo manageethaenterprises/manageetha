@@ -7,6 +7,9 @@ const {
   applyPagedSliceFallback
 } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
+const { toSafeInt, isSuperadminUser, hasAnyRole, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
+const PAYROLL_ADMIN_ROLES = ["superadmin", "storeadmin", "store_admin", "hr", "hr_manager", "accountant", "admin", "owner"];
+const HR_LEAVE_ADMIN_ROLES = ["superadmin", "storeadmin", "store_admin", "hr", "hr_manager", "admin", "owner"];
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification } = require("../shared/notificationCenter");
@@ -150,10 +153,15 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
   const action = req.query.action || req.body?.action || "list";
 
   try {
-    const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
+    const isSuper = isSuperadminUser(user);
+    const isPayrollAdmin = hasAnyRole(user, PAYROLL_ADMIN_ROLES);
     const rawComp = req.query.company_id || req.body?.company_id;
-    const isAll = (rawComp === "all" || (!rawComp && isSuper));
-    const compQuery = isAll ? "all" : String(safeInt(rawComp, user.company_id || 1));
+    if (!isSuper && rawComp && rawComp !== "all" && !(await canAccessCompany(sql, user, rawComp, { allowFamily: false }))) {
+      return res.status(403).json({ error: "Access denied. Cannot access another company's payroll records." });
+    }
+    const isAll = isSuper && (rawComp === "all" || !rawComp);
+    const compQuery = isAll ? "all" : String(isSuper ? safeInt(rawComp, user.company_id || 1) : safeInt(user.company_id, 1));
+    const selfEmpId = toSafeInt(user.employee_id, null);
 
     await ensurePayrollSchema(sql);
 
@@ -318,6 +326,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           LEFT JOIN users u ON (e.user_id = u.id OR u.employee_id = e.id)
           LEFT JOIN users u_mod ON u_mod.id = COALESCE(p.modified_by, e.modified_by)
           WHERE e.company_id = ${cId} AND e.employment_status = 'active'
+            AND (${isPayrollAdmin} OR e.user_id = ${user.id} OR (${selfEmpId !== null} AND e.id = ${selfEmpId || -1}))
             AND LOWER(COALESCE(e.name, '')) != 'superadmin'
             AND LOWER(COALESCE(e.department, '')) != 'superadmin'
             AND (u.role IS NULL OR LOWER(u.role) != 'superadmin')
@@ -350,8 +359,11 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
 
     // ═══════════════ PROCESS MONTHLY SALARIES ═══════════════
     else if (action === "process") {
+      if (!isPayrollAdmin) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, HR, or Accountant can process payroll." });
+      }
       const { company_id, month, total_working_days } = req.body;
-      const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : null) : user.company_id;
+      const compId = isSuper ? (company_id ? parseInt(company_id) : null) : safeInt(user.company_id, 0);
 
       if (!compId || !month) return res.status(400).json({ error: "Company and Month (YYYY-MM) required" });
 
@@ -648,7 +660,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
 
     // ═══════════════ ADJUST SALARY & PAYMENT SETTINGS ═══════════════
     else if (action === "adjust-salary" || action === "salary-adjust") {
-      if (!['superadmin', 'storeadmin', 'hr', 'hr_manager', 'accountant'].includes(user.role)) {
+      if (!isPayrollAdmin) {
         return res.status(403).json({ error: "Access denied. HR/Storeadmin/Superadmin only." });
       }
 
@@ -935,9 +947,22 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
 
     // ═══════════════ MARK SALARY PAID ═══════════════
     else if (action === "update-status") {
+      if (!isPayrollAdmin) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, HR, or Accountant can update salary payment status." });
+      }
       const { payroll_ids, payment_mode, transaction_ref } = req.body;
       if (!Array.isArray(payroll_ids) || payroll_ids.length === 0) {
         return res.status(400).json({ error: "payroll_ids array required" });
+      }
+
+      const cleanIds = payroll_ids.map(x => parseInt(x, 10)).filter(n => !isNaN(n) && n > 0);
+      if (cleanIds.length === 0) return res.status(400).json({ error: "Valid payroll_ids required" });
+
+      if (!isSuper) {
+        const crossCheck = await sql`SELECT id, company_id FROM payroll WHERE id = ANY(${cleanIds}) AND company_id != ${safeInt(user.company_id, 0)} LIMIT 1`;
+        if (crossCheck.length > 0) {
+          return res.status(403).json({ error: "Access denied. Cannot modify payroll records from another company." });
+        }
       }
 
       await sql`
@@ -949,18 +974,27 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           payment_date = CURRENT_DATE,
           payment_mode = ${payment_mode || 'bank_transfer'},
           transaction_ref = ${transaction_ref || null}
-        WHERE id = ANY(${payroll_ids})
+        WHERE id = ANY(${cleanIds}) AND (${isSuper} OR company_id = ${safeInt(user.company_id, 0)})
         RETURNING id
       `;
 
-      return res.status(200).json({ success: true, message: `${payroll_ids.length} salaries marked as Paid` });
+      return res.status(200).json({ success: true, message: `${cleanIds.length} salaries marked as Paid` });
     }
 
     // ═══════════════ RELEASE HELD SALARY ═══════════════
     else if (action === "release-hold") {
+      if (!isPayrollAdmin) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, HR, or Accountant can release held salaries." });
+      }
       const { payroll_id, payment_mode, transaction_ref } = req.body;
       const pId = payroll_id || req.body?.id;
       if (!pId) return res.status(400).json({ error: "payroll_id required" });
+
+      const existingPay = await sql`SELECT id, company_id FROM payroll WHERE id = ${parseInt(pId)} LIMIT 1`;
+      if (existingPay.length === 0) return res.status(404).json({ error: "Payroll record not found" });
+      if (!isSuper && Number(existingPay[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot release held salary for another company." });
+      }
 
       const updated = await sql`
         UPDATE payroll SET
@@ -1021,6 +1055,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
           JOIN employees e ON a.employee_id = e.id
           LEFT JOIN companies c ON a.company_id = c.id
           WHERE (${isAll} OR a.company_id = ${cId})
+            AND (${isPayrollAdmin} OR e.user_id = ${user.id} OR (${selfEmpId !== null} AND a.employee_id = ${selfEmpId || -1}))
             AND (
               ${searchPat === null}
               OR COALESCE(e.name, '') ILIKE ${searchPat}
@@ -1047,6 +1082,7 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         LEFT JOIN companies c ON a.company_id = c.id
         LEFT JOIN users u_mod ON u_mod.id = COALESCE(a.modified_by, a.approved_by)
         WHERE (${isAll} OR a.company_id = ${cId})
+          AND (${isPayrollAdmin} OR e.user_id = ${user.id} OR (${selfEmpId !== null} AND a.employee_id = ${selfEmpId || -1}))
           AND (
             ${searchPat === null}
             OR COALESCE(e.name, '') ILIKE ${searchPat}
@@ -1067,11 +1103,21 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
     }
 
     else if (action === "advance-create") {
+      if (!isPayrollAdmin) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, HR, or Accountant can grant salary advances." });
+      }
       const { company_id, employee_id, advance_date, amount, monthly_deduction, payment_mode, transaction_ref } = req.body;
-      const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : null) : user.company_id;
+      const compId = isSuper ? (company_id ? parseInt(company_id) : null) : safeInt(user.company_id, 0);
 
       if (!compId || !employee_id || !amount || parseFloat(amount) <= 0) {
         return res.status(400).json({ error: "Company, Employee, and a valid Advance Amount are required" });
+      }
+
+      if (!isSuper) {
+        const empCheck = await sql`SELECT company_id FROM employees WHERE id = ${parseInt(employee_id)} LIMIT 1`;
+        if (empCheck.length === 0 || Number(empCheck[0].company_id) !== Number(compId)) {
+          return res.status(403).json({ error: "Access denied. Employee does not belong to your company." });
+        }
       }
 
       const advAmt = parseFloat(amount);
@@ -1127,6 +1173,9 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
     }
 
     else if (action === "advance-repay") {
+      if (!isPayrollAdmin) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, HR, or Accountant can record advance repayments." });
+      }
       const { advance_id, amount, receipt_date, payment_mode, transaction_ref } = req.body;
       if (!advance_id || !amount || parseFloat(amount) <= 0) {
         return res.status(400).json({ error: "Advance ID and valid Repayment Amount required" });
@@ -1135,12 +1184,15 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       const advId = parseInt(advance_id);
       const repayAmt = parseFloat(amount);
       const rDate = receipt_date || new Date().toISOString().slice(0, 10);
-      const rNum = await getNextFamilyAdvanceReceiptNumber(sql, adv.company_id);
 
       const advRows = await sql`SELECT * FROM employee_advances WHERE id = ${advId} LIMIT 1`;
       if (advRows.length === 0) return res.status(404).json({ error: "Advance record not found" });
 
       const adv = advRows[0];
+      if (!isSuper && Number(adv.company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot record advance repayment for another company." });
+      }
+      const rNum = await getNextFamilyAdvanceReceiptNumber(sql, adv.company_id);
       const curRepaid = parseFloat(adv.total_repaid || 0);
       const totalAmt = parseFloat(adv.amount || 0);
 
@@ -1175,6 +1227,14 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       const { advance_id } = req.query;
       if (!advance_id) return res.status(400).json({ error: "advance_id required" });
 
+      const advRows = await sql`SELECT id, company_id, employee_id FROM employee_advances WHERE id = ${parseInt(advance_id)} LIMIT 1`;
+      if (advRows.length === 0) return res.status(404).json({ error: "Advance record not found" });
+      const adv = advRows[0];
+      const isSelfAdv = selfEmpId !== null && Number(adv.employee_id) === Number(selfEmpId);
+      if (!isSuper && !isSelfAdv && !(isPayrollAdmin && Number(adv.company_id) === Number(user.company_id))) {
+        return res.status(403).json({ error: "Access denied for this advance receipt." });
+      }
+
       const receipts = await sql`
         SELECT * FROM employee_advance_receipts
         WHERE advance_id = ${parseInt(advance_id)}
@@ -1185,8 +1245,17 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
     }
 
     else if (action === "advance-cancel") {
+      if (!isPayrollAdmin) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, HR, or Accountant can cancel advances." });
+      }
       const { advance_id } = req.body;
       if (!advance_id) return res.status(400).json({ error: "advance_id required" });
+
+      const advRows = await sql`SELECT id, company_id FROM employee_advances WHERE id = ${parseInt(advance_id)} LIMIT 1`;
+      if (advRows.length === 0) return res.status(404).json({ error: "Advance record not found" });
+      if (!isSuper && Number(advRows[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot cancel advances for another company." });
+      }
 
       await sql`
         UPDATE employee_advances SET repayment_status = 'cancelled', updated_at = NOW()
@@ -1224,7 +1293,9 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       const searchQ = normalizeSearchQuery(req);
       const searchPat = searchQ ? `%${searchQ}%` : null;
       const statusFilter = String(req.query.status || 'all').toLowerCase().trim();
-      const empFilterId = req.query.employee_id ? safeInt(req.query.employee_id, null) : null;
+      const canManageLeaves = hasAnyRole(user, HR_LEAVE_ADMIN_ROLES);
+      const requestedEmpId = req.query.employee_id ? safeInt(req.query.employee_id, null) : null;
+      const empFilterId = canManageLeaves ? requestedEmpId : (selfEmpId || -1);
       const cId = isAll ? null : safeInt(compQuery, 1);
 
       let totalCount = 0;
@@ -1317,8 +1388,16 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
       } catch (e) {}
 
       let { company_id, employee_id, leave_type_id, leave_type, start_date, end_date, reason } = req.body;
-      
-      if (!employee_id) {
+      const canManageLeaves = hasAnyRole(user, HR_LEAVE_ADMIN_ROLES);
+
+      if (!canManageLeaves) {
+        if (selfEmpId) {
+          employee_id = selfEmpId;
+        } else {
+          const empFind = await sql`SELECT id FROM employees WHERE user_id = ${user.id} LIMIT 1`;
+          if (empFind.length > 0) employee_id = empFind[0].id;
+        }
+      } else if (!employee_id) {
         if (user.employee_id) {
           employee_id = user.employee_id;
         } else {
@@ -1327,7 +1406,13 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
         }
       }
 
-      const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : (user.company_id || 1)) : (user.company_id || 1);
+      const compId = isSuper ? (company_id ? parseInt(company_id) : (user.company_id || 1)) : (user.company_id || 1);
+      if (!isSuper && employee_id) {
+        const empCheck = await sql`SELECT company_id FROM employees WHERE id = ${parseInt(employee_id)} LIMIT 1`;
+        if (empCheck.length > 0 && Number(empCheck[0].company_id) !== Number(compId)) {
+          return res.status(403).json({ error: "Access denied. Cannot submit leave request for another company." });
+        }
+      }
 
       if (!compId || !employee_id || !start_date || !end_date) {
         return res.status(400).json({ error: "Missing required leave fields (Employee, Start Date, End Date)" });
@@ -1377,6 +1462,9 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
     }
 
     else if (action === "leave-approve" || action === "approve-leave" || action === "leave-reject" || action === "reject-leave") {
+      if (!hasAnyRole(user, HR_LEAVE_ADMIN_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, or HR can approve or reject leave applications." });
+      }
       const { id, leave_id, status, remarks } = req.body;
       const targetId = id || leave_id;
       if (!targetId) return res.status(400).json({ error: "Application ID required" });
@@ -1572,6 +1660,6 @@ module.exports = withRequestMonitor("payroll", async function handler(req, res) 
 
   } catch (error) {
     console.error(`api/payroll error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

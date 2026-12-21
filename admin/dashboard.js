@@ -256,6 +256,18 @@ function esc(str) {
   return d.innerHTML;
 }
 
+function sanitizeCsvCell(val) {
+  if (val === null || val === undefined) return "";
+  const s = String(val);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+window.sanitizeCsvCell = sanitizeCsvCell;
+
+window.isSafePreviewDataUrl = function (url) {
+  if (!url || typeof url !== "string") return false;
+  return /^data:(application\/pdf|image\/(png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=\s]+$/i.test(url.trim());
+};
+
 function formatCurrency(amount) {
   const num = parseFloat(amount) || 0;
   return "₹" + num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1996,7 +2008,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261221_v30";
+const ERP_MODULE_VERSION = "20261221_v31";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter

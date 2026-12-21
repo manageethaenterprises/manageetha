@@ -2,6 +2,7 @@ const { getSQL } = require("../shared/db");
 const { getNextFamilyServiceJobNumber, getNextFamilyServiceReceiptNumber, getNextFamilyWarrantyReplacementNumber } = require("../shared/companyFamily");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
+const { isSuperadminUser, hasAnyRole, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
@@ -155,9 +156,13 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
   const action = req.query.action || req.body?.action || "job-list";
 
   try {
-    // Non-superadmin users always scoped to their own company
-    const compQuery = user.role === "superadmin" ? (req.query.company_id || "all") : user.company_id;
-    const isAll = user.role === "superadmin" && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
+    const isSuper = isSuperadminUser(user);
+    const rawComp = req.query.company_id || req.body?.company_id;
+    if (!isSuper && rawComp && rawComp !== "all" && !(await canAccessCompany(sql, user, rawComp, { allowFamily: true }))) {
+      return res.status(403).json({ error: "Access denied for another company's service records." });
+    }
+    const compQuery = isSuper ? (rawComp || "all") : (rawComp && rawComp !== "all" ? rawComp : user.company_id);
+    const isAll = isSuper && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
     await ensureServicesSchema(sql);
 
     // ═══════════════ LOOKUP WARRANTY & SALE DETAILS ═══════════════
@@ -499,6 +504,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       if (existing.length === 0) return res.status(404).json({ error: "Job not found" });
 
       const currentJob = existing[0];
+      if (!isSuper && Number(currentJob.company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot update job status for another company." });
+      }
       const newStatus = status || currentJob.status;
       const newLabor = labor_charge !== undefined && labor_charge !== "" ? parseFloat(labor_charge) : parseFloat(currentJob.labor_charge || 0);
       const newGrand = newLabor + parseFloat(currentJob.total_parts_cost || 0) + parseFloat(currentJob.gst_amount || 0);
@@ -550,6 +558,12 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const jId = parseInt(job_id);
       if (!jId) return res.status(400).json({ error: "Job ID required" });
 
+      const jobRows = await sql`SELECT company_id, labor_charge, paid_amount FROM service_jobs WHERE id = ${jId}`;
+      if (jobRows.length === 0) return res.status(404).json({ error: "Service job not found" });
+      if (!isSuper && Number(jobRows[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot modify service job from another company." });
+      }
+
       const qty = parseInt(quantity || 1, 10);
       const price = parseFloat(unit_price || 0);
       const gstRate = parseFloat(gst_rate || 0);
@@ -594,7 +608,6 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const partsGst = parseFloat(partsSumRows[0].total_parts_gst || 0);
       const partsGrand = parseFloat(partsSumRows[0].total_parts_grand || 0);
 
-      const jobRows = await sql`SELECT labor_charge, paid_amount FROM service_jobs WHERE id = ${jId}`;
       const lCharge = parseFloat(jobRows[0]?.labor_charge || 0);
       const paidAmt = parseFloat(jobRows[0]?.paid_amount || 0);
 
@@ -636,6 +649,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       if (jobRows.length === 0) return res.status(404).json({ error: "Service job not found" });
 
       const job = jobRows[0];
+      if (!isSuper && Number(job.company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot record payment for another company's service job." });
+      }
       const compId = job.company_id;
 
       const newRcptNo = await getNextFamilyServiceReceiptNumber(sql, compId);
@@ -773,6 +789,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         WHERE sj.id = ${jobId}
       `;
       if (jobRows.length === 0) return res.status(404).json({ error: "Job not found" });
+      if (!isSuper && !(await canAccessCompany(sql, user, jobRows[0].company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot view service job from another company." });
+      }
       hydrateActorUsernames(jobRows);
 
       const parts = await sql`SELECT * FROM service_parts WHERE job_id = ${jobId} ORDER BY id ASC`;
@@ -831,6 +850,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
     }
 
     else if (action === "mechanic-create") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "service", "service_manager", "hr", "hr_manager", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Admin/Service/HR managers can add technicians." });
+      }
       const { company_id, name, phone, role, specialization } = req.body;
       const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : null) : user.company_id;
       if (!compId || !name) return res.status(400).json({ error: "Company and Mechanic Name required" });
@@ -878,10 +900,13 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const partId = parseInt(req.body?.id || req.query.id);
       if (!partId) return res.status(400).json({ error: "Part ID required" });
 
-      const partRow = await sql`SELECT * FROM service_parts WHERE id = ${partId}`;
+      const partRow = await sql`SELECT sp.*, sj.company_id as job_company_id FROM service_parts sp LEFT JOIN service_jobs sj ON sp.job_id = sj.id WHERE sp.id = ${partId}`;
       if (partRow.length === 0) return res.status(404).json({ error: "Spare part not found" });
 
       const part = partRow[0];
+      if (!isSuper && part.job_company_id && Number(part.job_company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete spare parts from another company's service job." });
+      }
       await sql`DELETE FROM service_parts WHERE id = ${partId}`;
 
       // Restore inventory stock if it was deducted from inventory
@@ -1251,6 +1276,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
         WHERE wr.id = ${wrId}
       `;
       if (rows.length === 0) return res.status(404).json({ error: "Warranty replacement record not found" });
+      if (!isSuper && !(await canAccessCompany(sql, user, rows[0].company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot view warranty replacement from another company." });
+      }
 
       return res.status(200).json({ success: true, replacement: rows[0] });
     }
@@ -1286,6 +1314,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       `;
       if (saleRows.length === 0) return res.status(404).json({ error: "Original invoiced sale record not found" });
       const saleObj = saleRows[0];
+      if (!isSuper && !(await canAccessCompany(sql, user, saleObj.company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot create warranty replacement for another company's invoice." });
+      }
 
       const origInvNo = (saleObj.inv_no_ref || saleObj.invoice_number || "").trim();
       if (!origInvNo) {
@@ -1443,6 +1474,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const existingRows = await sql`SELECT * FROM warranty_replacements WHERE id = ${wrId} LIMIT 1`;
       if (existingRows.length === 0) return res.status(404).json({ error: "Warranty replacement record not found" });
       const wr = existingRows[0];
+      if (!isSuper && !(await canAccessCompany(sql, user, wr.company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot update warranty replacement from another company." });
+      }
 
       if (["serviced_restocked", "supplier_physical_received", "supplier_credit_settled"].includes(wr.stock_disposition)) {
         return res.status(400).json({ error: `Stock disposition is already finalized (${wr.stock_disposition}).` });
@@ -1505,6 +1539,9 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
       const existingRows = await sql`SELECT * FROM warranty_replacements WHERE id = ${wrId} LIMIT 1`;
       if (existingRows.length === 0) return res.status(404).json({ error: "Warranty replacement record not found" });
       const wr = existingRows[0];
+      if (!isSuper && !(await canAccessCompany(sql, user, wr.company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot update warranty replacement from another company." });
+      }
 
       if (["serviced_restocked", "supplier_physical_received", "supplier_credit_settled"].includes(wr.stock_disposition)) {
         return res.status(400).json({ error: `Stock disposition already completed (${wr.stock_disposition}). Cannot restock twice.` });
@@ -1636,6 +1673,6 @@ module.exports = withRequestMonitor("services", async function handler(req, res)
 
   } catch (error) {
     console.error(`api/services error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

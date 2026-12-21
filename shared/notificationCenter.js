@@ -1549,7 +1549,8 @@ async function handleNotifications(req, res) {
     return res.status(400).json({ error: `Unknown notification action: ${action || "none"}` });
   } catch (err) {
     console.error("Notification API error:", err);
-    return res.status(500).json({ error: "Notification operation failed", details: err.message });
+    const isProd = Boolean(process.env.VERCEL === "1" || process.env.VERCEL_ENV === "production" || process.env.NODE_ENV === "production");
+    return res.status(500).json({ error: "Notification operation failed", ...(isProd ? {} : { details: err.message }) });
   }
 }
 

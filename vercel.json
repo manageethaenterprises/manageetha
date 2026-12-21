@@ -3,6 +3,13 @@
   "outputDirectory": ".",
   "cleanUrls": true,
   "rewrites": [
+    { "source": "/shared/:path*", "destination": "/api/auth?action=not-found" },
+    { "source": "/desktop/:path*", "destination": "/api/auth?action=not-found" },
+    { "source": "/README.md", "destination": "/api/auth?action=not-found" },
+    { "source": "/package.json", "destination": "/api/auth?action=not-found" },
+    { "source": "/package-lock.json", "destination": "/api/auth?action=not-found" },
+    { "source": "/vercel.json", "destination": "/api/auth?action=not-found" },
+    { "source": "/dev-server.js", "destination": "/api/auth?action=not-found" },
     { "source": "/api/setup", "destination": "/api/setup" },
     { "source": "/api/auth/login", "destination": "/api/auth?action=login" },
     { "source": "/api/auth/me", "destination": "/api/auth?action=me" },
@@ -69,7 +76,9 @@
         { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive, nosnippet, noimageindex" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "X-Frame-Options", "value": "SAMEORIGIN" },
-        { "key": "Referrer-Policy", "value": "same-origin" }
+        { "key": "Referrer-Policy", "value": "same-origin" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" },
+        { "key": "Content-Security-Policy", "value": "frame-ancestors 'self'; object-src 'none'; base-uri 'self'" }
       ]
     },
     {

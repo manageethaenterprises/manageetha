@@ -1,6 +1,7 @@
 const { getSQL } = require("../shared/db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
+const { hasAnyRole, isSuperadminUser, canAccessCompany, sanitizeEmailHeaderValue, safeErrorPayload } = require("../shared/sqlSafety");
 const nodemailer = require("nodemailer");
 const {
   withRequestMonitor,
@@ -84,8 +85,17 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
   const action = req.query.action || req.body?.action || "sms-logs";
 
   try {
-    const compQuery = req.query.company_id || req.body?.company_id || (user.role === 'superadmin' ? 'all' : user.company_id);
-    const isAll = user.role === 'superadmin' && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
+    const isSuper = isSuperadminUser(user);
+    if (!hasAnyRole(user, ["storeadmin", "store_admin", "marketing", "marketing_manager", "admin", "owner"])) {
+      return res.status(403).json({ error: "Access denied. Marketing or Admin access required." });
+    }
+
+    const rawComp = req.query.company_id || req.body?.company_id || (isSuper ? 'all' : user.company_id);
+    if (!isSuper && rawComp && rawComp !== 'all' && !(await canAccessCompany(sql, user, rawComp, { allowFamily: false }))) {
+      return res.status(403).json({ error: "Access denied for another company's marketing resources." });
+    }
+    const compQuery = isSuper ? rawComp : (user.company_id || 1);
+    const isAll = isSuper && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
 
     // ═══════════════ DLT SMS LOGS & BROADCAST ═══════════════
     if (action === "sms-logs") {
@@ -224,6 +234,11 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       let result;
       if (id) {
         const sId = parseInt(id);
+        const existingSmtp = await sql`SELECT id, company_id FROM smtp_settings WHERE id = ${sId} LIMIT 1`;
+        if (existingSmtp.length === 0) return res.status(404).json({ error: "SMTP Profile not found" });
+        if (!isSuper && Number(existingSmtp[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot modify another company's SMTP configuration." });
+        }
         const updated = await sql`
           UPDATE smtp_settings SET
             company_id = ${resolvedCompanyId},
@@ -278,6 +293,12 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       const smtpId = parseInt(req.body?.id || req.query.id);
       if (!smtpId) return res.status(400).json({ error: "SMTP ID required" });
 
+      const existingSmtp = await sql`SELECT id, company_id FROM smtp_settings WHERE id = ${smtpId} LIMIT 1`;
+      if (existingSmtp.length === 0) return res.status(404).json({ error: "SMTP Profile not found" });
+      if (!isSuper && Number(existingSmtp[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's SMTP profile." });
+      }
+
       const deleted = await sql`DELETE FROM smtp_settings WHERE id = ${smtpId} RETURNING id, profile_name`;
       if (deleted.length === 0) return res.status(404).json({ error: "SMTP Profile not found" });
 
@@ -291,6 +312,9 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       if (smtp_id) {
         const rows = await sql`SELECT * FROM smtp_settings WHERE id = ${parseInt(smtp_id)}`;
         if (rows.length > 0) {
+          if (!isSuper && Number(rows[0].company_id) !== Number(user.company_id)) {
+            return res.status(403).json({ error: "Access denied. Cannot use another company's SMTP configuration." });
+          }
           smtpConfig = {
             ...rows[0],
             ...(smtp_host ? { smtp_host } : {}),
@@ -396,7 +420,12 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       let smtpProfile = null;
       if (smtp_id) {
         const sRows = await sql`SELECT * FROM smtp_settings WHERE id = ${parseInt(smtp_id)}`;
-        if (sRows.length > 0) smtpProfile = sRows[0];
+        if (sRows.length > 0) {
+          if (!isSuper && sRows[0].company_id && Number(sRows[0].company_id) !== Number(user.company_id)) {
+            return res.status(403).json({ error: "Access denied. Cannot send via another company's SMTP profile." });
+          }
+          smtpProfile = sRows[0];
+        }
       }
 
       if (!smtpProfile) {
@@ -449,14 +478,19 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         let custName = custObj.name || "Valued Customer";
         let custPhone = custObj.phone || "";
 
-        // Personalize subject & body
-        let personalizedSubject = subject
+        // Personalize & CRLF-sanitize email headers
+        const safeSenderName = sanitizeEmailHeaderValue(smtpProfile.from_name || "", 120);
+        const safeFromAddr = sanitizeEmailHeaderValue(smtpProfile.from_email, 200);
+        const safeTo = sanitizeEmailHeaderValue(targetEmail, 240);
+        const safeCc = recipientList.length === 1 && cc_email ? sanitizeEmailHeaderValue(cc_email, 500) : undefined;
+        const safeBcc = recipientList.length === 1 && bcc_email ? sanitizeEmailHeaderValue(bcc_email, 500) : undefined;
+        let personalizedSubject = sanitizeEmailHeaderValue(subject
           .replace(/\{\{customer_name\}\}/gi, custName)
           .replace(/\{\{name\}\}/gi, custName)
           .replace(/\{\{company_name\}\}/gi, companyName)
           .replace(/\{\{company\}\}/gi, companyName)
           .replace(/\{\{date\}\}/gi, todayStr)
-          .replace(/\{\{sender_name\}\}/gi, senderName);
+          .replace(/\{\{sender_name\}\}/gi, senderName), 255);
 
         let rawContent = body_html || `<p>${body_text || ''}</p>`;
         let personalizedHtml = rawContent
@@ -474,10 +508,10 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
         try {
           await transporter.sendMail({
-            from: smtpProfile.from_name ? `"${smtpProfile.from_name}" <${smtpProfile.from_email}>` : smtpProfile.from_email,
-            to: targetEmail,
-            cc: recipientList.length === 1 ? (cc_email || undefined) : undefined,
-            bcc: recipientList.length === 1 ? (bcc_email || undefined) : undefined,
+            from: safeSenderName ? `"${safeSenderName}" <${safeFromAddr}>` : safeFromAddr,
+            to: safeTo,
+            cc: safeCc || undefined,
+            bcc: safeBcc || undefined,
             subject: personalizedSubject,
             html: appendInspenoxFooter(personalizedHtml)
           });
@@ -638,6 +672,12 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
       let result;
       if (id) {
+        const tplId = parseInt(id);
+        const existingTpl = await sql`SELECT id, company_id FROM email_templates WHERE id = ${tplId} LIMIT 1`;
+        if (existingTpl.length === 0) return res.status(404).json({ error: "Email template not found" });
+        if (!isSuper && Number(existingTpl[0].company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot update another company's email template." });
+        }
         const updated = await sql`
           UPDATE email_templates SET
             company_id = ${resCompId},
@@ -645,7 +685,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
             subject = ${subject.trim()},
             body_html = ${body_html},
             updated_at = NOW()
-          WHERE id = ${parseInt(id)}
+          WHERE id = ${tplId}
           RETURNING *
         `;
         result = updated[0];
@@ -664,6 +704,12 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
     else if (action === "template-delete") {
       const tId = parseInt(req.body?.id || req.query.id);
       if (!tId) return res.status(400).json({ error: "Template ID required" });
+
+      const existingTpl = await sql`SELECT id, company_id FROM email_templates WHERE id = ${tId} LIMIT 1`;
+      if (existingTpl.length === 0) return res.status(404).json({ error: "Email template not found" });
+      if (!isSuper && Number(existingTpl[0].company_id) !== Number(user.company_id)) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's email template." });
+      }
 
       await sql`DELETE FROM email_templates WHERE id = ${tId}`;
       return res.status(200).json({ success: true, message: "Email template deleted successfully!" });
@@ -736,6 +782,6 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
   } catch (error) {
     console.error(`api/marketing error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

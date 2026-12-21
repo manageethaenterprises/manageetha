@@ -2,6 +2,7 @@ const { getSQL } = require("../shared/db");
 const { getCompanyFamilyInfo } = require("../shared/companyFamily");
 const { parsePaginationParams, normalizeSearchQuery, applyPagedSliceFallback } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
+const { isSuperadminUser, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { ensureAuditColumnsForTables, MODULE_AUDIT_TABLES } = require("../shared/auditTrail");
 
@@ -35,8 +36,11 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
   const action = req.query.action || req.body?.action || "auditor-transactions";
 
   try {
-    const isSuperAdmin = (user && user.role === "superadmin");
-    const compQuery = isSuperAdmin ? (req.query.company_id || "all") : user.company_id;
+    const isSuperAdmin = isSuperadminUser(user);
+    if (!isSuperAdmin && req.query.company_id && req.query.company_id !== "all" && !(await canAccessCompany(sql, user, req.query.company_id, { allowFamily: true }))) {
+      return res.status(403).json({ error: "Access denied for another company's reports." });
+    }
+    const compQuery = isSuperAdmin ? (req.query.company_id || "all") : (req.query.company_id && req.query.company_id !== "all" ? req.query.company_id : user.company_id);
     const isAll = isSuperAdmin && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery, 10)));
     const targetCompId = !isAll ? (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || 1) : null;
     const startDate = req.query.start_date || "1970-01-01";
@@ -1650,6 +1654,6 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
 
   } catch (error) {
     console.error(`api/reports error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

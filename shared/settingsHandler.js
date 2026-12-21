@@ -13,6 +13,7 @@ const {
   getInspenoxGmailConfig
 } = require("./securityMonitor");
 const { ensureAuditColumnsForTables } = require("./auditTrail");
+const { generateSecureOtp, buildSafeErrorDetails } = require("./sqlSafety");
 const { safeEmitNotification } = require("./notificationCenter");
 const { verifySessionToken, revokeUserSessions } = require("./authSession");
 const bcrypt = require("bcryptjs");
@@ -319,13 +320,13 @@ async function handleSettings(req, res) {
       // Invalidate existing unused OTPs for this user
       await sql`UPDATE password_reset_otps SET is_used = true WHERE user_id = ${user.id} AND is_used = false`;
 
-      // Generate 6-digit numeric OTP
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      // Generate 6-digit cryptographically secure OTP
+      const otpCode = generateSecureOtp(6);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
       await sql`
-        INSERT INTO password_reset_otps (user_id, email, otp_code, expires_at, is_used)
-        VALUES (${user.id}, ${targetEmail}, ${otpCode}, ${expiresAt}, false)
+        INSERT INTO password_reset_otps (user_id, email, otp_code, attempts, expires_at, is_used)
+        VALUES (${user.id}, ${targetEmail}, ${otpCode}, 0, ${expiresAt}, false)
       `;
 
       try {
@@ -384,24 +385,40 @@ async function handleSettings(req, res) {
         return res.status(400).json({ error: "New password and Confirm password do not match. Please re-enter." });
       }
 
-      // Check OTP in DB
+      // Check active OTP in DB (with brute-force attempt limit)
       const otpRows = await sql`
         SELECT * FROM password_reset_otps
         WHERE user_id = ${user.id}
-          AND otp_code = ${cleanOtp}
           AND is_used = false
         ORDER BY id DESC
         LIMIT 1
       `;
 
       if (otpRows.length === 0) {
-        return res.status(400).json({ error: "Invalid OTP code. Please enter the correct code or request a new one." });
+        return res.status(400).json({ error: "No active OTP request found. Please click 'Send OTP' to receive a new code." });
       }
 
       const otpRecord = otpRows[0];
       const now = new Date();
       if (new Date(otpRecord.expires_at) < now) {
+        await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
         return res.status(400).json({ error: "This OTP code has expired. Please click 'Send OTP' to receive a new code." });
+      }
+
+      const curAttempts = parseInt(otpRecord.attempts, 10) || 0;
+      if (curAttempts >= 5) {
+        await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+        return res.status(429).json({ error: "Too many wrong OTP attempts. Please request a fresh OTP." });
+      }
+
+      if (otpRecord.otp_code !== cleanOtp) {
+        const nextAttempts = curAttempts + 1;
+        await sql`
+          UPDATE password_reset_otps
+          SET attempts = ${nextAttempts}, is_used = ${nextAttempts >= 5}
+          WHERE id = ${otpRecord.id}
+        `;
+        return res.status(400).json({ error: `Invalid OTP code (${5 - nextAttempts} attempt(s) remaining). Please enter the correct code or request a new one.` });
       }
 
       // Hash password and update user
@@ -630,13 +647,13 @@ async function handleSettings(req, res) {
         return res.status(400).json({ error: "User does not have an email address registered." });
       }
 
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const otpCode = generateSecureOtp(6);
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
       await sql`UPDATE password_reset_otps SET is_used = true WHERE user_id = ${targetId} AND is_used = false`;
       await sql`
-        INSERT INTO password_reset_otps (user_id, email, otp_code, expires_at, is_used)
-        VALUES (${targetId}, ${targetUser.email}, ${otpCode}, ${expiresAt}, false)
+        INSERT INTO password_reset_otps (user_id, email, otp_code, attempts, expires_at, is_used)
+        VALUES (${targetId}, ${targetUser.email}, ${otpCode}, 0, ${expiresAt}, false)
       `;
 
       try {
@@ -674,7 +691,8 @@ async function handleSettings(req, res) {
     }
   } catch (err) {
     console.error("Settings handler error:", err);
-    return res.status(500).json({ error: "Settings server error", details: err.message });
+    const details = buildSafeErrorDetails(err);
+    return res.status(500).json({ error: "Settings server error", ...(details ? { details } : {}) });
   }
 }
 

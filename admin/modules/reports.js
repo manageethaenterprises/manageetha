@@ -604,7 +604,7 @@ async function loadGSTReportSubTab() {
           r.payment_status || "",
           r.description || ""
         ];
-        csvContent += row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",") + "\n";
+        csvContent += row.map(cell => `"${sanitizeCsvCell(cell).replace(/"/g, '""')}"`).join(",") + "\n";
       });
 
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -1413,7 +1413,7 @@ async function loadSalesReportSubTab() {
           s.pending_amount || 0,
           s.grand_total || 0
         ];
-        csvContent += row.map(c => `"${String(c).replace(/"/g, '""')}"`).join(",") + "\n";
+        csvContent += row.map(c => `"${sanitizeCsvCell(c).replace(/"/g, '""')}"`).join(",") + "\n";
       });
 
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -2114,7 +2114,7 @@ window.openCashDenominationsModal = async function(initialStart = null, initialE
         d.totalNotesCount || 0,
         d.totalCashCollected || 0
       ];
-      csv += row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",") + "\n";
+      csv += row.map(v => `"${sanitizeCsvCell(v).replace(/"/g, '""')}"`).join(",") + "\n";
     });
 
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });

@@ -1,4 +1,5 @@
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
+const { generateSecureOtp } = require("./sqlSafety");
 const { setHttpOnlySecurityCookie } = require("./authSession");
 const {
   ALLOWED_SECURITY_EMAILS,
@@ -124,7 +125,7 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
     const targetEmail = recipientRes.email;
     const clientIp = getClientIp(req);
     const ua = req.headers?.["user-agent"] || "";
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = generateSecureOtp(6);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
     await sql`UPDATE security_page_otps SET is_used = true WHERE user_id = ${ctx.dbUser.id} AND is_used = false`;

@@ -15,7 +15,7 @@ const {
 } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
 const { withRequestMonitor } = require("../shared/securityMonitor");
-const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
+const { validateAndSanitizeRequest, isSuperadminUser, hasAnyRole, canAccessCompany, generateSecureOtp, safeErrorPayload } = require("../shared/sqlSafety");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { checkAndEmitStockAlerts, safeEmitNotification } = require("../shared/notificationCenter");
 const { parseProductSearchTerms, filterAndRankProductRows } = require("../shared/inventorySearch");
@@ -1500,8 +1500,12 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       inventoryBootSchemaDone = true;
     }
 
-    const isSuperAdmin = (user && user.role === "superadmin");
-    const compQuery = isSuperAdmin ? (req.query.company_id || "all") : user.company_id;
+    const isSuperAdmin = isSuperadminUser(user);
+    const rawReqComp = req.query.company_id || req.body?.company_id;
+    if (!isSuperAdmin && rawReqComp && rawReqComp !== "all" && !(await canAccessCompany(sql, user, rawReqComp, { allowFamily: true }))) {
+      return res.status(403).json({ error: "Access denied for another company's inventory." });
+    }
+    const compQuery = isSuperAdmin ? (req.query.company_id || "all") : (rawReqComp && rawReqComp !== "all" ? rawReqComp : user.company_id);
     const isAll = isSuperAdmin && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery, 10)));
     const targetCompId = !isAll ? (parseInt(compQuery, 10) || parseInt(user.company_id, 10) || 1) : null;
 
@@ -1704,8 +1708,14 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const supId = safeInt(id);
       if (!supId || !legal_name || !legal_name.trim()) return res.status(400).json({ error: "Supplier ID and Legal Name required" });
 
+      const curSup = await sql`SELECT id, company_id FROM suppliers WHERE id = ${supId} LIMIT 1`;
+      if (curSup.length === 0) return res.status(404).json({ error: "Supplier not found" });
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, curSup[0].company_id, { allowFamily: true, allowNull: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot update supplier from another company." });
+      }
+
       const explicitUniversal = isSuperAdmin && (company_id === null || company_id === "" || company_id === "all");
-      const compId = explicitUniversal ? null : (safeInt(company_id) || (isSuperAdmin ? null : (safeInt(user.company_id) || 1)));
+      const compId = explicitUniversal ? null : (isSuperAdmin ? (safeInt(company_id) || null) : (safeInt(user.company_id) || 1));
       const hasShareFlag = share_across_branches !== undefined && share_across_branches !== null;
       const isShared = hasShareFlag ? !(share_across_branches === false || share_across_branches === "false") : true;
       const hasInhouseFlag = is_inhouse !== undefined && is_inhouse !== null;
@@ -1759,8 +1769,17 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "supplier-delete") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "inventory", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, or Inventory Manager can delete suppliers." });
+      }
       const supId = safeInt(req.query.id || req.body?.id);
       if (!supId) return res.status(400).json({ error: "Supplier ID required" });
+
+      const curSup = await sql`SELECT id, company_id FROM suppliers WHERE id = ${supId} LIMIT 1`;
+      if (curSup.length === 0) return res.status(404).json({ error: "Supplier not found" });
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, curSup[0].company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot delete supplier from another company." });
+      }
 
       await sql`UPDATE suppliers SET is_active = false WHERE id = ${supId}`;
       return res.status(200).json({ success: true, message: "Supplier deleted successfully!" });
@@ -2880,12 +2899,18 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         suppliers, sync_suppliers_across_branches
       } = req.body;
 
-            const pId = safeInt(id);
+      const pId = safeInt(id);
       if (!pId || !name) return res.status(400).json({ error: "Product ID and Name required" });
 
       const curProd = await sql`SELECT company_id, sku FROM products WHERE id = ${pId}`;
+      if (curProd.length === 0) return res.status(404).json({ error: "Product not found" });
       const oldCompId = curProd[0]?.company_id;
-      const targetCompId = safeInt(req.body.company_id) || oldCompId || 1;
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, oldCompId, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot update product from another company." });
+      }
+      const targetCompId = isSuperAdmin
+        ? (safeInt(req.body.company_id) || oldCompId || 1)
+        : (oldCompId || safeInt(user.company_id) || 1);
 
       let suppliersArr = suppliers;
       if (typeof suppliersArr === 'string') {
@@ -3031,17 +3056,23 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "product-delete") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "inventory", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, or Inventory Manager can delete products." });
+      }
       const pId = safeInt(req.query.id || req.body?.id);
       if (!pId) return res.status(400).json({ error: "Product ID required" });
 
-      const prodRows = await sql`SELECT id FROM products WHERE id = ${pId}`;
+      const prodRows = await sql`SELECT id, company_id FROM products WHERE id = ${pId}`;
       if (prodRows.length === 0) return res.status(404).json({ error: "Product not found" });
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, prodRows[0].company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot delete product from another company." });
+      }
 
       // Soft-delete only: keep this product's SKU intact and NEVER shift other products' printed SKUs!
       await sql`UPDATE products SET is_active = false WHERE id = ${pId}`;
 
       await safeEmitNotification(sql, {
-        companyId: null,
+        companyId: prodRows[0].company_id || null,
         roles: ["storeadmin", "inventory"],
         includeSuperadmins: true,
         excludeActor: true,
@@ -3146,6 +3177,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "product-recover" || action === "product-restore") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "inventory", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, or Inventory Manager can restore deleted products." });
+      }
       const pId = safeInt(req.query.id || req.body?.id);
       if (!pId) return res.status(400).json({ error: "Product ID required" });
 
@@ -3153,6 +3187,9 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       if (prodRows.length === 0) return res.status(404).json({ error: "Product not found" });
 
       const prod = prodRows[0];
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, prod.company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot restore product from another company." });
+      }
       const compId = prod.company_id || 1;
       const restoredSku = unwrapDeletedSkuPrefix(prod.sku);
 
@@ -3192,7 +3229,14 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "realign-skus" || action === "resequence-skus" || action === "repair-duplicate-skus") {
-      const compId = safeInt(req.query.company_id || req.body?.company_id);
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "inventory", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied." });
+      }
+      const reqComp = safeInt(req.query.company_id || req.body?.company_id);
+      if (!isSuperAdmin && !reqComp) {
+        // Scope non-superadmins strictly to their own company
+      }
+      const compId = isSuperAdmin ? reqComp : safeInt(user.company_id, 1);
       let totalFixed = 0;
       if (compId) {
         const resFix = await repairDuplicateCompanySkus(sql, compId);
@@ -4226,7 +4270,7 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
         const items = ord.items || [];
         if (items.length === 0) continue;
 
-        const poNum = "PO-REORDER-" + Math.floor(100000 + Math.random() * 900000);
+        const poNum = "PO-REORDER-" + generateSecureOtp(6);
         let taxableSum = 0;
         let taxSum = 0;
 
@@ -4464,19 +4508,37 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     }
 
     else if (action === "po-delete") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "inventory", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, or Inventory Manager can delete Purchase Orders." });
+      }
       const poId = safeInt(req.query.id || req.body?.id);
       if (!poId) return res.status(400).json({ error: "Purchase Order ID required" });
+
+      const existingPo = await sql`SELECT id, company_id FROM purchase_orders WHERE id = ${poId} LIMIT 1`;
+      if (existingPo.length === 0) return res.status(404).json({ error: "Purchase Order not found" });
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, existingPo[0].company_id, { allowFamily: false }))) {
+        return res.status(403).json({ error: "Access denied. Cannot delete another company's Purchase Order." });
+      }
 
       await sql`DELETE FROM purchase_orders WHERE id = ${poId}`;
       return res.status(200).json({ success: true, message: "Purchase Order deleted successfully!" });
     }
 
     else if (action === "po-update") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "inventory", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, or Inventory Manager can update Purchase Orders." });
+      }
       const { id, company_id, supplier_id, status, expected_date, notes, total_amount } = req.body;
       const poId = safeInt(id);
       if (!poId) return res.status(400).json({ error: "Purchase Order ID required" });
 
-      const compId = safeInt(company_id);
+      const existingPo = await sql`SELECT id, company_id FROM purchase_orders WHERE id = ${poId} LIMIT 1`;
+      if (existingPo.length === 0) return res.status(404).json({ error: "Purchase Order not found" });
+      if (!isSuperAdmin && !(await canAccessCompany(sql, user, existingPo[0].company_id, { allowFamily: false }))) {
+        return res.status(403).json({ error: "Access denied. Cannot modify another company's Purchase Order." });
+      }
+
+      const compId = isSuperAdmin ? safeInt(company_id) : existingPo[0].company_id;
       const supId = safeInt(supplier_id);
       const totAmt = total_amount ? parseFloat(total_amount) : null;
 
@@ -6295,6 +6357,6 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
     console.error(`api/inventory error [${action}]:`, error);
     const msg = error.message || "Server error";
     const isUserErr = msg.includes("HSN GST Rate Mismatch") || msg.includes("blocked") || msg.includes("required") || msg.includes("invalid");
-    return res.status(isUserErr ? 400 : 500).json({ error: msg, details: msg });
+    return res.status(isUserErr ? 400 : 500).json(safeErrorPayload(isUserErr ? msg : "Server error", error));
   }
 });

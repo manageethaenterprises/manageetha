@@ -3651,20 +3651,20 @@ async function loadSettingsSubTab() {
       exportList.forEach(t => {
         const row = [
           t.txn_date ? t.txn_date.split('T')[0] : '',
-          `"${(t.bank_format || 'Bank').replace(/"/g, '""')}"`,
-          `"${(t.description || '').replace(/"/g, '""')}"`,
-          `"${(t.ref_no || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.bank_format || 'Bank').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.description || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.ref_no || '').replace(/"/g, '""')}"`,
           parseFloat(t.debit_amount || 0).toFixed(2),
           parseFloat(t.credit_amount || 0).toFixed(2),
           parseFloat(t.balance || 0).toFixed(2),
-          `"${(t.system_matched_party || '').replace(/"/g, '""')}"`,
-          `"${(t.system_matched_module || '').replace(/"/g, '""')}"`,
-          `"${(t.system_matched_ref || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.system_matched_party || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.system_matched_module || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.system_matched_ref || '').replace(/"/g, '""')}"`,
           t.system_matched_date ? t.system_matched_date.split('T')[0] : '',
-          t.status || 'pending',
-          `"${(t.hold_reason || '').replace(/"/g, '""')}"`,
-          `"${(t.user_description || '').replace(/"/g, '""')}"`,
-          `"${(t.validated_by_name || '').replace(/"/g, '""')}"`
+          sanitizeCsvCell(t.status || 'pending'),
+          `"${sanitizeCsvCell(t.hold_reason || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.user_description || '').replace(/"/g, '""')}"`,
+          `"${sanitizeCsvCell(t.validated_by_name || '').replace(/"/g, '""')}"`
         ];
         csvRows.push(row.join(","));
       });

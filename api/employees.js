@@ -11,7 +11,8 @@ const {
   normalizeSearchQuery,
   buildSafeIlikePattern
 } = require("../shared/pagination");
-const { toSafeInt } = require("../shared/sqlSafety");
+const { toSafeInt, isSuperadminUser, hasAnyRole, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
+const HR_MGMT_ROLES = ["superadmin", "storeadmin", "store_admin", "hr", "hr_manager", "admin", "owner"];
 const { verifySessionToken } = require("../shared/authSession");
 const bcrypt = require("bcryptjs");
 const { withRequestMonitor } = require("../shared/securityMonitor");
@@ -159,8 +160,12 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
   const action = req.query.action || req.body?.action || "list";
 
   try {
-    const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
-    const compQuery = isSuper ? (req.query.company_id || req.body?.company_id || "all") : (user.company_id || 1);
+    const isSuper = isSuperadminUser(user);
+    const rawComp = req.query.company_id || req.body?.company_id;
+    if (!isSuper && rawComp && rawComp !== "all" && !(await canAccessCompany(sql, user, rawComp, { allowFamily: true }))) {
+      return res.status(403).json({ error: "Access denied for another company's directory." });
+    }
+    const compQuery = isSuper ? (rawComp || "all") : (rawComp && rawComp !== "all" ? String(toSafeInt(rawComp, user.company_id || 1)) : (user.company_id || 1));
     const isAll = isSuper && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
     if (action !== "dealers-list" && action !== "customers-list") {
       await ensureAuditColumnsForTables(sql, "employees_other", ["employees", "financers"]);
@@ -271,18 +276,24 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
     }
 
     else if (action === "create") {
+      if (!hasAnyRole(user, HR_MGMT_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, and HR can add employees." });
+      }
       const {
         company_id, employee_code, name, phone, email, address, joining_date,
         department, designation, reporting_manager_id, employment_type, basic_salary,
         bank_name, bank_account, bank_ifsc, statutory_json
       } = req.body;
 
-      const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
+      const isSuper = isSuperadminUser(user);
       if (!isSuper) {
         const deptStr = (department || '').toLowerCase().trim();
         const desigStr = (designation || '').toLowerCase().trim();
         if (deptStr === 'superadmin' || desigStr === 'superadmin') {
           return res.status(403).json({ error: "Superadmin records can only be created by Superadmin." });
+        }
+        if (company_id && !(await canAccessCompany(sql, user, company_id, { allowFamily: false }))) {
+          return res.status(403).json({ error: "Access denied. You can only add employees to your assigned store." });
         }
       }
 
@@ -343,11 +354,14 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
 
 
     else if (action === "update") {
+      if (!hasAnyRole(user, HR_MGMT_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, and HR can edit employees." });
+      }
       const { id } = req.query;
       const empId = parseInt(id || req.body?.id);
       if (!empId) return res.status(400).json({ error: "Employee ID required" });
 
-      const isSuper = (user.role === 'superadmin' || user.username === 'superadmin');
+      const isSuper = isSuperadminUser(user);
       if (!isSuper) {
         const checkEmp = await sql`
           SELECT e.id, e.user_id, e.company_id, e.name, e.department, e.designation, u.role
@@ -355,20 +369,24 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
           LEFT JOIN users u ON e.user_id = u.id
           WHERE e.id = ${empId}
         `;
-        if (checkEmp.length > 0) {
-          const eRec = checkEmp[0];
-          if (eRec.company_id !== user.company_id) {
-            return res.status(403).json({ error: "Access denied. You can only manage employees in your store." });
-          }
-          const deptStr = (eRec.department || '').toLowerCase().trim();
-          const roleStr = (eRec.role || '').toLowerCase().trim();
-          const nameStr = (eRec.name || '').toLowerCase().trim();
-          if (nameStr === 'superadmin' || deptStr === 'superadmin' || roleStr === 'superadmin') {
-            return res.status(403).json({ error: "Superadmin profiles can only be edited by Superadmin." });
-          }
-          if ((eRec.user_id && eRec.user_id === user.id) || (user.employee_id && eRec.id === user.employee_id)) {
-            return res.status(403).json({ error: "You cannot edit your own employee profile. Please contact Superadmin." });
-          }
+        if (checkEmp.length === 0) {
+          return res.status(404).json({ error: "Employee record not found" });
+        }
+        const eRec = checkEmp[0];
+        if (Number(eRec.company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. You can only manage employees in your store." });
+        }
+        const deptStr = (eRec.department || '').toLowerCase().trim();
+        const roleStr = (eRec.role || '').toLowerCase().trim();
+        const nameStr = (eRec.name || '').toLowerCase().trim();
+        if (nameStr === 'superadmin' || deptStr === 'superadmin' || roleStr === 'superadmin') {
+          return res.status(403).json({ error: "Superadmin profiles can only be edited by Superadmin." });
+        }
+        if ((eRec.user_id && eRec.user_id === user.id) || (user.employee_id && eRec.id === user.employee_id)) {
+          return res.status(403).json({ error: "You cannot edit your own employee profile. Please contact Superadmin." });
+        }
+        if (req.body?.company_id && Number(req.body.company_id) !== Number(user.company_id)) {
+          return res.status(403).json({ error: "Access denied. Cannot transfer employee to another store." });
         }
       }
 
@@ -407,6 +425,9 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
     }
 
     else if (action === "delete") {
+      if (!hasAnyRole(user, HR_MGMT_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, and HR can delete employees." });
+      }
       const empId = parseInt(req.query.id || req.body?.id);
       if (!empId) return res.status(400).json({ error: "Employee ID required" });
 
@@ -465,6 +486,9 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
 
     // ═══════════════ ONLINE USER ACCESS MANAGEMENT ═══════════════
     else if (action === "enable-user-access") {
+      if (!hasAnyRole(user, HR_MGMT_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, and HR can enable user login access." });
+      }
       const { employee_id, username, password, role } = req.body;
       const empId = parseInt(employee_id || req.body?.id);
       if (!empId || !username || !password) {
@@ -484,16 +508,21 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
       if (empRows.length === 0) return res.status(404).json({ error: "Employee not found" });
 
       const emp = empRows[0];
-      const isSuper = user.role === 'superadmin' || user.username === 'superadmin';
-      if (!isSuper && emp.company_id !== user.company_id) {
+      const isSuper = isSuperadminUser(user);
+      if (!isSuper && Number(emp.company_id) !== Number(user.company_id)) {
         return res.status(403).json({ error: "Access denied. Cannot manage users for another store." });
       }
 
       const deptStr = (emp.department || '').toLowerCase().trim();
       const desigStr = (emp.designation || '').toLowerCase().trim();
       const nameStr = (emp.name || '').toLowerCase().trim();
-      if (nameStr === 'superadmin' || deptStr === 'superadmin' || desigStr === 'superadmin') {
+      if (!isSuper && (nameStr === 'superadmin' || deptStr === 'superadmin' || desigStr === 'superadmin' || String(emp.linked_user_role || '').toLowerCase() === 'superadmin')) {
         return res.status(403).json({ error: "Superadmin user accounts can only be managed by Superadmin." });
+      }
+
+      const userRole = String(role || emp.department || 'staff').trim();
+      if (!isSuper && ['superadmin', 'super_admin'].includes(userRole.toLowerCase())) {
+        return res.status(403).json({ error: "Only Superadmin can grant the Superadmin role." });
       }
 
       const cleanUsername = username.trim();
@@ -507,7 +536,6 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
       }
 
       const passwordHash = await bcrypt.hash(password.trim(), 10);
-      const userRole = role || emp.department || 'staff';
 
       let userId = emp.linked_user_id;
       if (userId) {
@@ -561,6 +589,9 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
     }
 
     else if (action === "disable-user-access") {
+      if (!hasAnyRole(user, HR_MGMT_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Superadmin, Storeadmin, and HR can disable user login access." });
+      }
       const { employee_id } = req.body;
       const empId = parseInt(employee_id || req.body?.id || req.query?.id);
       if (!empId) return res.status(400).json({ error: "Employee ID required" });
@@ -958,7 +989,9 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
 
     else if (action === "financer-create") {
       const { company_id, name, type, contact_person, phone, email, address } = req.body;
-      const compId = (company_id && company_id !== "all" && !isNaN(parseInt(company_id))) ? parseInt(company_id) : (user.company_id || 1);
+      const compId = isSuper
+        ? ((company_id && company_id !== "all" && !isNaN(parseInt(company_id))) ? parseInt(company_id) : (user.company_id || 1))
+        : (toSafeInt(user.company_id, 1));
       if (!name) return res.status(400).json({ error: "Financer Name required" });
 
       const newFin = await sql`
@@ -1152,6 +1185,9 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
     else if (action === "customer-create") {
       await ensureCustomersColumns(sql);
       const { company_id, name, phone, email, address, gstin, state, state_code, father_name, village, mandal, status, sales_terms } = req.body;
+      if (!isSuper && company_id && company_id !== "all" && !(await canAccessCompany(sql, user, company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot create customer for another company." });
+      }
       const compId = (company_id && company_id !== "all" && !isNaN(parseInt(company_id))) ? parseInt(company_id) : (user.company_id || 1);
       if (!name || !name.trim()) return res.status(400).json({ error: "Customer Name required" });
 
@@ -1190,7 +1226,15 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
       const cId = parseInt(id, 10);
       if (!cId || !name || !name.trim()) return res.status(400).json({ error: "Customer ID and Name required" });
 
-      const compId = (company_id && company_id !== "all" && !isNaN(parseInt(company_id))) ? parseInt(company_id) : null;
+      const existingCust = await sql`SELECT id, company_id FROM customers WHERE id = ${cId} LIMIT 1`;
+      if (existingCust.length === 0) return res.status(404).json({ error: "Customer not found" });
+      if (!isSuper && !(await canAccessCompany(sql, user, existingCust[0].company_id, { allowFamily: true, allowNull: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot update customers from another company." });
+      }
+
+      const compId = isSuper
+        ? ((company_id && company_id !== "all" && !isNaN(parseInt(company_id))) ? parseInt(company_id) : null)
+        : ((company_id && company_id !== "all" && (await canAccessCompany(sql, user, company_id, { allowFamily: true }))) ? parseInt(company_id) : null);
 
       const updated = await sql`
         UPDATE customers SET
@@ -1214,8 +1258,17 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
     }
 
     else if (action === "customer-delete") {
+      if (!hasAnyRole(user, HR_MGMT_ROLES)) {
+        return res.status(403).json({ error: "Access denied. Only Managers and Superadmin can delete customer records." });
+      }
       const cId = parseInt(req.body?.id || req.query?.id, 10);
       if (!cId) return res.status(400).json({ error: "Customer ID required" });
+
+      const existingCust = await sql`SELECT id, company_id FROM customers WHERE id = ${cId} LIMIT 1`;
+      if (existingCust.length === 0) return res.status(404).json({ error: "Customer not found" });
+      if (!isSuper && !(await canAccessCompany(sql, user, existingCust[0].company_id, { allowFamily: true }))) {
+        return res.status(403).json({ error: "Access denied. Cannot delete customers from another company." });
+      }
 
       await sql`DELETE FROM customers WHERE id = ${cId}`;
       return res.status(200).json({ success: true, message: "Customer deleted successfully" });
@@ -1259,6 +1312,6 @@ module.exports = withRequestMonitor("employees", async function handler(req, res
 
   } catch (error) {
     console.error(`api/employees error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

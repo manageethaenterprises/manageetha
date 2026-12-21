@@ -421,9 +421,9 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
     docPreviewContainer.querySelector("#viewExistingDocBtn")?.addEventListener("click", () => {
       if (supplierObj.id) {
         window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=supplier&id=${supplierObj.id}`, `Supplier_Doc_${supplierObj.id}`);
-      } else if (supplierObj.opening_balance_doc) {
+      } else if (supplierObj.opening_balance_doc && window.isSafePreviewDataUrl(supplierObj.opening_balance_doc)) {
         const w = window.open();
-        w.document.write(`<iframe src="${supplierObj.opening_balance_doc}" style="width:100%;height:100%;border:none;"></iframe>`);
+        w.document.write(`<iframe src="${esc(supplierObj.opening_balance_doc)}" style="width:100%;height:100%;border:none;"></iframe>`);
       }
     });
     docPreviewContainer.querySelector("#clearExistingDocBtn")?.addEventListener("click", () => {
@@ -455,8 +455,9 @@ async function openSupplierModal(supplierObj = null, onSuccessCallback = null, d
             </div>
           `;
           docPreviewContainer.querySelector("#viewNewDocBtn")?.addEventListener("click", () => {
+            if (!window.isSafePreviewDataUrl(prepared.dataUrl)) return showToast("Unsafe preview blocked", "error");
             const w = window.open();
-            w.document.write(`<iframe src="${prepared.dataUrl}" style="width:100%;height:100%;border:none;"></iframe>`);
+            w.document.write(`<iframe src="${esc(prepared.dataUrl)}" style="width:100%;height:100%;border:none;"></iframe>`);
           });
           docPreviewContainer.querySelector("#clearNewDocBtn")?.addEventListener("click", () => {
             docBase64Input.value = "";
@@ -697,9 +698,9 @@ function openSupplierViewModal(supplierObj) {
     overlay.querySelector("#viewSupOpeningDocBtn")?.addEventListener("click", () => {
       if (supplierObj.id) {
         window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=supplier&id=${supplierObj.id}`, `Supplier_Doc_${supplierObj.id}`);
-      } else if (supplierObj.opening_balance_doc) {
+      } else if (supplierObj.opening_balance_doc && window.isSafePreviewDataUrl(supplierObj.opening_balance_doc)) {
         const w = window.open();
-        w.document.write(`<iframe src="${supplierObj.opening_balance_doc}" style="width:100%;height:100%;border:none;"></iframe>`);
+        w.document.write(`<iframe src="${esc(supplierObj.opening_balance_doc)}" style="width:100%;height:100%;border:none;"></iframe>`);
       }
     });
   }
@@ -1677,9 +1678,9 @@ async function loadProductsSubTab() {
       showToast(`Exported ${exportRows.length} inventory products to Excel (.xlsx)!`, "success");
     } else {
       const headers = Object.keys(exportRows[0]);
-      let csvContent = "\uFEFF" + headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
+      let csvContent = "\uFEFF" + headers.map(h => `"${sanitizeCsvCell(h).replace(/"/g, '""')}"`).join(",") + "\n";
       exportRows.forEach(row => {
-        csvContent += headers.map(h => `"${String(row[h] !== undefined && row[h] !== null ? row[h] : '').replace(/"/g, '""')}"`).join(",") + "\n";
+        csvContent += headers.map(h => `"${sanitizeCsvCell(row[h] !== undefined && row[h] !== null ? row[h] : '').replace(/"/g, '""')}"`).join(",") + "\n";
       });
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
       const link = document.createElement("a");
@@ -6112,9 +6113,9 @@ async function loadStockReceiptSubTab() {
         showToast(`Exported ${exportRows.length} purchase receipt items to Excel (.xlsx)!`, "success");
       } else {
         const headers = Object.keys(exportRows[0]);
-        let csvContent = "\uFEFF" + headers.map(h => `"${h.replace(/"/g, '""')}"`).join(",") + "\n";
+        let csvContent = "\uFEFF" + headers.map(h => `"${sanitizeCsvCell(h).replace(/"/g, '""')}"`).join(",") + "\n";
         exportRows.forEach(row => {
-          csvContent += headers.map(h => `"${String(row[h] !== undefined && row[h] !== null ? row[h] : '').replace(/"/g, '""')}"`).join(",") + "\n";
+          csvContent += headers.map(h => `"${sanitizeCsvCell(row[h] !== undefined && row[h] !== null ? row[h] : '').replace(/"/g, '""')}"`).join(",") + "\n";
         });
         const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
         const link = document.createElement("a");
@@ -9466,7 +9467,7 @@ async function loadInventoryReportsSubTab() {
     }
 
     const { headers, dataRows } = extractReportTabularData(rows);
-    const escCsv = (val) => `"${String(val !== undefined && val !== null ? val : "").replace(/"/g, '""')}"`;
+    const escCsv = (val) => `"${sanitizeCsvCell(val !== undefined && val !== null ? val : "").replace(/"/g, '""')}"`;
     const csvLines = [
       headers.map(escCsv).join(","),
       ...dataRows.map(vals => vals.map(escCsv).join(","))

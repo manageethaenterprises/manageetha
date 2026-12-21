@@ -4420,13 +4420,13 @@ async function renderSecurityLoginLogsPage(container) {
           if (!res.ok || !data.success) throw new Error(data.error || "Export failed");
           const rows = (data.logs || []).map(l => ({
             "Timestamp (IST)": formatSecDateTime(l.created_at),
-            "Event": l.event_type || "",
-            "Username Attempted": l.username_attempted || "",
-            "Role": l.role || "",
-            "Company": l.company_name || "",
-            "IP Address": l.ip_address || "",
-            "Device": l.device_summary || "",
-            "Details": l.failure_reason || ""
+            "Event": sanitizeCsvCell(l.event_type || ""),
+            "Username Attempted": sanitizeCsvCell(l.username_attempted || ""),
+            "Role": sanitizeCsvCell(l.role || ""),
+            "Company": sanitizeCsvCell(l.company_name || ""),
+            "IP Address": sanitizeCsvCell(l.ip_address || ""),
+            "Device": sanitizeCsvCell(l.device_summary || ""),
+            "Details": sanitizeCsvCell(l.failure_reason || "")
           }));
           if (window.XLSX && rows.length > 0) {
             const ws = XLSX.utils.json_to_sheet(rows);
@@ -4870,17 +4870,17 @@ async function renderServerMonitorPage(container) {
           if (!res.ok || !data.success) throw new Error(data.error || "Export failed");
           const rows = (data.requests || []).map(r => ({
             "Timestamp (IST)": formatSecDateTime(r.created_at),
-            "Method": r.method || "",
-            "Endpoint": r.endpoint || "",
-            "Action": r.action || "",
+            "Method": sanitizeCsvCell(r.method || ""),
+            "Endpoint": sanitizeCsvCell(r.endpoint || ""),
+            "Action": sanitizeCsvCell(r.action || ""),
             "Status": r.status_code || 200,
             "Duration (ms)": r.duration_ms || 0,
             "DB Time (ms)": r.db_ms || 0,
             "SQL Queries": r.query_count || 0,
             "Payload Bytes": r.response_bytes || 0,
-            "IP Address": r.ip_address || "",
-            "Username": r.username || "",
-            "Error": r.error_message || ""
+            "IP Address": sanitizeCsvCell(r.ip_address || ""),
+            "Username": sanitizeCsvCell(r.username || ""),
+            "Error": sanitizeCsvCell(r.error_message || "")
           }));
           if (window.XLSX && rows.length > 0) {
             const ws = XLSX.utils.json_to_sheet(rows);

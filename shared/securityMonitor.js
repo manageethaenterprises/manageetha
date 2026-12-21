@@ -208,7 +208,7 @@ function buildSmtpTransportOptions(cfg, { pooled = false } = {}) {
       user: authUser,
       pass: String(cfg.smtp_password || cfg.pass || "")
     },
-    tls: { rejectUnauthorized: false },
+    tls: { rejectUnauthorized: process.env.SMTP_ALLOW_INSECURE_TLS !== "1" },
     connectionTimeout: 10000,
     greetingTimeout: 10000,
     socketTimeout: 15000

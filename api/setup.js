@@ -1,6 +1,7 @@
 const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
 const { verifySessionToken } = require("../shared/authSession");
+const { safeErrorPayload } = require("../shared/sqlSafety");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 const { ensureSecurityMonitorSchema, withRequestMonitor } = require("../shared/securityMonitor");
 const { AUDITED_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, backfillAuditActorUsernames } = require("../shared/auditTrail");
@@ -1713,6 +1714,6 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
     });
   } catch (error) {
     console.error("Setup error:", error);
-    return res.status(500).json({ error: "Database setup failed", details: error.message });
+    return res.status(500).json(safeErrorPayload("Database setup failed", error));
   }
 });

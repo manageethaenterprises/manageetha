@@ -6,6 +6,7 @@ const {
   applyPagedSliceFallback
 } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
+const { hasAnyRole, safeErrorPayload } = require("../shared/sqlSafety");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables } = require("../shared/auditTrail");
 const { safeEmitNotification } = require("../shared/notificationCenter");
@@ -776,10 +777,21 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
 
     else if (action === "apply-leave") {
       const { company_id, employee_id, leave_type_id, start_date, end_date, reason } = req.body;
+      const isLeaveAdmin = hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "hr", "hr_manager", "admin", "owner"]);
       const compId = user.role === "superadmin" ? (company_id ? parseInt(company_id) : null) : user.company_id;
+      const targetEmpId = isLeaveAdmin ? employee_id : (user.employee_id || employee_id);
 
-      if (!compId || !employee_id || !leave_type_id || !start_date || !end_date) {
+      if (!compId || !targetEmpId || !leave_type_id || !start_date || !end_date) {
         return res.status(400).json({ error: "Missing required leave fields" });
+      }
+      if (user.role !== "superadmin") {
+        const empCheck = await sql`SELECT company_id, user_id FROM employees WHERE id = ${parseInt(targetEmpId)} LIMIT 1`;
+        if (empCheck.length === 0 || Number(empCheck[0].company_id) !== Number(compId)) {
+          return res.status(403).json({ error: "Access denied. Cannot apply leave for an employee outside your company." });
+        }
+        if (!isLeaveAdmin && Number(empCheck[0].user_id) !== Number(user.id) && Number(user.employee_id) !== Number(targetEmpId)) {
+          return res.status(403).json({ error: "Access denied. You can only submit leave requests for yourself." });
+        }
       }
 
       // Calculate total days
@@ -903,6 +915,6 @@ module.exports = withRequestMonitor("attendance", async function handler(req, re
 
   } catch (error) {
     console.error(`api/attendance error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

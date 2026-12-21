@@ -985,7 +985,7 @@ async function loadCustomersSubTab() {
           c.total_purchases || 0,
           formatDate(c.created_at)
         ];
-        csvContent += row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",") + "\n";
+        csvContent += row.map(cell => `"${sanitizeCsvCell(cell).replace(/"/g, '""')}"`).join(",") + "\n";
       });
 
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -6534,7 +6534,7 @@ async function loadHRReportsSubTab() {
             const k = Object.keys(item)[0];
             matchVal = item[k] || '';
           }
-          vals.push(`"${String(matchVal || '').replace(/"/g, '""')}"`);
+          vals.push(`"${sanitizeCsvCell(matchVal || '').replace(/"/g, '""')}"`);
         });
         rows.push(vals.join(","));
       });

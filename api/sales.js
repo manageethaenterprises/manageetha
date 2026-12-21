@@ -223,7 +223,7 @@ const {
   normalizeSearchQuery,
   buildSafeIlikePattern
 } = require("../shared/pagination");
-const { toSafeInt, toSafeDateStr } = require("../shared/sqlSafety");
+const { toSafeInt, toSafeDateStr, isSuperadminUser, hasAnyRole, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
 const jwt = require("jsonwebtoken");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { safeEmitNotification, checkAndEmitStockAlerts } = require("../shared/notificationCenter");
@@ -284,19 +284,13 @@ function syncDispatchFieldsOnRow(row) {
 }
 
 async function canUserEditCompanyRecord(sql, user, recordCompId) {
-  if (!user) return false;
-  if (user.role === "superadmin" || user.username === "superadmin") return true;
+  if (!user || !user.id) return false;
+  if (isSuperadminUser(user)) return true;
   const targetId = parseInt(recordCompId, 10);
   const userCompId = parseInt(user.company_id, 10);
-  if (!targetId || !userCompId) return true;
+  if (!targetId || !userCompId) return false;
   if (targetId === userCompId) return true;
-  try {
-    const fam = await getCompanyFamilyInfo(sql, userCompId);
-    if (fam && Array.isArray(fam.familyCompIds) && fam.familyCompIds.includes(targetId)) {
-      return true;
-    }
-  } catch (_) {}
-  return false;
+  return await canAccessCompany(sql, user, targetId, { allowFamily: true });
 }
 
 const { verifySessionToken } = require("../shared/authSession");
@@ -325,8 +319,13 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
   const action = req.query.action || req.body?.action || "list";
 
   try {
-    const compQuery = req.query.company_id || user.company_id;
-    const isAll = !compQuery || compQuery === "all" || isNaN(parseInt(compQuery));
+    const isSuper = isSuperadminUser(user);
+    const rawComp = req.query.company_id || req.body?.company_id || (isSuper ? "all" : user.company_id);
+    if (!isSuper && rawComp && rawComp !== "all" && !(await canAccessCompany(sql, user, rawComp, { allowFamily: true }))) {
+      return res.status(403).json({ error: "Access denied. Cannot access another company's sales records." });
+    }
+    const compQuery = isSuper ? rawComp : (rawComp && rawComp !== "all" ? String(toSafeInt(rawComp, toSafeInt(user.company_id, 1))) : (user.company_id || 1));
+    const isAll = isSuper && (!compQuery || compQuery === "all" || isNaN(parseInt(compQuery)));
 
     // ═══════════════ FINANCERS LIST ═══════════════
     if (action === "financers-list") {
@@ -339,7 +338,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
     // ═══════════════ LIVE PREVIEW NEXT INVOICE NUMBER BY PARTY & BILLING TYPE ═══════════════
     else if (action === "preview-next-invoice-number") {
-      const cId = parseInt(req.query.company_id || req.body?.company_id || user.company_id || 1, 10) || 1;
+      const cId = isSuper
+        ? (parseInt(req.query.company_id || req.body?.company_id || user.company_id || 1, 10) || 1)
+        : (parseInt(user.company_id || 1, 10) || 1);
       const pType = normalizePartyType(req.query.party_type || req.body?.party_type || 'customer');
       const bType = normalizeBillingType(req.query.billing_type || req.body?.billing_type || req.query.supply_type || 'Direct Sale');
       const dateVal = req.query.date || req.body?.date || new Date().toISOString().split('T')[0];
@@ -386,8 +387,16 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
     // ═══════════════ UPDATE INCENTIVE ═══════════════
     else if (action === "update-incentive") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "accountant", "hr", "hr_manager", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Managers/Accountants/Superadmin can update incentive amounts." });
+      }
       const { sale_id, lead_incentive_amount } = req.body;
       if (!sale_id) return res.status(400).json({ error: "Sale ID required" });
+      const saleRows = await sql`SELECT id, company_id FROM sales WHERE id = ${parseInt(sale_id)} LIMIT 1`;
+      if (saleRows.length === 0) return res.status(404).json({ error: "Sale not found" });
+      if (!(await canUserEditCompanyRecord(sql, user, saleRows[0].company_id))) {
+        return res.status(403).json({ error: "Access denied for another company's sale incentive." });
+      }
       await sql`
         UPDATE sales SET lead_incentive_amount = ${parseFloat(lead_incentive_amount || 0)} WHERE id = ${parseInt(sale_id)} RETURNING id
       `;
@@ -501,8 +510,12 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
     }
 
     else if (action === "release-incentives") {
+      if (!hasAnyRole(user, ["superadmin", "storeadmin", "store_admin", "accountant", "hr", "hr_manager", "admin", "owner"])) {
+        return res.status(403).json({ error: "Access denied. Only Managers/Accountants/Superadmin can release lead incentives." });
+      }
       const { sale_ids, updates, lead_name } = req.body;
       const salesToSync = [];
+      const userComp = toSafeInt(user.company_id, 0);
 
       if (Array.isArray(updates) && updates.length > 0) {
         const validUpd = updates.filter(u => u && toSafeInt(u.id));
@@ -516,7 +529,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
               incentive_release_date = NOW(),
               incentive_released_by = ${user.id}
             FROM unnest(${uIds}::int[], ${uAmts}::numeric[]) AS v(id, amt)
-            WHERE s.id = v.id
+            WHERE s.id = v.id AND (${isSuper} OR s.company_id = ${userComp})
             RETURNING s.id, s.company_id, s.lead_generated_by, s.challan_number, s.lead_incentive_amount
           `;
           salesToSync.push(...updatedRows);
@@ -529,7 +542,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
             SET incentive_released = true,
                 incentive_release_date = NOW(),
                 incentive_released_by = ${user.id}
-            WHERE id = ANY(${sIds})
+            WHERE id = ANY(${sIds}) AND (${isSuper} OR company_id = ${userComp})
             RETURNING id, company_id, lead_generated_by, challan_number, lead_incentive_amount
           `;
           salesToSync.push(...updatedRows);
@@ -849,6 +862,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       `;
 
       if (sale.length === 0) return res.status(404).json({ error: "Sale not found" });
+      if (!(await canUserEditCompanyRecord(sql, user, sale[0].company_id))) {
+        return res.status(403).json({ error: "Access denied for another company's sale record." });
+      }
       hydrateActorUsernames(sale);
       syncDispatchFieldsOnRow(sale[0]);
 
@@ -2004,6 +2020,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       if (saleArr.length === 0) return res.status(404).json({ error: "Sale not found" });
 
       const sale = saleArr[0];
+      if (!(await canUserEditCompanyRecord(sql, user, sale.company_id))) {
+        return res.status(403).json({ error: "Access denied. Cannot record payment for another company's sale." });
+      }
 
       // Auto-migrate sale_payments and sales/invoices columns if missing
       try {
@@ -3143,6 +3162,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
     // ═══════════════ RESEQUENCE INVOICES MANUAL TRIGGER ═══════════════
     else if (action === "resequence-invoices") {
+      if (!isSuper) {
+        return res.status(403).json({ error: "Only Superadmin can manually resequence invoice series." });
+      }
       const cId = req.query.company_id || req.body?.company_id;
       await resequenceInvoices(sql, cId && cId !== 'all' ? parseInt(cId) : null);
       return res.status(200).json({ success: true, message: "Invoices re-sequenced successfully across branch families!" });
@@ -4121,6 +4143,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const sRows = await sql`SELECT * FROM sales WHERE id = ${saleId}`;
       if (sRows.length === 0) return res.status(404).json({ error: "Sale record not found" });
       const saleObj = sRows[0];
+      if (!(await canUserEditCompanyRecord(sql, user, saleObj.company_id))) {
+        return res.status(403).json({ error: "Access denied. Cannot process return for another company's sale." });
+      }
 
       // 10-day return eligibility policy enforcement: only Superadmin can authorize returns past 10 days
       if (saleObj.sale_date) {
@@ -4305,6 +4330,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       if (retRows.length === 0) return res.status(404).json({ error: "Return record not found" });
 
       const retObj = retRows[0];
+      if (!(await canUserEditCompanyRecord(sql, user, retObj.company_id))) {
+        return res.status(403).json({ error: "Access denied for another company's return record." });
+      }
       const sRows = await sql`SELECT * FROM sales WHERE id = ${retObj.sale_id}`;
       const cRows = await sql`SELECT * FROM companies WHERE id = ${retObj.company_id}`;
       const pRows = await sql`SELECT * FROM products WHERE id = ${retObj.product_id}`;
@@ -4324,6 +4352,6 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
   } catch (error) {
     console.error(`api/sales error [${action}]:`, error);
-    return res.status(500).json({ error: "Server error", details: error.message });
+    return res.status(500).json(safeErrorPayload("Server error", error));
   }
 });

@@ -1,7 +1,9 @@
+const crypto = require("crypto");
+
 /**
- * Shared Input Sanitization & SQL Injection Prevention Helpers
+ * Shared Input Sanitization, SQL Injection Prevention & RBAC Helpers
  * Protects all query parameters, JSON body payloads, integer/date filters,
- * and LIKE/ILIKE search terms across every API endpoint.
+ * LIKE/ILIKE search terms, OTP randomness, headers, and tenant isolation across APIs.
  */
 
 const PROTO_POLLUTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -113,6 +115,102 @@ function escapeIlikePattern(val) {
   return stripNullBytes(val).replace(/[\\%_]/g, "\\$&");
 }
 
+function generateSecureOtp(digits = 6) {
+  const d = Math.max(4, Math.min(8, parseInt(digits, 10) || 6));
+  const min = Math.pow(10, d - 1);
+  const max = Math.pow(10, d);
+  return String(crypto.randomInt(min, max));
+}
+
+function normalizeRole(role) {
+  return String(role || "").toLowerCase().trim();
+}
+
+function isSuperadminUser(user) {
+  if (!user) return false;
+  const r = normalizeRole(user.role);
+  return r === "superadmin" || r === "super_admin";
+}
+
+function hasAnyRole(user, allowedRoles = []) {
+  if (!user || !user.id) return false;
+  if (isSuperadminUser(user)) return true;
+  const r = normalizeRole(user.role);
+  return allowedRoles.some((allowed) => normalizeRole(allowed) === r);
+}
+
+function sanitizeEmailHeaderValue(val, maxLen = 250) {
+  if (val === null || val === undefined) return "";
+  return String(val).replace(/[\r\n\u0000]+/g, " ").trim().slice(0, maxLen);
+}
+
+function sanitizeCsvCell(val) {
+  if (val === null || val === undefined) return "";
+  const s = String(val);
+  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
+  return s;
+}
+
+function isProductionRuntime() {
+  return Boolean(
+    process.env.VERCEL === "1" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.NODE_ENV === "production"
+  );
+}
+
+function buildSafeErrorDetails(err) {
+  if (isProductionRuntime()) return undefined;
+  return err && err.message ? String(err.message) : undefined;
+}
+
+function safeErrorPayload(baseMsg, err) {
+  const details = buildSafeErrorDetails(err);
+  return details ? { error: baseMsg, details } : { error: baseMsg };
+}
+
+async function resolveAccessibleCompanyIds(sql, user) {
+  if (!user || isSuperadminUser(user)) return null;
+  const userCompId = toSafeInt(user.company_id);
+  if (!userCompId) return [];
+  if (Array.isArray(user._accessibleCompIds)) return user._accessibleCompIds;
+  try {
+    const rows = await sql`
+      WITH target AS (SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId})
+      SELECT c.id
+      FROM companies c, target t
+      WHERE c.id = COALESCE(t.parent_company_id, t.id)
+         OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
+         OR (
+           NULLIF(TRIM(COALESCE(t.gstin, '')), '') IS NOT NULL
+           AND c.gstin IS NOT NULL AND TRIM(c.gstin) != ''
+           AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(t.gstin))
+         )
+    `;
+    const ids = Array.from(new Set(
+      [userCompId, ...(rows || []).map((r) => toSafeInt(r?.id)).filter(Boolean)]
+    ));
+    user._accessibleCompIds = ids;
+    return ids;
+  } catch (_) {
+    user._accessibleCompIds = [userCompId];
+    return [userCompId];
+  }
+}
+
+async function canAccessCompany(sql, user, targetCompanyId, { allowFamily = false, allowNull = false } = {}) {
+  if (!user || !user.id) return false;
+  if (isSuperadminUser(user)) return true;
+  const targetId = toSafeInt(targetCompanyId);
+  if (!targetId) return Boolean(allowNull);
+  const userCompId = toSafeInt(user.company_id);
+  if (!userCompId) return false;
+  if (targetId === userCompId) return true;
+  if (!allowFamily) return false;
+  const familyIds = await resolveAccessibleCompanyIds(sql, user);
+  return Array.isArray(familyIds) && familyIds.includes(targetId);
+}
+
 module.exports = {
   SQLI_PATTERNS,
   stripNullBytes,
@@ -120,5 +218,16 @@ module.exports = {
   validateAndSanitizeRequest,
   toSafeInt,
   toSafeDateStr,
-  escapeIlikePattern
+  escapeIlikePattern,
+  generateSecureOtp,
+  normalizeRole,
+  isSuperadminUser,
+  hasAnyRole,
+  sanitizeEmailHeaderValue,
+  sanitizeCsvCell,
+  isProductionRuntime,
+  buildSafeErrorDetails,
+  safeErrorPayload,
+  resolveAccessibleCompanyIds,
+  canAccessCompany
 };

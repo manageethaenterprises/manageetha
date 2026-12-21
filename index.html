@@ -2135,6 +2135,7 @@
 
     // Live Website Deployment Update Notifier (zero DB load)
     (function watchSiteDeployUpdates() {
+      const CURRENT_SITE_SEQ = 29;
       let baseVer = null;
       let lastCheck = 0;
       let dismissedVer = null;
@@ -2171,7 +2172,13 @@
           const r = await fetch(`/version.json?t=${now}`, { cache: 'no-store' });
           if (!r.ok) return;
           const d = await r.json();
+          const remoteSeq = Number(d && d.seq ? d.seq : 0) || 0;
           const v = d && d.web_version ? String(d.web_version).trim() : '';
+          if (remoteSeq > CURRENT_SITE_SEQ) {
+            showSiteRefreshToast(v || String(remoteSeq));
+            return;
+          }
+          if (remoteSeq > 0) return;
           if (!v) return;
           if (!baseVer) { baseVer = v; return; }
           if (v !== baseVer) showSiteRefreshToast(v);

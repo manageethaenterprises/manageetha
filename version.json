@@ -1,5 +1,6 @@
 {
   "app": "Inspenox Business Suite",
-  "web_version": "20261221_v28",
+  "seq": 29,
+  "web_version": "20261221_v29",
   "desktop_version": "1.0.2"
 }

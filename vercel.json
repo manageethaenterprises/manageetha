@@ -41,10 +41,11 @@
     {
       "source": "/api/(.*)",
       "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" },
         { "key": "Access-Control-Allow-Origin", "value": "*" },
         { "key": "Access-Control-Allow-Methods", "value": "GET,POST,PUT,DELETE,OPTIONS" },
         { "key": "Access-Control-Allow-Headers", "value": "Content-Type,Authorization,X-Security-Token" },
-        { "key": "Access-Control-Expose-Headers", "value": "X-App-Build-Id" },
+        { "key": "Access-Control-Expose-Headers", "value": "X-App-Build-Id, X-App-Build-Seq" },
         { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive, nosnippet, noimageindex" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "no-referrer" }

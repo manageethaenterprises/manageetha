@@ -5,10 +5,15 @@
 (function () {
   if (typeof window === "undefined") return;
 
+  const CURRENT_WEB_SEQ = 29;
   let deferredInstallPrompt = null;
   let installStateListeners = [];
   let baselineBuildId = null;
+  let baselineBuildSeq = CURRENT_WEB_SEQ;
+  let candidateBuildId = null;
+  let candidateBuildCount = 0;
   let baselineWebVersion = null;
+  let activeShownKey = null;
   let updateDismissedVersion = null;
   let lastVersionCheckMs = 0;
   let pendingUpdateInfo = null;
@@ -225,6 +230,9 @@
 
   async function applyWebUpdate() {
     try {
+      if (typeof sessionStorage !== "undefined" && pendingUpdateInfo && pendingUpdateInfo.version) {
+        sessionStorage.setItem("erp_reloaded_build", String(pendingUpdateInfo.version));
+      }
       if (typeof caches !== "undefined" && caches.keys) {
         const keys = await caches.keys();
         await Promise.all(
@@ -246,7 +254,8 @@
   function showUpdateBanner(info) {
     if (!info || typeof document === "undefined" || !document.body) return;
     const key = `${info.kind || "web"}:${info.version || "latest"}`;
-    if (updateDismissedVersion === key) return;
+    if (updateDismissedVersion === key || activeShownKey === key) return;
+    activeShownKey = key;
     pendingUpdateInfo = info;
 
     let banner = document.getElementById("erpUpdatePromptBanner");
@@ -284,6 +293,7 @@
 
     const close = () => {
       updateDismissedVersion = key;
+      activeShownKey = null;
       banner.style.display = "none";
     };
     banner.querySelector("#erpUpdateLaterBtn")?.addEventListener("click", close);
@@ -311,11 +321,6 @@
       }
     });
 
-    if (typeof window.showToast === "function" && !info.silentToast) {
-      window.showToast(isDesktopOta
-        ? `🚀 Inspenox Business Suite v${String(info.version || "").replace(/^desktop-v/i, "")} update available!`
-        : "✨ New update deployed! Use Refresh Now when ready.", "info");
-    }
     fireUpdateOsNotification(
       isDesktopOta ? "Inspenox Business Suite Software Update" : "Inspenox Business Suite Updated",
       isDesktopOta ? `Version ${info.version} is ready to download and install.` : "New deployment live — refresh the app to load updates.",
@@ -346,20 +351,55 @@
     }
   }
 
-  function reportServerBuildId(buildId) {
+  function reportServerBuildId(buildId, buildSeq) {
+    const seqNum = buildSeq ? (parseInt(String(buildSeq).trim(), 10) || 0) : 0;
     const clean = buildId ? String(buildId).trim() : "";
+    if (!clean && !seqNum) return;
+
+    // Never prompt backwards if an older cached/rolling lambda responds with a lower sequence
+    if (seqNum > 0) {
+      if (seqNum < CURRENT_WEB_SEQ) return;
+      if (seqNum > baselineBuildSeq) {
+        baselineBuildSeq = seqNum;
+        showUpdateBanner({
+          kind: "web",
+          version: `v${seqNum}`,
+          title: "✨ New App Update Deployed",
+          message: "New features or fixes are live. Refresh when ready to load the update."
+        });
+        return;
+      }
+    }
+
     if (!clean) return;
     if (!baselineBuildId) {
       baselineBuildId = clean;
       return;
     }
     if (clean !== baselineBuildId) {
-      showUpdateBanner({
-        kind: "web",
-        version: clean.slice(0, 12),
-        title: "✨ New Deployment Live",
-        message: "A fresh backend & feature update was pushed. Refresh to sync your session cleanly."
-      });
+      try {
+        if (typeof sessionStorage !== "undefined" && sessionStorage.getItem("erp_reloaded_build") === clean.slice(0, 12)) {
+          return;
+        }
+      } catch (_) {}
+      // Require 2 matching occurrences of a changed commit hash so transient single-lambda edge skew never false-fires
+      if (candidateBuildId === clean) {
+        candidateBuildCount++;
+      } else {
+        candidateBuildId = clean;
+        candidateBuildCount = 1;
+      }
+      if (candidateBuildCount >= 2) {
+        showUpdateBanner({
+          kind: "web",
+          version: clean.slice(0, 12),
+          title: "✨ New Deployment Live",
+          message: "A fresh backend update was deployed. Refresh to sync your session cleanly."
+        });
+      }
+    } else {
+      candidateBuildId = null;
+      candidateBuildCount = 0;
     }
   }
 
@@ -373,8 +413,23 @@
       const resp = await fetch(`/version.json?t=${now}`, { cache: "no-store" });
       if (!resp || !resp.ok) return null;
       const data = await resp.json();
+      const remoteSeq = Number(data && data.seq ? data.seq : 0) || 0;
       const webVer = data && data.web_version ? String(data.web_version).trim() : "";
-      if (!webVer) return null;
+      if (!webVer && !remoteSeq) return null;
+
+      if (remoteSeq > CURRENT_WEB_SEQ) {
+        showUpdateBanner({
+          kind: "web",
+          version: webVer || `v${remoteSeq}`,
+          title: "✨ New App Update Deployed",
+          message: "Latest UI & feature improvements are live. Click Refresh Now when you finish your current entry."
+        });
+        return { upToDate: false, web_version: webVer, seq: remoteSeq };
+      }
+      if (remoteSeq > 0 && remoteSeq <= CURRENT_WEB_SEQ) {
+        return { upToDate: true, web_version: webVer, seq: remoteSeq };
+      }
+
       if (!baselineWebVersion) {
         baselineWebVersion = webVer;
         return { upToDate: true, web_version: webVer };

@@ -1996,7 +1996,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261221_v28";
+const ERP_MODULE_VERSION = "20261221_v29";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -2228,8 +2228,11 @@ function initSessionTimeout(authData) {
       const hdrBuild = res && res.headers && typeof res.headers.get === "function"
         ? res.headers.get("X-App-Build-Id")
         : null;
-      if (hdrBuild && window.ErpAppShell && typeof window.ErpAppShell.reportServerBuildId === "function") {
-        window.ErpAppShell.reportServerBuildId(hdrBuild);
+      const hdrSeq = res && res.headers && typeof res.headers.get === "function"
+        ? res.headers.get("X-App-Build-Seq")
+        : null;
+      if ((hdrBuild || hdrSeq) && window.ErpAppShell && typeof window.ErpAppShell.reportServerBuildId === "function") {
+        window.ErpAppShell.reportServerBuildId(hdrBuild, hdrSeq);
       }
     } catch (_) {}
     if (res && res.status === 401) {

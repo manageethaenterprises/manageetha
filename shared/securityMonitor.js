@@ -909,18 +909,21 @@ function measurePayloadBytes(payload) {
   }
 }
 
+const APP_BUILD_SEQ = "29";
 const APP_BUILD_ID = String(
   process.env.APP_BUILD_ID ||
-  process.env.VERCEL_DEPLOYMENT_ID ||
   process.env.VERCEL_GIT_COMMIT_SHA ||
   process.env.RAILWAY_GIT_COMMIT_SHA ||
-  "20261221_v28"
+  "20261221_v29"
 ).trim().slice(0, 40);
 
 function withRequestMonitor(serviceName, handler) {
   return function monitoredHandler(req, res) {
     if (res && typeof res.setHeader === "function") {
-      try { res.setHeader("X-App-Build-Id", APP_BUILD_ID); } catch (_) {}
+      try {
+        res.setHeader("X-App-Build-Id", APP_BUILD_ID);
+        res.setHeader("X-App-Build-Seq", APP_BUILD_SEQ);
+      } catch (_) {}
     }
     const startMs = Date.now();
     const actionInit = String(req?.query?.action || req?.body?.action || "").trim().slice(0, 75);

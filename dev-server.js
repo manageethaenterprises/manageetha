@@ -42,10 +42,14 @@ app.use((req, res, next) => {
 });
 
 // ═══════════════ CORS ═══════════════
+const DEV_BUILD_ID = process.env.APP_BUILD_ID || `dev-${Date.now()}`;
+process.env.APP_BUILD_ID = DEV_BUILD_ID;
+
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Security-Token');
+  res.setHeader('Access-Control-Expose-Headers', 'X-App-Build-Id');
   if (req.method === 'OPTIONS') return res.status(200).end();
   next();
 });
@@ -118,6 +122,10 @@ app.all('/api/settings', runHandler('./api/auth'));
 app.all('/api/notifications', runHandler('./api/auth'));
 
 // ═══════════════ STATIC FILES ═══════════════
+app.get('/version.json', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.sendFile(path.join(__dirname, 'version.json'));
+});
 app.get('/admin/erp.webmanifest', (req, res) => {
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');

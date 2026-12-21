@@ -2132,6 +2132,56 @@
 
     // Initial Render
     renderProducts();
+
+    // Live Website Deployment Update Notifier (zero DB load)
+    (function watchSiteDeployUpdates() {
+      let baseVer = null;
+      let lastCheck = 0;
+      let dismissedVer = null;
+
+      function showSiteRefreshToast(ver) {
+        if (dismissedVer === ver) return;
+        let box = document.getElementById('siteUpdateBanner');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'siteUpdateBanner';
+          box.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:9999;max-width:360px;width:calc(100vw - 28px);background:rgba(15,23,42,0.96);color:#f8fafc;border:1px solid rgba(56,189,248,0.45);border-radius:14px;padding:13px 15px;box-shadow:0 16px 40px rgba(0,0,0,0.4);display:flex;flex-direction:column;gap:8px;backdrop-filter:blur(8px);';
+          box.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong style="font-size:13px;">✨ Website Update Live</strong>
+              <button type="button" id="siteUpdClose" style="background:none;border:none;color:#94a3b8;font-size:15px;cursor:pointer;line-height:1;">✕</button>
+            </div>
+            <p style="margin:0;font-size:12px;color:#cbd5e1;line-height:1.45;">New updates and app improvements have been deployed. Refresh to see the latest version.</p>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button type="button" id="siteUpdReload" style="background:#10b981;color:#fff;border:none;border-radius:8px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer;">↻ Refresh Page</button>
+            </div>`;
+          document.body.appendChild(box);
+          box.querySelector('#siteUpdClose').addEventListener('click', () => { dismissedVer = ver; box.style.display = 'none'; });
+          box.querySelector('#siteUpdReload').addEventListener('click', () => window.location.reload());
+        }
+        box.style.display = 'flex';
+      }
+
+      async function pollVer(force) {
+        if (!navigator.onLine) return;
+        const now = Date.now();
+        if (!force && (now - lastCheck) < 60000) return;
+        lastCheck = now;
+        try {
+          const r = await fetch(`/version.json?t=${now}`, { cache: 'no-store' });
+          if (!r.ok) return;
+          const d = await r.json();
+          const v = d && d.web_version ? String(d.web_version).trim() : '';
+          if (!v) return;
+          if (!baseVer) { baseVer = v; return; }
+          if (v !== baseVer) showSiteRefreshToast(v);
+        } catch (_) {}
+      }
+
+      window.addEventListener('load', () => pollVer(true));
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) pollVer(false); });
+      setInterval(() => { if (!document.hidden) pollVer(false); }, 240000);
+    })();
   </script>
 </body>
 </html>

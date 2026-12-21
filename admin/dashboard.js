@@ -1996,7 +1996,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261221_v26";
+const ERP_MODULE_VERSION = "20261221_v27";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -2224,6 +2224,14 @@ function initSessionTimeout(authData) {
     }
 
     const res = await nativeFetch.apply(this, args);
+    try {
+      const hdrBuild = res && res.headers && typeof res.headers.get === "function"
+        ? res.headers.get("X-App-Build-Id")
+        : null;
+      if (hdrBuild && window.ErpAppShell && typeof window.ErpAppShell.reportServerBuildId === "function") {
+        window.ErpAppShell.reportServerBuildId(hdrBuild);
+      }
+    } catch (_) {}
     if (res && res.status === 401) {
       if (url.includes('/api/') && !url.includes('/auth/login') && !url.includes('/auth?action=logout')) {
         const user = window.currentUser || getUser();

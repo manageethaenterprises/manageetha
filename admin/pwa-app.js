@@ -7,6 +7,19 @@
 
   let deferredInstallPrompt = null;
   let installStateListeners = [];
+  let baselineBuildId = null;
+  let baselineWebVersion = null;
+  let updateDismissedVersion = null;
+  let lastVersionCheckMs = 0;
+  let pendingUpdateInfo = null;
+
+  function canUseLiveHttp() {
+    try {
+      return Boolean(window.location && /^https?:$/i.test(window.location.protocol || ""));
+    } catch (_) {
+      return false;
+    }
+  }
 
   function isDesktopElectron() {
     return Boolean(
@@ -45,9 +58,49 @@
 
   // Register Service Worker early on both login & dashboard for full PWA installability
   if ("serviceWorker" in navigator && !isDesktopElectron()) {
+    const hadSwController = Boolean(navigator.serviceWorker.controller);
+    let controllerReloadNotified = false;
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+      navigator.serviceWorker.register("/sw.js", { scope: "/" })
+        .then((reg) => {
+          if (!reg || typeof reg.addEventListener !== "function") return;
+          if (reg.waiting && hadSwController) {
+            showUpdateBanner({
+              kind: "web",
+              version: "sw-waiting",
+              title: "✨ New App Update Ready",
+              message: "A fresh deployment is ready. Refresh to load the latest features & fixes."
+            });
+          }
+          reg.addEventListener("updatefound", () => {
+            const nw = reg.installing;
+            if (!nw || typeof nw.addEventListener !== "function") return;
+            nw.addEventListener("statechange", () => {
+              if (nw.state === "installed" && navigator.serviceWorker.controller) {
+                showUpdateBanner({
+                  kind: "web",
+                  version: "sw-installed",
+                  title: "✨ New App Update Ready",
+                  message: "A fresh deployment has been downloaded. Refresh to apply it cleanly."
+                });
+              }
+            });
+          });
+        })
+        .catch(() => {});
     });
+    if (typeof navigator.serviceWorker.addEventListener === "function") {
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!hadSwController || controllerReloadNotified) return;
+        controllerReloadNotified = true;
+        showUpdateBanner({
+          kind: "web",
+          version: "sw-activated",
+          title: "✨ App Updated",
+          message: "New version deployed! Click Refresh so this tab uses the latest code."
+        });
+      });
+    }
   }
 
   window.addEventListener("beforeinstallprompt", (e) => {
@@ -154,6 +207,193 @@
     syncBtn();
   }
 
+  function fireUpdateOsNotification(title, body, tagKey) {
+    try {
+      if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+      if (typeof sessionStorage !== "undefined" && tagKey) {
+        const seenKey = `erp_upd_notif_${tagKey}`;
+        if (sessionStorage.getItem(seenKey)) return;
+        sessionStorage.setItem(seenKey, "1");
+      }
+      new Notification(title, {
+        body,
+        icon: "/assets/favicon-192x192.png",
+        tag: `erp-update-${tagKey || "web"}`
+      });
+    } catch (_) {}
+  }
+
+  async function applyWebUpdate() {
+    try {
+      if (typeof caches !== "undefined" && caches.keys) {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys.filter((k) => k.startsWith("erp-app-shell-")).map((k) => caches.delete(k))
+        );
+      }
+      if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistration) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg && reg.waiting) {
+          reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        }
+      }
+    } catch (_) {}
+    if (window.location && typeof window.location.reload === "function") {
+      window.location.reload();
+    }
+  }
+
+  function showUpdateBanner(info) {
+    if (!info || typeof document === "undefined" || !document.body) return;
+    const key = `${info.kind || "web"}:${info.version || "latest"}`;
+    if (updateDismissedVersion === key) return;
+    pendingUpdateInfo = info;
+
+    let banner = document.getElementById("erpUpdatePromptBanner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "erpUpdatePromptBanner";
+      banner.style.cssText = "position:fixed;bottom:18px;right:18px;z-index:10060;max-width:390px;width:calc(100vw - 28px);background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc;border:1px solid rgba(99,102,241,0.55);border-radius:14px;padding:14px 16px;box-shadow:0 18px 44px rgba(0,0,0,0.45);font-family:inherit;display:flex;flex-direction:column;gap:10px;";
+      document.body.appendChild(banner);
+    }
+    const isDesktopOta = info.kind === "desktop";
+    const verLabel = info.version && !String(info.version).startsWith("sw-")
+      ? ` <span style="font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(99,102,241,0.22);color:#c7d2fe;font-weight:700;">v${String(info.version).replace(/^desktop-v/i, "")}</span>`
+      : "";
+    const titleHtml = info.title || (isDesktopOta ? "🚀 Software Update Ready" : "✨ New Deployment Live");
+    const msgHtml = info.message || (isDesktopOta
+      ? "A new Inspenox Business Suite installer update is available."
+      : "New features or fixes were deployed. Refresh when ready to load the update.");
+
+    banner.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div style="font-size:13.5px;font-weight:800;line-height:1.35;">${titleHtml}${verLabel}</div>
+        <button type="button" id="erpUpdateLaterBtn" title="Dismiss" style="background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:15px;line-height:1;padding:0 2px;">✕</button>
+      </div>
+      <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">${msgHtml}</div>
+      <div id="erpUpdateProgressWrap" style="display:none;background:rgba(148,163,184,0.2);border-radius:999px;height:7px;overflow:hidden;">
+        <div id="erpUpdateProgressBar" style="width:0%;height:100%;background:linear-gradient(90deg,#4f46e5,#10b981);transition:width 0.2s;"></div>
+      </div>
+      <div id="erpUpdateProgressText" style="display:none;font-size:11.5px;color:#a5b4fc;font-weight:600;"></div>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="erpUpdateDismissBtn" style="background:rgba(148,163,184,0.16);color:#e2e8f0;border:1px solid rgba(148,163,184,0.3);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;">Later</button>
+        <button type="button" id="erpUpdateActionBtn" style="background:linear-gradient(135deg,#4f46e5,#6366f1);color:#fff;border:none;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:700;cursor:pointer;">${isDesktopOta ? "⬇️ Download & Install Update" : "↻ Refresh Now"}</button>
+      </div>
+    `;
+    banner.style.display = "flex";
+
+    const close = () => {
+      updateDismissedVersion = key;
+      banner.style.display = "none";
+    };
+    banner.querySelector("#erpUpdateLaterBtn")?.addEventListener("click", close);
+    banner.querySelector("#erpUpdateDismissBtn")?.addEventListener("click", close);
+    banner.querySelector("#erpUpdateActionBtn")?.addEventListener("click", async () => {
+      if (isDesktopOta && window.erpDesktop && typeof window.erpDesktop.downloadAndInstallUpdate === "function") {
+        const btn = banner.querySelector("#erpUpdateActionBtn");
+        if (btn) { btn.disabled = true; btn.textContent = "Downloading Update..."; }
+        const wrap = banner.querySelector("#erpUpdateProgressWrap");
+        const ptxt = banner.querySelector("#erpUpdateProgressText");
+        if (wrap) wrap.style.display = "block";
+        if (ptxt) { ptxt.style.display = "block"; ptxt.textContent = "Connecting to release server..."; }
+        try {
+          const res = await window.erpDesktop.downloadAndInstallUpdate();
+          if (res && res.error) {
+            if (btn) { btn.disabled = false; btn.textContent = "Retry Update"; }
+            if (ptxt) ptxt.textContent = res.error;
+          }
+        } catch (err) {
+          if (btn) { btn.disabled = false; btn.textContent = "Retry Update"; }
+          if (ptxt) ptxt.textContent = (err && err.message) || "Download failed";
+        }
+      } else {
+        await applyWebUpdate();
+      }
+    });
+
+    if (typeof window.showToast === "function" && !info.silentToast) {
+      window.showToast(isDesktopOta
+        ? `🚀 Inspenox Business Suite v${String(info.version || "").replace(/^desktop-v/i, "")} update available!`
+        : "✨ New update deployed! Use Refresh Now when ready.", "info");
+    }
+    fireUpdateOsNotification(
+      isDesktopOta ? "Inspenox Business Suite Software Update" : "Inspenox Business Suite Updated",
+      isDesktopOta ? `Version ${info.version} is ready to download and install.` : "New deployment live — refresh the app to load updates.",
+      key
+    );
+  }
+
+  function updateDesktopProgressUi(prog) {
+    if (!prog || typeof document === "undefined") return;
+    const wrap = document.getElementById("erpUpdateProgressWrap");
+    const bar = document.getElementById("erpUpdateProgressBar");
+    const txt = document.getElementById("erpUpdateProgressText");
+    const btn = document.getElementById("erpUpdateActionBtn");
+    if (wrap) wrap.style.display = "block";
+    if (txt) txt.style.display = "block";
+    if (bar && typeof prog.percent === "number") {
+      bar.style.width = `${Math.max(2, Math.min(100, prog.percent))}%`;
+    }
+    if (prog.status === "downloading" && txt) {
+      txt.textContent = `Downloading installer: ${prog.percent || 0}% (${prog.receivedMB || "0"} / ${prog.totalMB || "?"} MB)`;
+    } else if (prog.status === "launching") {
+      if (bar) bar.style.width = "100%";
+      if (txt) txt.textContent = "Launching installer & restarting Inspenox Business Suite...";
+      if (btn) btn.textContent = "Installing...";
+    } else if (prog.status === "error") {
+      if (txt) txt.textContent = prog.error || "Update download failed.";
+      if (btn) { btn.disabled = false; btn.textContent = "Retry Update"; }
+    }
+  }
+
+  function reportServerBuildId(buildId) {
+    const clean = buildId ? String(buildId).trim() : "";
+    if (!clean) return;
+    if (!baselineBuildId) {
+      baselineBuildId = clean;
+      return;
+    }
+    if (clean !== baselineBuildId) {
+      showUpdateBanner({
+        kind: "web",
+        version: clean.slice(0, 12),
+        title: "✨ New Deployment Live",
+        message: "A fresh backend & feature update was pushed. Refresh to sync your session cleanly."
+      });
+    }
+  }
+
+  async function checkWebUpdate(force = false) {
+    if (!canUseLiveHttp() || typeof fetch !== "function") return null;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
+    const now = Date.now();
+    if (!force && lastVersionCheckMs && (now - lastVersionCheckMs) < 55000) return null;
+    lastVersionCheckMs = now;
+    try {
+      const resp = await fetch(`/version.json?t=${now}`, { cache: "no-store" });
+      if (!resp || !resp.ok) return null;
+      const data = await resp.json();
+      const webVer = data && data.web_version ? String(data.web_version).trim() : "";
+      if (!webVer) return null;
+      if (!baselineWebVersion) {
+        baselineWebVersion = webVer;
+        return { upToDate: true, web_version: webVer };
+      }
+      if (webVer !== baselineWebVersion) {
+        showUpdateBanner({
+          kind: "web",
+          version: webVer,
+          title: "✨ New App Update Deployed",
+          message: "Latest UI & feature improvements are live. Click Refresh Now when you finish your current entry."
+        });
+        return { upToDate: false, web_version: webVer };
+      }
+      return { upToDate: true, web_version: webVer };
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Live Offline / Online status indicator bar
   function initConnectivityBanner() {
     let bannerEl = null;
@@ -200,6 +440,37 @@
       if (isStandaloneMode()) document.documentElement.classList.add("erp-standalone-app");
       bindInstallButton(document.getElementById("pwaInstallBtn"));
       bindInstallButton(document.getElementById("loginInstallAppBtn"));
+
+      if (window.erpDesktop) {
+        if (typeof window.erpDesktop.onDesktopUpdateAvailable === "function") {
+          window.erpDesktop.onDesktopUpdateAvailable((info) => {
+            showUpdateBanner({
+              kind: "desktop",
+              version: info && info.version ? info.version : "",
+              title: "🚀 Desktop Software Update Available",
+              message: `Inspenox Business Suite v${info && info.version ? info.version : "new"} is ready to download and install.`
+            });
+          });
+        }
+        if (typeof window.erpDesktop.onDesktopUpdateProgress === "function") {
+          window.erpDesktop.onDesktopUpdateProgress(updateDesktopProgressUi);
+        }
+      }
+
+      if (canUseLiveHttp()) {
+        checkWebUpdate(true);
+        if (typeof window.setInterval === "function") {
+          window.setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
+            checkWebUpdate(false);
+          }, 180000);
+        }
+        if (typeof document.addEventListener === "function") {
+          document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) checkWebUpdate(false);
+          });
+        }
+      }
     });
   }
 
@@ -208,6 +479,11 @@
     isStandaloneMode,
     canPromptInstall: () => Boolean(deferredInstallPrompt),
     triggerInstall,
-    bindInstallButton
+    bindInstallButton,
+    reportServerBuildId,
+    checkWebUpdate,
+    applyWebUpdate,
+    showUpdateBanner,
+    getPendingUpdate: () => pendingUpdateInfo
   };
 })();

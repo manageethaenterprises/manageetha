@@ -1,5 +1,5 @@
-// Business ERP — Service Worker for App Shell, Offline Resilience & Push Notifications
-const ERP_SW_CACHE = "erp-app-shell-v20261221_v1";
+// Inspenox Business Suite — Service Worker for App Shell, Offline Resilience & Push Notifications
+const ERP_SW_CACHE = "erp-app-shell-v20261221_v2";
 const PRECACHE_URLS = [
   "/admin/erp.webmanifest",
   "/assets/favicon-192x192.png",
@@ -14,6 +14,12 @@ self.addEventListener("install", (event) => {
       .catch(() => {})
       .then(() => self.skipWaiting())
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event && event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -38,6 +44,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+
+  // Never cache live version manifest or financial/stock API calls
+  if (url.pathname === "/version.json") {
+    event.respondWith(
+      fetch(req, { cache: "no-store" }).catch(() => new Response("{}", { status: 503, headers: { "Content-Type": "application/json" } }))
+    );
+    return;
+  }
 
   // Never serve cached financial / stock API data — always hit live server
   if (url.pathname.startsWith("/api/")) {

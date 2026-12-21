@@ -1,6 +1,7 @@
 node_modules/
 desktop/node_modules/
 desktop/dist/
+public/
 .env
 .env.local
 .vercel

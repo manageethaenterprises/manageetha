@@ -7,6 +7,7 @@
     "dev": "node dev-server.js",
     "start": "node dev-server.js",
     "build": "echo 'No build step needed'",
+    "vercel-build": "node -e \"const fs=require('fs'),p=require('path'),out='public';fs.rmSync(out,{recursive:true,force:true});fs.mkdirSync(out,{recursive:true});for(const f of ['index.html','privacy-policy.html','refund-policy.html','terms-of-service.html','robots.txt','sitemap.xml','llm.txt','site.webmanifest','sw.js','version.json','favicon.ico','apple-touch-icon.png']){if(fs.existsSync(f))fs.copyFileSync(f,p.join(out,f));}for(const d of ['admin','assets']){if(fs.existsSync(d))fs.cpSync(d,p.join(out,d),{recursive:true});}\"",
     "desktop:start": "npm --prefix desktop start",
     "desktop:dev": "npm --prefix desktop run dev",
     "desktop:build": "npm --prefix desktop run build:win"

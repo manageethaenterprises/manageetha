@@ -1,6 +1,6 @@
 {
-  "buildCommand": "",
-  "outputDirectory": ".",
+  "buildCommand": "npm run vercel-build",
+  "outputDirectory": "public",
   "cleanUrls": true,
   "rewrites": [
     { "source": "/shared/:path*", "destination": "/api/auth?action=not-found" },

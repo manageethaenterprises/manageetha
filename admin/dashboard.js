@@ -1996,7 +1996,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261221_v25";
+const ERP_MODULE_VERSION = "20261221_v26";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -3659,7 +3659,7 @@ window.ErpNotifications = (function () {
   let initialBaselineSet = false;
   let swRegistration = null;
   let broadcastChannel = null;
-  let baseDocTitle = document.title || "Dashboard — Business ERP";
+  let baseDocTitle = document.title || "Dashboard — Inspenox Business Suite";
   const listeners = new Set();
 
   let state = {
@@ -3818,7 +3818,7 @@ window.ErpNotifications = (function () {
 
     const prio = String(item.priority || "medium").toLowerCase();
     const origin = (window.location && window.location.origin) ? window.location.origin : "";
-    const title = `${item.icon || PRIO_ICON[prio] || "🔔"} [${PRIO_LABEL[prio] || "Notice"}] ${item.title || "Business ERP"}`;
+    const title = `${item.icon || PRIO_ICON[prio] || "🔔"} [${PRIO_LABEL[prio] || "Notice"}] ${item.title || "Inspenox Business Suite"}`;
     const tagVal = opts.skipLocalLock || !item.id
       ? `erp-notif-instant-${Date.now()}`
       : `erp-notif-${item.id}`;
@@ -3974,7 +3974,7 @@ window.ErpNotifications = (function () {
     }
 
     if (!baseDocTitle || baseDocTitle.startsWith("(")) {
-      baseDocTitle = document.title.replace(/^\(\d+\+?\)\s*/, "") || "Dashboard — Business ERP";
+      baseDocTitle = document.title.replace(/^\(\d+\+?\)\s*/, "") || "Dashboard — Inspenox Business Suite";
     }
     document.title = unread > 0 ? `(${unread > 99 ? "99+" : unread}) ${baseDocTitle}` : baseDocTitle;
   }

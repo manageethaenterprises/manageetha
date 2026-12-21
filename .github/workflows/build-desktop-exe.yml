@@ -1,4 +1,4 @@
-name: Build Windows ERP Desktop App (.exe)
+name: Build Inspenox Business Suite Desktop App (.exe)
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: desktop/package-lock.json
 
@@ -32,9 +32,9 @@ jobs:
       - name: Publish Release Assets
         uses: softprops/action-gh-release@v2
         with:
-          name: Business ERP Desktop ${{ github.ref_name }}
+          name: Inspenox Business Suite ${{ github.ref_name }}
           generate_release_notes: true
           make_latest: true
           files: |
-            desktop/dist/Business-ERP-Setup-*.exe
-            desktop/dist/Business-ERP-Portable-*.exe
+            desktop/dist/Inspenox-Business-Suite-Setup-*.exe
+            desktop/dist/Inspenox-Business-Suite-Portable-*.exe

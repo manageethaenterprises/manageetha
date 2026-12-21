@@ -125,7 +125,7 @@ function attachWindowOpenHandlers(win) {
         overrideBrowserWindowOptions: {
           width: 980,
           height: 820,
-          title: "Print Preview — Business ERP",
+          title: "Print Preview — Inspenox Business Suite",
           icon: fs.existsSync(ICON_PATH) ? ICON_PATH : PNG_ICON_PATH,
           autoHideMenuBar: false,
           backgroundColor: "#ffffff",
@@ -143,6 +143,9 @@ function attachWindowOpenHandlers(win) {
   });
 
   win.webContents.on("did-create-window", (childWin) => {
+    if (process.platform === "win32" && fs.existsSync(ICON_PATH)) {
+      try { childWin.setIcon(ICON_PATH); } catch (_) {}
+    }
     createPopupPrintMenu(childWin);
     attachWindowOpenHandlers(childWin);
   });
@@ -152,7 +155,7 @@ function buildMainMenu() {
   const isDebug = process.argv.includes("--dev") || process.env.ERP_DEBUG === "1";
   const template = [
     {
-      label: "ERP",
+      label: "Inspenox",
       submenu: [
         {
           label: "Reload App",
@@ -193,7 +196,7 @@ function buildMainMenu() {
           }
         },
         { type: "separator" },
-        { role: "quit", label: "Exit Business ERP" }
+        { role: "quit", label: "Exit Inspenox Business Suite" }
       ]
     },
     {
@@ -227,13 +230,15 @@ function createMainWindow() {
   const ses = session.fromPartition(PARTITION);
   configurePermissions(ses);
 
+  const winIcon = fs.existsSync(ICON_PATH) ? ICON_PATH : PNG_ICON_PATH;
+
   mainWindow = new BrowserWindow({
     width: 1366,
     height: 840,
     minWidth: 960,
     minHeight: 620,
-    title: "Business ERP — Manaswini & Geetha Enterprises",
-    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : PNG_ICON_PATH,
+    title: "Inspenox Business Suite",
+    icon: winIcon,
     backgroundColor: "#0f172a",
     show: false,
     webPreferences: {
@@ -243,6 +248,20 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false
+    }
+  });
+
+  if (process.platform === "win32" && fs.existsSync(ICON_PATH)) {
+    try { mainWindow.setIcon(ICON_PATH); } catch (_) {}
+  }
+
+  mainWindow.on("page-title-updated", (event, newTitle) => {
+    if (!newTitle) return;
+    if (/Business ERP/i.test(newTitle)) {
+      event.preventDefault();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setTitle(newTitle.replace(/Business ERP/gi, "Inspenox Business Suite"));
+      }
     }
   });
 
@@ -280,8 +299,9 @@ ipcMain.on("erp:switch-server", (_event, mode) => {
 });
 
 app.whenReady().then(() => {
+  app.setName("Inspenox Business Suite");
   if (process.platform === "win32") {
-    app.setAppUserModelId("in.manageetha.erp.desktop");
+    app.setAppUserModelId("in.inspenox.business.suite");
   }
   buildMainMenu();
   createMainWindow();

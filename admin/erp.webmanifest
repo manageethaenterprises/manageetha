@@ -1,8 +1,8 @@
 {
   "id": "/admin/",
-  "name": "Business ERP — Manaswini & Geetha Enterprises",
-  "short_name": "Business ERP",
-  "description": "Multi-Tenant Business ERP — POS Billing, Inventory, GST Invoices, Services, HR & Accounting",
+  "name": "Inspenox Business Suite — Manaswini & Geetha Enterprises",
+  "short_name": "Inspenox Suite",
+  "description": "Inspenox Business Suite — POS Billing, Inventory, GST Invoices, Services, HR & Accounting",
   "start_url": "/admin/",
   "scope": "/",
   "display": "standalone",
@@ -40,6 +40,7 @@
     {
       "name": "+ Add Sale / Counter Bill",
       "short_name": "Add Sale",
+      "name": "Install Inspenox Business Suite App",
       "description": "Open Counter POS & Quick Billing",
       "url": "/admin/dashboard#sales_pos",
       "icons": [{ "src": "/assets/favicon-192x192.png", "sizes": "192x192" }]

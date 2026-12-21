@@ -1,8 +1,8 @@
 {
-  "name": "business-erp-desktop",
-  "version": "1.0.0",
+  "name": "inspenox-business-suite",
+  "version": "1.0.1",
   "private": true,
-  "description": "Windows Desktop App Wrapper for Business ERP (Manaswini & Geetha Enterprises)",
+  "description": "Windows Desktop App for Inspenox Business Suite (Manaswini & Geetha Enterprises)",
   "main": "main.js",
   "author": "Inspenox",
   "license": "UNLICENSED",
@@ -13,8 +13,9 @@
     "build:win": "electron-builder --win nsis portable"
   },
   "build": {
-    "appId": "in.manageetha.erp.desktop",
-    "productName": "Business ERP",
+    "appId": "in.inspenox.business.suite",
+    "productName": "Inspenox Business Suite",
+    "afterPack": "./scripts/after-pack.js",
     "directories": {
       "output": "dist"
     },
@@ -33,21 +34,25 @@
       "signAndEditExecutable": false
     },
     "nsis": {
-      "artifactName": "Business-ERP-Setup-${version}.${ext}",
+      "artifactName": "Inspenox-Business-Suite-Setup-${version}.${ext}",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Business ERP"
+      "shortcutName": "Inspenox Business Suite"
     },
     "portable": {
-      "artifactName": "Business-ERP-Portable-${version}.${ext}"
+      "artifactName": "Inspenox-Business-Suite-Portable-${version}.${ext}"
     }
   },
   "devDependencies": {
     "electron": "^35.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "rcedit": "^5.0.2"
   },
   "dependencies": {
     "business-erp": "file:.."

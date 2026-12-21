@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════
-// Business ERP — App Shell, PWA Install & Connectivity Helper
+// Inspenox Business Suite — App Shell, PWA Install & Connectivity Helper
 // Loaded on both Login (/admin/) & Dashboard (/admin/dashboard)
 // ═══════════════════════════════════════════════════
 (function () {
@@ -61,13 +61,13 @@
     try { localStorage.setItem("erp_pwa_installed", "1"); } catch (_) {}
     notifyInstallListeners();
     if (typeof window.showToast === "function") {
-      window.showToast("✅ Business ERP App installed! Launch anytime from your desktop or home screen.", "success");
+      window.showToast("✅ Inspenox Business Suite App installed! Launch anytime from your desktop or home screen.", "success");
     }
   });
 
   async function triggerInstall() {
     if (isDesktopElectron()) {
-      if (typeof window.showToast === "function") window.showToast("Running inside Business ERP Desktop App.", "info");
+      if (typeof window.showToast === "function") window.showToast("Running inside Inspenox Business Suite Desktop App.", "info");
       return { outcome: "desktop" };
     }
     if (deferredInstallPrompt) {
@@ -99,7 +99,7 @@
     overlay.innerHTML = `
       <div style="background:var(--bg-card, #1e293b);color:var(--text1, #f8fafc);border:1px solid var(--border, rgba(148,163,184,0.25));border-radius:14px;max-width:430px;width:100%;padding:20px;box-shadow:0 20px 48px rgba(0,0,0,0.45);font-family:inherit;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <h3 style="margin:0;font-size:16px;font-weight:800;">📲 Install Business ERP App</h3>
+          <h3 style="margin:0;font-size:16px;font-weight:800;">📲 Install Inspenox Business Suite</h3>
           <button type="button" id="erpInstallGuideClose" style="background:transparent;border:1px solid var(--border, #475569);color:inherit;border-radius:8px;padding:3px 9px;cursor:pointer;font-size:14px;">✕</button>
         </div>
         ${ios ? `
@@ -113,7 +113,7 @@
           <p style="font-size:13px;line-height:1.5;margin:0 0 12px;opacity:0.9;">You can install this ERP as a standalone Desktop / Mobile App right now:</p>
           <ol style="font-size:13px;line-height:1.65;padding-left:18px;margin:0 0 14px;">
             <li>Open the browser menu (<strong>⋮</strong> in Chrome/Android or <strong>⋯</strong> in Edge) or look for the <strong>Install icon</strong> in the address bar.</li>
-            <li>Click <strong>Install Business ERP</strong> / <strong>Add to Home Screen</strong>.</li>
+            <li>Click <strong>Install Inspenox Business Suite</strong> / <strong>Add to Home Screen</strong>.</li>
             <li>Or use the <strong>Windows Desktop Installer (.exe)</strong> for billing counter PCs.</li>
           </ol>
         `}
@@ -137,10 +137,10 @@
       }
       if (deferredInstallPrompt) {
         btnEl.style.display = "inline-flex";
-        btnEl.title = "Install Business ERP App onto this device";
+        btnEl.title = "Install Inspenox Business Suite App onto this device";
       } else if (isIosSafari()) {
         btnEl.style.display = "inline-flex";
-        btnEl.title = "Install Business ERP on iPhone / iPad";
+        btnEl.title = "Install Inspenox Business Suite on iPhone / iPad";
       } else {
         // Keep visible cleanly as quick install helper unless already standalone
         btnEl.style.display = "inline-flex";

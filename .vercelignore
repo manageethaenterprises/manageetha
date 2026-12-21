@@ -1,4 +1,5 @@
 desktop/
+.github/
 desktop/node_modules/
 desktop/dist/
 node_modules/

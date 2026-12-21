@@ -33,12 +33,16 @@
       "signAndEditExecutable": false
     },
     "nsis": {
+      "artifactName": "Business-ERP-Setup-${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Business ERP"
+    },
+    "portable": {
+      "artifactName": "Business-ERP-Portable-${version}.${ext}"
     }
   },
   "devDependencies": {

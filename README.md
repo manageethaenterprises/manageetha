@@ -22,6 +22,7 @@
 6. [Database Schema Architecture](#-database-schema-architecture)
 7. [Functional Roles & Core Business Workflows](#-functional-roles--core-business-workflows)
 8. [Local Development & Deployment](#-local-development--deployment)
+9. [Pre-Deployment Checklist](PRE_DEPLOY_CHECKLIST.md)
 
 ---
 

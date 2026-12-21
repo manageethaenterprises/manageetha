@@ -118,6 +118,11 @@ app.all('/api/settings', runHandler('./api/auth'));
 app.all('/api/notifications', runHandler('./api/auth'));
 
 // ═══════════════ STATIC FILES ═══════════════
+app.get('/admin/erp.webmanifest', (req, res) => {
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.sendFile(path.join(__dirname, 'admin', 'erp.webmanifest'));
+});
 app.use(express.static(__dirname));
 
 // SPA fallback

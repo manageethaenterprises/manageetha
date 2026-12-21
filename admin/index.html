@@ -2,24 +2,32 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Login — Manaswini Enterprises ERP</title>
   <meta name="description" content="Multi-Tenant Business ERP System — Login Portal">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Business ERP">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
-  <link rel="manifest" href="/site.webmanifest">
+  <link rel="manifest" href="/admin/erp.webmanifest">
   <link rel="shortcut icon" href="/favicon.ico">
-  <link rel="stylesheet" href="/admin/login.css?v=20261212_v1">
+  <link rel="stylesheet" href="/admin/login.css?v=20261221_v25">
 </head>
 <body>
   <div class="login-container">
     <div class="top-nav-bar">
       <a href="/" class="back-link">← Back to Landing Page</a>
-      <button type="button" class="theme-toggle-btn" id="themeToggleBtn" title="Toggle Dark/Light Mode">🌙</button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button type="button" class="back-link pwa-login-install-btn" id="loginInstallAppBtn" title="Install Business ERP App" style="display:none;cursor:pointer;">📲 Install App</button>
+        <button type="button" class="theme-toggle-btn" id="themeToggleBtn" title="Toggle Dark/Light Mode">🌙</button>
+      </div>
     </div>
 
     <div class="login-bg-shapes">
@@ -160,6 +168,7 @@
     </div>
   </div>
 
-  <script src="/admin/login.js?v=20261212_v2"></script>
+  <script src="/admin/pwa-app.js?v=20261221_v25"></script>
+  <script src="/admin/login.js?v=20261221_v25"></script>
 </body>
 </html>

@@ -1,0 +1,69 @@
+{
+  "id": "/admin/",
+  "name": "Business ERP — Manaswini & Geetha Enterprises",
+  "short_name": "Business ERP",
+  "description": "Multi-Tenant Business ERP — POS Billing, Inventory, GST Invoices, Services, HR & Accounting",
+  "start_url": "/admin/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#4f46e5",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    {
+      "src": "/assets/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/assets/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "+ Add Sale / Counter Bill",
+      "short_name": "Add Sale",
+      "description": "Open Counter POS & Quick Billing",
+      "url": "/admin/dashboard#sales_pos",
+      "icons": [{ "src": "/assets/favicon-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "+ Add Purchase / Receipt",
+      "short_name": "Add Purchase",
+      "description": "Open Stock Purchase Receipt",
+      "url": "/admin/dashboard#inv_stock_receipt",
+      "icons": [{ "src": "/assets/favicon-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Warranty Replacement",
+      "short_name": "Warranty",
+      "description": "Open Warranty Replacement & Quarantine Desk",
+      "url": "/admin/dashboard#svc_replacement",
+      "icons": [{ "src": "/assets/favicon-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Inventory Stock",
+      "short_name": "Inventory",
+      "description": "Open Products & Stock Catalog",
+      "url": "/admin/dashboard#inv_products",
+      "icons": [{ "src": "/assets/favicon-192x192.png", "sizes": "192x192" }]
+    }
+  ]
+}

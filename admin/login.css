@@ -509,3 +509,13 @@ body {
   .login-btn, .init-db-btn { padding: 10px; font-size: 13px; }
   .back-link { font-size: 11px; padding: 5px 8px; }
 }
+
+.pwa-login-install-btn {
+  font-family: inherit;
+  font-weight: 600;
+  color: var(--primary-light, #6366f1);
+  border-color: rgba(99, 102, 241, 0.35);
+}
+[data-theme="light"] .pwa-login-install-btn {
+  color: var(--primary, #4f46e5);
+}

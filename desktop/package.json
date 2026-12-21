@@ -1,0 +1,51 @@
+{
+  "name": "business-erp-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows Desktop App Wrapper for Business ERP (Manaswini & Geetha Enterprises)",
+  "main": "main.js",
+  "author": "Inspenox",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dev": "set ERP_APP_URL=http://localhost:3000/admin/&& electron .",
+    "pack:win": "electron-builder --win --dir",
+    "build:win": "electron-builder --win nsis portable"
+  },
+  "build": {
+    "appId": "in.manageetha.erp.desktop",
+    "productName": "Business ERP",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "offline.html",
+      "assets/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Business ERP"
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "business-erp": "file:.."
+  }
+}

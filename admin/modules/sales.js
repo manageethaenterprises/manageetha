@@ -6122,7 +6122,11 @@ async function loadSalesPOSSubTab() {
       <!-- 1. TOP PARTY & INVOICE HEADER (VYAPAR-STYLE SPLIT) -->
       <div class="pos-top-grid">
         <!-- TOP-LEFT: PARTY / CUSTOMER CARD -->
-        <div class="pos-panel-card">
+        <div class="pos-panel-card pos-card-party">
+          <div class="pos-card-head is-party">
+            <span class="pos-card-head-title">👤 Party &amp; Customer Details</span>
+            <span class="pos-card-head-pill">Step 1</span>
+          </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1;min-width:240px;">
               <div class="form-group" style="margin:0;">
@@ -6261,7 +6265,11 @@ async function loadSalesPOSSubTab() {
         </div>
 
         <!-- TOP-RIGHT: INVOICE NUMBER, DATE & SUPPLY STATE CARD -->
-        <div class="pos-panel-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+        <div class="pos-panel-card pos-card-invoice" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+          <div class="pos-card-head is-invoice">
+            <span class="pos-card-head-title">🧾 Invoice &amp; Tax Info</span>
+            <span class="pos-card-head-pill">Step 2</span>
+          </div>
           ${isSuper ? `
             <div class="form-group" style="background:var(--bg-secondary);padding:7px 10px;border-radius:6px;border:1px solid var(--border);margin:0;">
               <label class="form-label" style="color:var(--primary);font-weight:700;font-size:11px;margin-bottom:3px;">🏢 Target Company (Superadmin)</label>
@@ -6328,7 +6336,11 @@ async function loadSalesPOSSubTab() {
       </div>
 
       <!-- 2. MIDDLE FULL-WIDTH ITEM ENTRY & LINE-ITEMS TABLE (VYAPAR-STYLE) -->
-      <div class="pos-panel-card pos-cart-col">
+      <div class="pos-panel-card pos-card-items pos-cart-col">
+        <div class="pos-card-head is-items">
+          <span class="pos-card-head-title">📦 Scan, Search &amp; Line Items</span>
+          <span class="pos-card-head-pill">Step 3</span>
+        </div>
         <div class="pos-prod-bar">
           <div class="pos-scan-row">
             <div style="position:relative;flex:1;min-width:200px;">
@@ -6414,7 +6426,11 @@ async function loadSalesPOSSubTab() {
       <!-- 3. BOTTOM PAYMENT & SUMMARY GRID (VYAPAR-STYLE) -->
       <div class="pos-bottom-grid">
         <!-- BOTTOM-LEFT: PAYMENT TYPE & SETTLEMENT -->
-        <div class="pos-panel-card">
+        <div class="pos-panel-card pos-card-payment">
+          <div class="pos-card-head is-payment">
+            <span class="pos-card-head-title">💳 Payment, Terms &amp; Dispatch</span>
+            <span class="pos-card-head-pill">Step 4</span>
+          </div>
           <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;margin-bottom:10px;">
             <div class="form-group" style="margin:0;">
               <label class="form-label" style="font-size:11.5px;font-weight:700;margin-bottom:3px;">💳 Payment Type *</label>
@@ -6436,7 +6452,7 @@ async function loadSalesPOSSubTab() {
           <!-- DYNAMIC PAYMENT MODE SUB-FIELDS -->
           <div id="dynamicPaySubFields" style="margin-bottom:10px;padding:10px;background:var(--bg-secondary);border:1px dashed var(--border);border-radius:6px;display:none;"></div>
 
-          <div id="posSinglePayFields" style="background:var(--bg-secondary);padding:11px 12px;border-radius:8px;border:1px solid var(--border);">
+          <div id="posSinglePayFields" class="pos-subbox pos-subbox-settlement">
             <div class="form-grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));gap:8px;">
               <div class="form-group" style="margin:0;">
                 <label class="form-label" style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:3px;text-transform:uppercase;">Settlement Type *</label>
@@ -6486,7 +6502,7 @@ async function loadSalesPOSSubTab() {
           </div>
 
           <!-- COMPANY TERMS / NOTES FOR ALL PAYMENT TYPES (CASH, BANK, UPI, FINANCE, CREDIT, SPLIT) -->
-          <div id="posTermsBox" style="margin-top:10px;padding:10px 12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;">
+          <div id="posTermsBox" class="pos-subbox pos-subbox-terms">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;flex-wrap:wrap;">
               <label for="posTermsConditions" class="form-label" style="font-size:11.5px;font-weight:700;color:var(--text1);margin:0;display:flex;align-items:center;gap:6px;">
                 <span>📝 Company Terms / Notes</span>
@@ -6519,7 +6535,8 @@ async function loadSalesPOSSubTab() {
           </details>
 
           <!-- HYPOTHECATION & TRANSPORTER (HIDDEN IN COUNTER MODE UNLESS EXPANDED) -->
-          <div id="posHypoBlock" style="margin-top:10px;">
+          <div id="posDispatchGroup" class="pos-subbox pos-subbox-dispatch">
+          <div id="posHypoBlock">
             <div class="form-group" style="margin-bottom:8px;">
               <label class="form-label" style="font-weight:700;color:var(--primary);display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
                 <span>🏦 Hypothecation / Financer / Bank Details</span>
@@ -6539,11 +6556,16 @@ async function loadSalesPOSSubTab() {
               <input type="text" id="posVehicleNo" class="form-input" placeholder="AP 39 V 1234" style="width:100%;box-sizing:border-box;padding:6px 10px;font-size:12px;">
             </div>
           </div>
+          </div>
         </div>
 
         <!-- BOTTOM-RIGHT: BILL TOTALS, ROUND-OFF & SAVE/INVOICE BUTTONS -->
-        <div class="pos-panel-card" style="background:var(--bg-secondary);">
-          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;margin-bottom:10px;background:var(--bg-primary);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
+        <div class="pos-panel-card pos-card-summary">
+          <div class="pos-card-head is-summary">
+            <span class="pos-card-head-title">🧮 Bill Summary &amp; Checkout</span>
+            <span class="pos-card-head-pill">Step 5</span>
+          </div>
+          <div class="pos-subbox pos-subbox-discount" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:8px;margin-bottom:10px;">
             <div class="form-group" style="margin:0;">
               <label class="form-label" style="font-weight:700;color:var(--text1);font-size:11px;margin-bottom:3px;">🏷️ Overall Discount</label>
               <div style="display:flex;gap:4px;">
@@ -6579,7 +6601,7 @@ async function loadSalesPOSSubTab() {
             <span id="posRoundOffDeltaText" style="font-weight:700;color:var(--text3);font-size:12px;">₹0.00</span>
           </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:16px;font-weight:700;color:var(--success);border-top:1px solid var(--border);padding-top:8px;margin-top:4px;flex-wrap:wrap;gap:8px;">
+          <div class="pos-grand-total-row" style="display:flex;justify-content:space-between;align-items:center;font-size:16px;font-weight:700;color:var(--success);padding:10px 12px;margin-top:6px;border-radius:10px;flex-wrap:wrap;gap:8px;">
             <span>Grand Total:</span>
             <div style="display:flex;align-items:center;gap:4px;max-width:100%;">
               <span style="font-weight:800;font-size:16px;">₹</span>
@@ -7160,6 +7182,7 @@ async function loadSalesPOSSubTab() {
   const leadBlock = document.getElementById("posLeadBlock");
   const transBlock = document.getElementById("posTransporterBlock");
   const hypoBlock = document.getElementById("posHypoBlock");
+  const dispatchGroup = document.getElementById("posDispatchGroup");
   const counterMoreBtn = document.getElementById("posCounterMoreBtn");
   let counterMoreExpanded = false;
 
@@ -7199,6 +7222,7 @@ async function loadSalesPOSSubTab() {
     if (leadBlock) leadBlock.style.display = modeCfg.showLead ? "block" : "none";
     if (transBlock) transBlock.style.display = modeCfg.showTrans ? "grid" : "none";
     if (hypoBlock) hypoBlock.style.display = modeCfg.showHypo ? "block" : "none";
+    if (dispatchGroup) dispatchGroup.style.display = (modeCfg.showTrans || modeCfg.showHypo) ? "block" : "none";
 
     if (counterMoreBtn) {
       counterMoreBtn.style.display = pType === "counter" ? "inline-flex" : "none";

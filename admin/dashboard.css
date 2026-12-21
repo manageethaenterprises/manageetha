@@ -1946,12 +1946,200 @@ body.dark-mode ::-webkit-scrollbar-corner {
   min-width: 0 !important;
   max-width: 100% !important;
   width: 100% !important;
-  background: var(--bg-primary);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--bg-secondary, #ffffff);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
   padding: 14px 16px;
   box-sizing: border-box;
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+}
+
+/* Color-Coded POS Panel Cards & Step Headers */
+.pos-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.35);
+}
+.pos-card-head-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.55px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pos-card-head-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+/* Card 1: Party & Customer (Indigo) */
+.pos-panel-card.pos-card-party {
+  border-color: rgba(79, 70, 229, 0.28);
+  border-top: 3.5px solid #4f46e5;
+  background: linear-gradient(180deg, #eef2ff 0%, #ffffff 74px);
+}
+.pos-card-head.is-party .pos-card-head-title { color: #3730a3; }
+.pos-card-head.is-party .pos-card-head-pill { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
+
+/* Card 2: Invoice, Series & Tax Info (Cyan / Teal) */
+.pos-panel-card.pos-card-invoice {
+  border-color: rgba(8, 145, 178, 0.3);
+  border-top: 3.5px solid #0891b2;
+  background: linear-gradient(180deg, #ecfeff 0%, #ffffff 74px);
+}
+.pos-card-head.is-invoice .pos-card-head-title { color: #0e7490; }
+.pos-card-head.is-invoice .pos-card-head-pill { background: #cffafe; color: #0e7490; border: 1px solid #a5f3fc; }
+
+/* Card 3: Scan, Search & Cart Items (Amber / Gold) */
+.pos-panel-card.pos-card-items {
+  border-color: rgba(217, 119, 6, 0.3);
+  border-top: 3.5px solid #d97706;
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 66px);
+}
+.pos-card-head.is-items .pos-card-head-title { color: #b45309; }
+.pos-card-head.is-items .pos-card-head-pill { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+.pos-panel-card.pos-card-items .pos-prod-bar {
+  background: linear-gradient(135deg, #fff7ed 0%, #fefce8 100%) !important;
+  border-color: rgba(245, 158, 11, 0.35) !important;
+}
+.pos-panel-card.pos-card-items .pos-cart-table thead tr {
+  background: #fef3c7 !important;
+}
+.pos-panel-card.pos-card-items .pos-cart-table thead th {
+  color: #78350f;
+}
+
+/* Card 4: Payment, Terms & Dispatch (Violet / Purple) */
+.pos-panel-card.pos-card-payment {
+  border-color: rgba(124, 58, 237, 0.28);
+  border-top: 3.5px solid #7c3aed;
+  background: linear-gradient(180deg, #f5f3ff 0%, #ffffff 74px);
+}
+.pos-card-head.is-payment .pos-card-head-title { color: #5b21b6; }
+.pos-card-head.is-payment .pos-card-head-pill { background: #ede9fe; color: #5b21b6; border: 1px solid #ddd6fe; }
+
+/* Card 5: Totals & Checkout (Emerald / Green) */
+.pos-panel-card.pos-card-summary {
+  border-color: rgba(5, 150, 105, 0.32);
+  border-top: 3.5px solid #059669;
+  background: linear-gradient(180deg, #ecfdf5 0%, #f8fafc 100%);
+}
+.pos-card-head.is-summary .pos-card-head-title { color: #065f46; }
+.pos-card-head.is-summary .pos-card-head-pill { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+
+/* Distinct Inner Sub-Blocks inside Payment & Summary Cards */
+.pos-subbox {
+  border-radius: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+}
+.pos-subbox-settlement {
+  background: #f5f3ff;
+  border-color: rgba(139, 92, 246, 0.28);
+}
+.pos-subbox-terms {
+  margin-top: 10px;
+  background: #f0f9ff;
+  border-color: rgba(14, 165, 233, 0.28);
+}
+.pos-subbox-dispatch {
+  margin-top: 10px;
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+.pos-subbox-discount {
+  background: #fff7ed;
+  border-color: rgba(249, 115, 22, 0.3);
+  padding: 9px 11px;
+}
+.pos-grand-total-row {
+  background: #ecfdf5;
+  border: 1.5px solid rgba(16, 185, 129, 0.4);
+}
+.pos-panel-card .pos-denom-details {
+  border-color: rgba(16, 185, 129, 0.3);
+}
+.pos-panel-card .pos-denom-summary {
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+/* Sharp input separation inside tinted Light Mode cards */
+.pos-panel-card .form-input,
+.pos-panel-card .form-select {
+  background: #ffffff;
+}
+
+/* Dark Theme Adaptations for POS Panel Cards */
+[data-theme="dark"] .pos-panel-card.pos-card-party {
+  background: linear-gradient(180deg, rgba(79, 70, 229, 0.16) 0%, #1e293b 82px);
+  border-color: rgba(129, 140, 248, 0.32);
+  border-top-color: #818cf8;
+}
+[data-theme="dark"] .pos-card-head.is-party .pos-card-head-title { color: #a5b4fc; }
+[data-theme="dark"] .pos-card-head.is-party .pos-card-head-pill { background: rgba(99, 102, 241, 0.24); color: #c7d2fe; border-color: rgba(129, 140, 248, 0.35); }
+
+[data-theme="dark"] .pos-panel-card.pos-card-invoice {
+  background: linear-gradient(180deg, rgba(6, 182, 212, 0.15) 0%, #1e293b 82px);
+  border-color: rgba(34, 211, 238, 0.3);
+  border-top-color: #22d3ee;
+}
+[data-theme="dark"] .pos-card-head.is-invoice .pos-card-head-title { color: #67e8f9; }
+[data-theme="dark"] .pos-card-head.is-invoice .pos-card-head-pill { background: rgba(6, 182, 212, 0.22); color: #a5f3fc; border-color: rgba(34, 211, 238, 0.32); }
+
+[data-theme="dark"] .pos-panel-card.pos-card-items {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.13) 0%, #1e293b 74px);
+  border-color: rgba(251, 191, 36, 0.28);
+  border-top-color: #fbbf24;
+}
+[data-theme="dark"] .pos-card-head.is-items .pos-card-head-title { color: #fcd34d; }
+[data-theme="dark"] .pos-card-head.is-items .pos-card-head-pill { background: rgba(245, 158, 11, 0.2); color: #fde68a; border-color: rgba(251, 191, 36, 0.3); }
+[data-theme="dark"] .pos-panel-card.pos-card-items .pos-prod-bar {
+  background: rgba(245, 158, 11, 0.08) !important;
+  border-color: rgba(251, 191, 36, 0.25) !important;
+}
+[data-theme="dark"] .pos-panel-card.pos-card-items .pos-cart-table thead tr {
+  background: rgba(245, 158, 11, 0.14) !important;
+}
+[data-theme="dark"] .pos-panel-card.pos-card-items .pos-cart-table thead th {
+  color: #fde68a;
+}
+
+[data-theme="dark"] .pos-panel-card.pos-card-payment {
+  background: linear-gradient(180deg, rgba(139, 92, 246, 0.16) 0%, #1e293b 82px);
+  border-color: rgba(167, 139, 250, 0.3);
+  border-top-color: #a78bfa;
+}
+[data-theme="dark"] .pos-card-head.is-payment .pos-card-head-title { color: #c4b5fd; }
+[data-theme="dark"] .pos-card-head.is-payment .pos-card-head-pill { background: rgba(139, 92, 246, 0.22); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.35); }
+
+[data-theme="dark"] .pos-panel-card.pos-card-summary {
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.15) 0%, #0f172a 100%);
+  border-color: rgba(52, 211, 153, 0.32);
+  border-top-color: #34d399;
+}
+[data-theme="dark"] .pos-card-head.is-summary .pos-card-head-title { color: #6ee7b7; }
+[data-theme="dark"] .pos-card-head.is-summary .pos-card-head-pill { background: rgba(16, 185, 129, 0.22); color: #a7f3d0; border-color: rgba(52, 211, 153, 0.35); }
+
+[data-theme="dark"] .pos-subbox-settlement { background: rgba(139, 92, 246, 0.1); border-color: rgba(167, 139, 250, 0.28); }
+[data-theme="dark"] .pos-subbox-terms { background: rgba(14, 165, 233, 0.1); border-color: rgba(56, 189, 248, 0.26); }
+[data-theme="dark"] .pos-subbox-dispatch { background: rgba(15, 23, 42, 0.55); border-color: rgba(148, 163, 184, 0.22); }
+[data-theme="dark"] .pos-subbox-discount { background: rgba(249, 115, 22, 0.1); border-color: rgba(251, 146, 60, 0.28); }
+[data-theme="dark"] .pos-grand-total-row { background: rgba(16, 185, 129, 0.12); border-color: rgba(52, 211, 153, 0.38); }
+[data-theme="dark"] .pos-panel-card .pos-denom-summary { background: rgba(16, 185, 129, 0.12); color: #6ee7b7; }
+[data-theme="dark"] .pos-panel-card .form-input,
+[data-theme="dark"] .pos-panel-card .form-select {
+  background: var(--bg-primary);
 }
 
 .pos-vyapar-fields-3 {

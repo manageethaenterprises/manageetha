@@ -5,11 +5,16 @@
 (function () {
   if (typeof window === "undefined") return;
 
-  const CURRENT_WEB_SEQ = 30;
+  const CURRENT_WEB_SEQ = 32;
+  const loadedScriptSrc = (typeof document !== "undefined" && document.currentScript && document.currentScript.src) ? String(document.currentScript.src) : "";
+  const loadedTagVer = ((loadedScriptSrc.match(/[?&]v=([^&#]+)/) || [])[1] || "").trim();
+  const loadedTagSeqMatch = loadedTagVer.match(/_v(\d+)$/i);
+  const EFFECTIVE_WEB_SEQ = loadedTagSeqMatch ? Math.max(CURRENT_WEB_SEQ, parseInt(loadedTagSeqMatch[1], 10) || CURRENT_WEB_SEQ) : CURRENT_WEB_SEQ;
+  const PAGE_BOOT_MS = Date.now();
   let deferredInstallPrompt = null;
   let installStateListeners = [];
   let baselineBuildId = null;
-  let baselineBuildSeq = CURRENT_WEB_SEQ;
+  let baselineBuildSeq = EFFECTIVE_WEB_SEQ;
   let candidateBuildId = null;
   let candidateBuildCount = 0;
   let baselineWebVersion = null;
@@ -82,12 +87,10 @@
             if (!nw || typeof nw.addEventListener !== "function") return;
             nw.addEventListener("statechange", () => {
               if (nw.state === "installed" && navigator.serviceWorker.controller) {
-                showUpdateBanner({
-                  kind: "web",
-                  version: "sw-installed",
-                  title: "✨ New App Update Ready",
-                  message: "A fresh deployment has been downloaded. Refresh to apply it cleanly."
-                });
+                // Only prompt on SW update if page has been open or /version.json confirms a newer build
+                if ((Date.now() - PAGE_BOOT_MS) > 20000) {
+                  checkWebUpdate(true);
+                }
               }
             });
           });
@@ -98,12 +101,9 @@
       navigator.serviceWorker.addEventListener("controllerchange", () => {
         if (!hadSwController || controllerReloadNotified) return;
         controllerReloadNotified = true;
-        showUpdateBanner({
-          kind: "web",
-          version: "sw-activated",
-          title: "✨ App Updated",
-          message: "New version deployed! Click Refresh so this tab uses the latest code."
-        });
+        if ((Date.now() - PAGE_BOOT_MS) > 20000) {
+          checkWebUpdate(true);
+        }
       });
     }
   }
@@ -232,6 +232,8 @@
     try {
       if (typeof sessionStorage !== "undefined" && pendingUpdateInfo && pendingUpdateInfo.version) {
         sessionStorage.setItem("erp_reloaded_build", String(pendingUpdateInfo.version));
+        const pSeqMatch = String(pendingUpdateInfo.version).match(/(\d+)$/);
+        if (pSeqMatch) sessionStorage.setItem("erp_reloaded_seq", pSeqMatch[1]);
       }
       if (typeof caches !== "undefined" && caches.keys) {
         const keys = await caches.keys();
@@ -241,6 +243,9 @@
       }
       if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistration) {
         const reg = await navigator.serviceWorker.getRegistration();
+        if (reg && typeof reg.update === "function") {
+          await reg.update().catch(() => {});
+        }
         if (reg && reg.waiting) {
           reg.waiting.postMessage({ type: "SKIP_WAITING" });
         }
@@ -254,6 +259,11 @@
   function showUpdateBanner(info) {
     if (!info || typeof document === "undefined" || !document.body) return;
     const key = `${info.kind || "web"}:${info.version || "latest"}`;
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage.getItem(`erp_dismissed_${key}`) === "1") {
+        return;
+      }
+    } catch (_) {}
     if (updateDismissedVersion === key || activeShownKey === key) return;
     activeShownKey = key;
     pendingUpdateInfo = info;
@@ -294,6 +304,9 @@
     const close = () => {
       updateDismissedVersion = key;
       activeShownKey = null;
+      try {
+        if (typeof sessionStorage !== "undefined") sessionStorage.setItem(`erp_dismissed_${key}`, "1");
+      } catch (_) {}
       banner.style.display = "none";
     };
     banner.querySelector("#erpUpdateLaterBtn")?.addEventListener("click", close);
@@ -358,7 +371,7 @@
 
     // Never prompt backwards if an older cached/rolling lambda responds with a lower sequence
     if (seqNum > 0) {
-      if (seqNum < CURRENT_WEB_SEQ) return;
+      if (seqNum < EFFECTIVE_WEB_SEQ) return;
       if (seqNum > baselineBuildSeq) {
         baselineBuildSeq = seqNum;
         showUpdateBanner({
@@ -372,6 +385,10 @@
     }
 
     if (!clean) return;
+    if (loadedTagVer && clean === loadedTagVer) {
+      baselineBuildId = clean;
+      return;
+    }
     if (!baselineBuildId) {
       baselineBuildId = clean;
       return;
@@ -417,7 +434,16 @@
       const webVer = data && data.web_version ? String(data.web_version).trim() : "";
       if (!webVer && !remoteSeq) return null;
 
-      if (remoteSeq > CURRENT_WEB_SEQ) {
+      if (loadedTagVer && webVer && webVer === loadedTagVer) {
+        return { upToDate: true, web_version: webVer, seq: remoteSeq };
+      }
+
+      if (remoteSeq > EFFECTIVE_WEB_SEQ) {
+        try {
+          if (typeof sessionStorage !== "undefined" && sessionStorage.getItem("erp_reloaded_build") === webVer) {
+            return { upToDate: true, web_version: webVer, seq: remoteSeq };
+          }
+        } catch (_) {}
         showUpdateBanner({
           kind: "web",
           version: webVer || `v${remoteSeq}`,
@@ -426,7 +452,7 @@
         });
         return { upToDate: false, web_version: webVer, seq: remoteSeq };
       }
-      if (remoteSeq > 0 && remoteSeq <= CURRENT_WEB_SEQ) {
+      if (remoteSeq > 0 && remoteSeq <= EFFECTIVE_WEB_SEQ) {
         return { upToDate: true, web_version: webVer, seq: remoteSeq };
       }
 

@@ -1,5 +1,5 @@
 // Inspenox Business Suite — Service Worker for App Shell, Offline Resilience & Push Notifications
-const ERP_SW_CACHE = "erp-app-shell-v20261221_v2";
+const ERP_SW_CACHE = "erp-app-shell-v20261221_v32";
 const PRECACHE_URLS = [
   "/admin/erp.webmanifest",
   "/assets/favicon-192x192.png",

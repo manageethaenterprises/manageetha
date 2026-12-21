@@ -915,12 +915,20 @@ function measurePayloadBytes(payload) {
   }
 }
 
-const APP_BUILD_SEQ = "30";
+let _pkgVerMeta = {};
+try {
+  _pkgVerMeta = require("../version.json") || {};
+} catch (_) {
+  _pkgVerMeta = {};
+}
+
+const APP_BUILD_SEQ = String(_pkgVerMeta.seq || "32").trim();
 const APP_BUILD_ID = String(
   process.env.APP_BUILD_ID ||
   process.env.VERCEL_GIT_COMMIT_SHA ||
   process.env.RAILWAY_GIT_COMMIT_SHA ||
-  "20261221_v30"
+  _pkgVerMeta.web_version ||
+  "20261221_v32"
 ).trim().slice(0, 40);
 
 function withRequestMonitor(serviceName, handler) {

@@ -168,7 +168,7 @@ function getUser() {
 function authHeaders() {
   const token = getToken();
   const headers = { "Content-Type": "application/json" };
-  if (token && token !== "null" && token !== "undefined") {
+  if (token && token !== "null" && token !== "undefined" && token !== "__httponly__" && token !== "__cookie__") {
     headers.Authorization = `Bearer ${token}`;
   }
   return headers;
@@ -1996,7 +1996,7 @@ window.addEventListener("hashchange", () => {
 
 // ═══════════════ LOAD MODULES ═══════════════
 
-const ERP_MODULE_VERSION = "20261221_v29";
+const ERP_MODULE_VERSION = "20261221_v30";
 
 function loadModules() {
   // Load module scripts dynamically with cache-busting version query parameter
@@ -2046,6 +2046,22 @@ let sessionTimeoutDurationMs = 600 * 1000; // 10 minutes default (600 seconds)
 let lastActivityResetTime = 0;
 let sessionActivityListenersAttached = false;
 
+function clearClientAuthStorageAndCache() {
+  try {
+    localStorage.removeItem("erp_token");
+    localStorage.removeItem("erp_user");
+    localStorage.removeItem("currentRoute");
+    localStorage.removeItem("erp_session_expires_at");
+    sessionStorage.removeItem("erp_notif_perm_prompted");
+    sessionStorage.removeItem("erp_just_logged_in");
+    sessionStorage.removeItem("erp_notif_digest_done");
+    sessionStorage.removeItem("erp_sec_otp_token");
+    if (typeof caches !== "undefined" && caches.keys) {
+      caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("erp-app-shell-")).map((k) => caches.delete(k)))).catch(() => {});
+    }
+  } catch (_) {}
+}
+
 function triggerAutoLogout(reason = "Your session has expired due to 10 minutes of inactivity. Please sign in again.") {
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
@@ -2053,25 +2069,16 @@ function triggerAutoLogout(reason = "Your session has expired due to 10 minutes 
 
   const token = getToken();
   if (token) {
-    try {
-      const data = new Blob([JSON.stringify({ token })], { type: 'application/json' });
-      navigator.sendBeacon(`${API_BASE}/auth?action=logout`, data);
-    } catch (e) {
-      fetch(`${API_BASE}/auth?action=logout`, {
-        method: "POST",
-        headers: authHeaders(),
-      }).catch(() => {});
-    }
+    fetch(`${API_BASE}/auth?action=logout`, {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
+      headers: authHeaders(),
+      body: JSON.stringify({ explicit_logout: true })
+    }).catch(() => {});
   }
 
-  localStorage.removeItem("erp_token");
-  localStorage.removeItem("erp_user");
-  localStorage.removeItem("currentRoute");
-  localStorage.removeItem("erp_session_expires_at");
-
-  sessionStorage.removeItem("erp_notif_perm_prompted");
-  sessionStorage.removeItem("erp_just_logged_in");
-  sessionStorage.removeItem("erp_notif_digest_done");
+  clearClientAuthStorageAndCache();
   sessionStorage.setItem("erp_session_expired", reason);
   window.location.replace("/admin");
 }
@@ -2223,6 +2230,15 @@ function initSessionTimeout(authData) {
       } catch (_) {}
     }
 
+    // Ensure same-origin HttpOnly session cookies always attach to API calls
+    if (url.includes('/api/')) {
+      if (!args[1] || typeof args[1] !== 'object') {
+        args[1] = { credentials: 'same-origin' };
+      } else if (!args[1].credentials) {
+        args[1] = { ...args[1], credentials: 'same-origin' };
+      }
+    }
+
     const res = await nativeFetch.apply(this, args);
     try {
       const hdrBuild = res && res.headers && typeof res.headers.get === "function"
@@ -2238,9 +2254,10 @@ function initSessionTimeout(authData) {
     if (res && res.status === 401) {
       if (url.includes('/api/') && !url.includes('/auth/login') && !url.includes('/auth?action=logout')) {
         const user = window.currentUser || getUser();
-        if (!user || user.role !== 'superadmin') {
-          triggerAutoLogout("Your session has expired due to 10 minutes of inactivity. Please sign in again.");
-        }
+        const msg = (!user || user.role !== 'superadmin')
+          ? "Your session has expired or was signed out. Please sign in again."
+          : "Your session was invalidated or signed out. Please re-authenticate.";
+        triggerAutoLogout(msg);
       }
     } else if (
       res && res.ok &&
@@ -2270,17 +2287,14 @@ function logout() {
   if (token) {
     fetch(`${API_BASE}/auth?action=logout`, {
       method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
       headers: authHeaders(),
+      body: JSON.stringify({ explicit_logout: true })
     }).catch(() => {});
   }
-  localStorage.removeItem("erp_token");
-  localStorage.removeItem("erp_user");
-  localStorage.removeItem("currentRoute");
-  localStorage.removeItem("erp_session_expires_at");
+  clearClientAuthStorageAndCache();
   sessionStorage.removeItem("erp_session_expired");
-  sessionStorage.removeItem("erp_notif_perm_prompted");
-  sessionStorage.removeItem("erp_just_logged_in");
-  sessionStorage.removeItem("erp_notif_digest_done");
   window.location.replace("/admin");
 }
 
@@ -2295,7 +2309,7 @@ window.addEventListener("pageshow", (event) => {
 window.addEventListener("beforeunload", () => {
   const token = getToken();
   if (token) {
-    const data = new Blob([JSON.stringify({ token })], { type: 'application/json' });
+    const data = new Blob([JSON.stringify({ unload_beacon: true })], { type: 'application/json' });
     navigator.sendBeacon(`${API_BASE}/auth?action=logout`, data);
   }
 });
@@ -2942,7 +2956,7 @@ window.MAX_SAFE_UPLOAD_BYTES = 10 * 1024 * 1024 - 1; // Strictly below 10 MB
 
   window.openSecureErpDocument = async function (apiUrl, title = "Document Preview") {
     try {
-      const res = await fetch(apiUrl, { headers: authHeaders() });
+      const res = await fetch(apiUrl, { headers: authHeaders(), credentials: "same-origin" });
       if (!res.ok) {
         let errText = "";
         try { errText = await res.text(); } catch (_) {}

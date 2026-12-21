@@ -13,7 +13,7 @@ const {
   buildSafeIlikePattern,
   applyPagedSliceFallback
 } = require("../shared/pagination");
-const jwt = require("jsonwebtoken");
+const { verifySessionToken } = require("../shared/authSession");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { validateAndSanitizeRequest } = require("../shared/sqlSafety");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
@@ -26,20 +26,7 @@ const {
   calculateRates
 } = require("../shared/inventoryPricing");
 
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let inventoryBootSchemaDone = false;
-
-function verifyToken(req) {
-  let token = null;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  } else if (req.query && req.query.token) {
-    token = req.query.token;
-  }
-  if (!token) return null;
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
-}
 
 function safeInt(val, fallback = null) {
   if (val === null || val === undefined || val === "" || val === "all") return fallback;
@@ -1324,10 +1311,9 @@ async function upsertProduct(sql, compId, itemData, options = {}) {
 module.exports = withRequestMonitor("inventory", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
-  const user = verifyToken(req);
-  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
-
   const sql = getSQL();
+  const user = await verifySessionToken(req, sql);
+  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
   let body = req.body || {};
   if (typeof body === 'string') {
     try {

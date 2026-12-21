@@ -1,12 +1,10 @@
-const jwt = require("jsonwebtoken");
 const { getSQL } = require("./db");
+const { verifySessionToken } = require("./authSession");
 const { parsePaginationParams, buildPaginationMeta, buildSafeIlikePattern } = require("./pagination");
 const { toSafeDateStr, toSafeInt } = require("./sqlSafety");
 
 const SECURITY_ADMIN_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
 const SUPERADMIN_ONLY_CATEGORIES = new Set(["sales_document_modified"]);
-
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 
 const PRIORITY_META = {
   critical: { code: "critical", rank: 1, label: "Critical", icon: "🚨", color: "#ef4444" },
@@ -864,10 +862,8 @@ function getNormalizedNotifAction(req) {
 }
 
 async function authenticateNotifUser(req, sql) {
-  const authHeader = req.headers?.authorization || "";
-  if (!authHeader.startsWith("Bearer ")) return null;
-  const token = authHeader.split(" ")[1];
-  const decoded = jwt.verify(token, JWT_SECRET);
+  const decoded = await verifySessionToken(req, sql);
+  if (!decoded || !decoded.id) return null;
   const uRows = await sql`
     SELECT u.id, u.username, u.full_name, u.role, u.company_id, u.employee_id, u.email, u.is_active,
            c.name AS company_name

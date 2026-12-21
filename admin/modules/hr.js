@@ -1223,7 +1223,7 @@ async function loaddealersSubTab() {
   let currentUserRole = (userObj?.role || (window.currentUser && window.currentUser.role) || '').toLowerCase();
   let currentUsername = (userObj?.username || (window.currentUser && window.currentUser.username) || '').toLowerCase();
 
-  if (!currentUserRole && token) {
+  if (!currentUserRole && token && token.includes(".")) {
     try {
       const payload = JSON.parse(atob(token.split('.')[1]));
       currentUserRole = (payload.role || '').toLowerCase();

@@ -1,6 +1,14 @@
 const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
+const {
+  ensureSessionSchema,
+  issueSessionToken,
+  verifySessionToken,
+  revokeUserSessions,
+  setHttpOnlyAuthCookie,
+  clearHttpOnlyAuthCookie,
+  clearHttpOnlySecurityCookie
+} = require("../shared/authSession");
 const {
   handleSettings,
   ensureSettingsTables,
@@ -21,11 +29,11 @@ const {
   withRequestMonitor
 } = require("../shared/securityMonitor");
 
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
 let usersLogoutColChecked = false;
 async function ensureUsersLogoutCol(sql) {
   if (usersLogoutColChecked) return;
   try { await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_logout_at TIMESTAMP`; } catch (e) {}
+  await ensureSessionSchema(sql);
   usersLogoutColChecked = true;
 }
 
@@ -223,19 +231,11 @@ function getISTTime(d = new Date()) {
         }
       }
 
-      // Build JWT payload
-      const tokenPayload = {
-        id: user.id,
-        username: user.username,
-        full_name: user.full_name || user.username,
-        role: user.role,
-        company_id: user.company_id,
-        employee_id: user.employee_id,
-      };
-
       const isSuperadmin = (user.role === "superadmin");
-      // Token is valid for 24 hours so active users typing and working are not logged out. Inactivity timeout (10 minutes) is enforced when user is idle.
-      const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: "24h" });
+      // Issue cryptographically bound session JWT (24h max, with jti + device context + session_version)
+      const { token } = await issueSessionToken(sql, user, req);
+      setHttpOnlyAuthCookie(res, req, token, 86400);
+      const wantsCookieOnly = String(req.headers?.["x-erp-session-mode"] || "").toLowerCase() === "httponly";
 
       // Get companies list (all for superadmin, assigned company + branches for others in 1 CTE query)
       const menusOnly = String(req.query.menus_only || "") === "1";
@@ -264,7 +264,7 @@ function getISTTime(d = new Date()) {
 
       return res.status(200).json({
         success: true,
-        token,
+        ...(wantsCookieOnly ? { cookie_auth: true } : { token }),
         session_timeout_seconds: isSuperadmin ? null : 600,
         user: {
           id: user.id,
@@ -289,12 +289,10 @@ function getISTTime(d = new Date()) {
   // ═══════════════ HEARTBEAT PING ═══════════════
   else if (action === "heartbeat") {
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        return res.status(401).json({ error: "No token provided" });
+      const decoded = await verifySessionToken(req, sql);
+      if (!decoded || !decoded.id) {
+        return res.status(401).json({ error: "Invalid or expired session" });
       }
-      const token = authHeader.split(" ")[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
       await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${decoded.id}`;
       return res.status(200).json({ success: true, online: true });
     } catch (err) {
@@ -305,27 +303,18 @@ function getISTTime(d = new Date()) {
   // ═══════════════ LOGOUT ═══════════════
   else if (action === "logout") {
     try {
-      let userId = null;
-      let decodedLogout = null;
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith("Bearer ")) {
-        const token = authHeader.split(" ")[1];
-        try {
-          decodedLogout = jwt.verify(token, JWT_SECRET);
-          userId = decodedLogout.id;
-        } catch (e) {}
+      // Page refresh/unload beacons do not revoke active session tokens (only explicit logout / inactivity expires them)
+      const isUnloadBeacon = Boolean(req.body && req.body.unload_beacon && !req.body.explicit_logout);
+      if (isUnloadBeacon) {
+        return res.status(200).json({ success: true, unload_noted: true });
       }
-      if (!userId && (req.query.token || (req.body && req.body.token))) {
-        const token = req.query.token || req.body.token;
-        try {
-          decodedLogout = jwt.verify(token, JWT_SECRET);
-          userId = decodedLogout.id;
-        } catch (e) {}
-      }
+
+      const decodedLogout = await verifySessionToken(req, sql);
+      const userId = decodedLogout?.id || null;
 
       if (userId) {
         await ensureUsersLogoutCol(sql);
-        await sql`UPDATE users SET last_logout_at = NOW() WHERE id = ${userId}`;
+        await revokeUserSessions(sql, userId, { jti: decodedLogout?.jti || null, markLogout: true });
         await logLoginAudit(sql, {
           userId,
           usernameAttempted: decodedLogout?.username || `user_${userId}`,
@@ -336,8 +325,12 @@ function getISTTime(d = new Date()) {
           ua: req.headers?.["user-agent"] || ""
         });
       }
+      clearHttpOnlyAuthCookie(res, req);
+      clearHttpOnlySecurityCookie(res, req);
       return res.status(200).json({ success: true, message: "Logged out successfully" });
     } catch (err) {
+      clearHttpOnlyAuthCookie(res, req);
+      clearHttpOnlySecurityCookie(res, req);
       return res.status(200).json({ success: true });
     }
   }
@@ -347,13 +340,10 @@ function getISTTime(d = new Date()) {
     if (req.method !== "GET") return res.status(405).json({ error: "Method not allowed" });
 
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        return res.status(401).json({ error: "No token provided" });
+      const decoded = await verifySessionToken(req, sql);
+      if (!decoded || !decoded.id) {
+        return res.status(401).json({ error: "Session invalid or expired" });
       }
-
-      const token = authHeader.split(" ")[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
 
       // Fetch user + update activity pulse + sync menu catalog in parallel (no serial round-trips)
       const [, userRows] = await Promise.all([
@@ -489,13 +479,10 @@ function getISTTime(d = new Date()) {
     if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
 
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        return res.status(401).json({ error: "No token provided" });
+      const decoded = await verifySessionToken(req, sql);
+      if (!decoded || !decoded.id) {
+        return res.status(401).json({ error: "Unauthorized. Please log in." });
       }
-
-      const token = authHeader.split(" ")[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
 
       const { current_password, new_password } = req.body;
       if (!current_password || !new_password) {
@@ -513,6 +500,7 @@ function getISTTime(d = new Date()) {
 
       const newHash = await bcrypt.hash(new_password, 10);
       await sql`UPDATE users SET password_hash = ${newHash} WHERE id = ${decoded.id}`;
+      await revokeUserSessions(sql, decoded.id, { bumpVersion: true });
 
       // Audit log
       await sql`
@@ -760,12 +748,14 @@ function getISTTime(d = new Date()) {
       const otpRecord = otpRows[0];
       if (new Date(otpRecord.expires_at) <= new Date()) {
         await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+      await revokeUserSessions(sql, curUser.id, { bumpVersion: true });
         return res.status(400).json({ error: "OTP has expired. Please request a new OTP code." });
       }
 
       const curAttempts = parseInt(otpRecord.attempts, 10) || 0;
       if (curAttempts >= 5) {
         await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+      await revokeUserSessions(sql, curUser.id, { bumpVersion: true });
         return res.status(429).json({ error: "Too many wrong OTP attempts. Please request a fresh OTP." });
       }
 
@@ -826,6 +816,7 @@ function getISTTime(d = new Date()) {
       }
 
       await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
+      await revokeUserSessions(sql, curUser.id, { bumpVersion: true });
 
       await logLoginAudit(sql, {
         userId: curUser.id,

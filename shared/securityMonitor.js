@@ -10,7 +10,14 @@ const {
 } = require("./auditTrail");
 const { safeEmitNotification } = require("./notificationCenter");
 
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
+const {
+  getCachedJwtSecret,
+  extractAuthToken,
+  extractSecurityOtpToken,
+  buildDeviceContextHash,
+  applyStrictCorsAndCsrf
+} = require("./authSession");
+
 const ALLOWED_SECURITY_EMAILS = ["info@inspenox.in", "inspenox@gmail.com"];
 const INFO_INSPENOX_EMAIL = "info@inspenox.in";
 const PRIMARY_INSPENOX_GMAIL = "inspenox@gmail.com";
@@ -105,31 +112,32 @@ function resolveSecurityOtpRecipient(dbUser, requestedEmail = "") {
   return { allowed: true, email: reqLower || "inspenox@gmail.com" };
 }
 
-function signSecurityPageToken(user, email) {
+function signSecurityPageToken(user, email, req = null) {
+  const ctx = req ? buildDeviceContextHash(req) : "";
   return jwt.sign(
     {
       purpose: "superadmin_security_pages",
       user_id: user.id,
       username: user.username,
-      email
+      email,
+      ...(ctx ? { ctx } : {})
     },
-    JWT_SECRET,
-    { expiresIn: "30m" }
+    getCachedJwtSecret(),
+    { algorithm: "HS256", expiresIn: "30m" }
   );
 }
 
 function verifySecurityPageToken(req, expectedUserId) {
-  const token =
-    req.headers?.["x-security-token"] ||
-    req.headers?.["X-Security-Token"] ||
-    req.query?.security_token ||
-    req.body?.security_token ||
-    "";
+  const token = extractSecurityOtpToken(req);
   if (!token || typeof token !== "string") return null;
   try {
-    const decoded = jwt.verify(token.trim(), JWT_SECRET);
+    const decoded = jwt.verify(token.trim(), getCachedJwtSecret(), { algorithms: ["HS256"] });
     if (!decoded || decoded.purpose !== "superadmin_security_pages") return null;
     if (expectedUserId && Number(decoded.user_id) !== Number(expectedUserId)) return null;
+    if (decoded.ctx && req?.headers?.["user-agent"]) {
+      const reqCtx = buildDeviceContextHash(req);
+      if (reqCtx && reqCtx !== decoded.ctx) return null;
+    }
     return decoded;
   } catch (_) {
     return null;
@@ -879,11 +887,9 @@ async function recordLoginSuccess(sql, { ip, identifier, user, ua = "" }) {
 
 function parseBearerPayload(req) {
   try {
-    const authHeader = req?.headers?.authorization || req?.headers?.Authorization;
-    if (!authHeader || typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) return null;
-    const token = authHeader.split(" ")[1];
-    if (!token || token === "null" || token === "undefined") return null;
-    return jwt.verify(token, JWT_SECRET);
+    const token = extractAuthToken(req);
+    if (!token) return null;
+    return jwt.verify(token, getCachedJwtSecret(), { algorithms: ["HS256"] });
   } catch (_) {
     return null;
   }
@@ -909,12 +915,12 @@ function measurePayloadBytes(payload) {
   }
 }
 
-const APP_BUILD_SEQ = "29";
+const APP_BUILD_SEQ = "30";
 const APP_BUILD_ID = String(
   process.env.APP_BUILD_ID ||
   process.env.VERCEL_GIT_COMMIT_SHA ||
   process.env.RAILWAY_GIT_COMMIT_SHA ||
-  "20261221_v29"
+  "20261221_v30"
 ).trim().slice(0, 40);
 
 function withRequestMonitor(serviceName, handler) {
@@ -1053,6 +1059,12 @@ function withRequestMonitor(serviceName, handler) {
       }
 
       try {
+        const corsCheck = applyStrictCorsAndCsrf(req, res);
+        if (!corsCheck.ok) {
+          return res.status(corsCheck.status || 403).json({
+            error: corsCheck.error || "Cross-origin request blocked."
+          });
+        }
         if (req && req.method !== "OPTIONS") {
           const safeCheck = validateAndSanitizeRequest(req);
           if (!safeCheck.ok) {

@@ -1,4 +1,5 @@
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("./pagination");
+const { setHttpOnlySecurityCookie } = require("./authSession");
 const {
   ALLOWED_SECURITY_EMAILS,
   getClientIp,
@@ -241,7 +242,9 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
     }
 
     await sql`UPDATE security_page_otps SET is_used = true WHERE id = ${otpRow.id}`;
-    const securityToken = signSecurityPageToken(ctx.dbUser, otpRow.target_email);
+    const securityToken = signSecurityPageToken(ctx.dbUser, otpRow.target_email, req);
+    setHttpOnlySecurityCookie(res, req, securityToken, 1800);
+    const wantsCookieOnly = String(req.headers?.["x-erp-session-mode"] || "").toLowerCase() === "httponly";
 
     await logLoginAudit(sql, {
       userId: ctx.dbUser.id,
@@ -256,7 +259,7 @@ async function handleSecurityAdminAction(sql, req, res, action, user) {
 
     return res.status(200).json({
       success: true,
-      security_token: securityToken,
+      ...(wantsCookieOnly ? { cookie_auth: true } : { security_token: securityToken }),
       verified_email: otpRow.target_email,
       expires_in_seconds: 1800,
       message: "Security & Server Monitoring pages unlocked."

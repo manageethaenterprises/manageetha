@@ -3756,11 +3756,14 @@ async function renderWorkScheduleUI(container) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 function getSecurityOtpToken() {
-  return sessionStorage.getItem(SEC_OTP_STORAGE_KEY) || "";
+  const tok = sessionStorage.getItem(SEC_OTP_STORAGE_KEY) || "";
+  if (tok === "__httponly__") return "";
+  return tok;
 }
 
 function setSecurityOtpToken(tok) {
-  if (tok) sessionStorage.setItem(SEC_OTP_STORAGE_KEY, tok);
+  if (tok && tok !== "__httponly__") sessionStorage.setItem(SEC_OTP_STORAGE_KEY, tok);
+  else if (tok === "__httponly__") sessionStorage.setItem(SEC_OTP_STORAGE_KEY, "__httponly__");
   else sessionStorage.removeItem(SEC_OTP_STORAGE_KEY);
 }
 
@@ -3933,16 +3936,17 @@ async function withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlo
       try {
         const resVer = await fetch(`${API_BASE}/super?action=security-otp-verify`, {
           method: "POST",
-          headers: authHeaders(),
+          credentials: "same-origin",
+          headers: { ...authHeaders(), "X-Erp-Session-Mode": "httponly" },
           body: JSON.stringify({ otp_code: code })
         });
         const d = await resVer.json();
-        if (!resVer.ok || !d.success || !d.security_token) {
+        if (!resVer.ok || !d.success || (!d.security_token && !d.cookie_auth)) {
           errBox.textContent = d.error || "Invalid or expired OTP.";
           showToast(d.error || "OTP verification failed", "error");
           return;
         }
-        setSecurityOtpToken(d.security_token);
+        setSecurityOtpToken(d.cookie_auth ? "__httponly__" : d.security_token);
         showToast("Security pages unlocked!", "success");
         await withInspenoxSecurityGate(container, { pageTitle, pageDesc, onUnlocked });
       } catch (err) {

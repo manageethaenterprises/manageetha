@@ -6,26 +6,10 @@ const {
   normalizeSearchQuery,
   applyPagedSliceFallback
 } = require("../shared/pagination");
-const jwt = require("jsonwebtoken");
+const { verifySessionToken } = require("../shared/authSession");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames } = require("../shared/auditTrail");
 const { safeEmitNotification } = require("../shared/notificationCenter");
-
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
-
-function verifyToken(req) {
-  let token = null;
-  const authHeader = req.headers?.authorization || req.headers?.Authorization;
-  if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  } else if (req.query && req.query.token) {
-    token = req.query.token;
-  } else if (req.body && req.body.token) {
-    token = req.body.token;
-  }
-  if (!token || token === "null" || token === "undefined") return null;
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
-}
 
 function safeInt(val, fallback = 1) {
   if (!val || val === "all" || val === "null" || val === "undefined") return fallback;
@@ -160,10 +144,9 @@ async function ensurePayrollSchema(sql) {
 module.exports = withRequestMonitor("payroll", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
-  const user = verifyToken(req);
-  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
-
   const sql = getSQL();
+  const user = await verifySessionToken(req, sql);
+  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
   const action = req.query.action || req.body?.action || "list";
 
   try {

@@ -1,35 +1,18 @@
 const { getSQL } = require("../shared/db");
 const { getCompanyFamilyInfo } = require("../shared/companyFamily");
 const { parsePaginationParams, normalizeSearchQuery, applyPagedSliceFallback } = require("../shared/pagination");
-const jwt = require("jsonwebtoken");
+const { verifySessionToken } = require("../shared/authSession");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { ensureAuditColumnsForTables, MODULE_AUDIT_TABLES } = require("../shared/auditTrail");
 
 let reportsBootSchemaDone = false;
 
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
-
-function verifyToken(req) {
-  let token = null;
-  const authHeader = req.headers?.authorization || req.headers?.Authorization;
-  if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  } else if (req.query && req.query.token) {
-    token = req.query.token;
-  } else if (req.body && req.body.token) {
-    token = req.body.token;
-  }
-  if (!token || token === "null" || token === "undefined") return null;
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
-}
-
 module.exports = withRequestMonitor("reports", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
-  const user = verifyToken(req);
-  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
-
   const sql = getSQL();
+  const user = await verifySessionToken(req, sql);
+  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
   if (!reportsBootSchemaDone) {
     try {
       await sql`ALTER TABLE sale_payments ADD COLUMN IF NOT EXISTS denominations JSONB DEFAULT '{}'::jsonb;`;

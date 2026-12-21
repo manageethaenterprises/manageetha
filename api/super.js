@@ -1,6 +1,6 @@
 const { getSQL } = require('../shared/db');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
+const { verifySessionToken, revokeUserSessions } = require('../shared/authSession');
 const {
   ensureInvoiceSeriesSchema,
   normalizePartyType,
@@ -24,7 +24,6 @@ const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema,
 const { getModificationAlertConfig, saveModificationAlertConfig } = require('../shared/modificationAlert');
 const { safeEmitNotification, normalizePriority } = require('../shared/notificationCenter');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'business-erp-jwt-secret-key-2026';
 let invoiceColsEnsured = false;
 async function ensureCompanyInvoiceColumns(sql) {
   if (invoiceColsEnsured) return;
@@ -42,20 +41,6 @@ async function ensureCompanyInvoiceColumns(sql) {
     await sql`ALTER TABLE companies ADD COLUMN IF NOT EXISTS invoice_custom_template VARCHAR(150);`;
     invoiceColsEnsured = true;
   } catch (_) {}
-}
-
-function verifyToken(req) {
-  let token = null;
-  const authHeader = req.headers?.authorization || req.headers?.Authorization;
-  if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  } else if (req.query && req.query.token) {
-    token = req.query.token;
-  } else if (req.body && req.body.token) {
-    token = req.body.token;
-  }
-  if (!token || token === "null" || token === "undefined") return null;
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
 }
 
 function getCompanyCodePrefix(companyName) {
@@ -101,10 +86,9 @@ async function generateNextEmpCode(sql, companyId) {
 module.exports = withRequestMonitor('super', async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
 
-  const user = verifyToken(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized. Please login.' });
-
   const sql = getSQL();
+  const user = await verifySessionToken(req, sql);
+  if (!user) return res.status(401).json({ error: 'Unauthorized. Please login.' });
   const action = req.query.action || req.body?.action || 'dashboard-stats';
 
   try {
@@ -1672,6 +1656,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
           WHERE id = ${parseInt(user_id)}
           RETURNING id, username, email, phone, role, company_id, employee_id, is_active
         `;
+        await revokeUserSessions(sql, parseInt(user_id, 10), { bumpVersion: true });
       } else {
         updated = await sql`
           UPDATE users SET
@@ -1727,6 +1712,9 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       }
 
       await sql`UPDATE users SET is_active = ${is_active} WHERE id = ${parseInt(user_id)} RETURNING id`;
+      if (!is_active) {
+        await revokeUserSessions(sql, parseInt(user_id, 10), { bumpVersion: true });
+      }
       await safeEmitNotification(sql, {
         companyId: null,
         includeSuperadmins: true,
@@ -1753,6 +1741,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
 
       const hash = await bcrypt.hash(new_password, 10);
       await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${parseInt(user_id)} RETURNING id`;
+      await revokeUserSessions(sql, parseInt(user_id, 10), { bumpVersion: true });
       await safeEmitNotification(sql, {
         companyId: null,
         targetUserIds: [parseInt(user_id, 10)],

@@ -5,7 +5,7 @@
 (function () {
   if (typeof window === "undefined") return;
 
-  const CURRENT_WEB_SEQ = 29;
+  const CURRENT_WEB_SEQ = 30;
   let deferredInstallPrompt = null;
   let installStateListeners = [];
   let baselineBuildId = null;

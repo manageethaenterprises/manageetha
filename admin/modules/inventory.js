@@ -3421,9 +3421,9 @@ async function loadBranchTransferSubTab() {
       tbody.querySelectorAll(".viewReceiptBtn").forEach(btn => {
         btn.addEventListener("click", () => {
           const item = (pageItems || []).find(x => x.id == btn.dataset.id);
-          if (item && item.receipt_image) {
+          if (item && item.receipt_image && /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(String(item.receipt_image))) {
             const w = window.open("");
-            w.document.write(`<title>Receipt - ${item.transfer_code || item.transfer_number}</title><div style="text-align:center;padding:20px;"><img src="${item.receipt_image}" style="max-width:100%;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);" /></div>`);
+            w.document.write(`<title>Receipt - ${esc(item.transfer_code || item.transfer_number)}</title><div style="text-align:center;padding:20px;"><img src="${esc(item.receipt_image)}" style="max-width:100%;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);" /></div>`);
           } else {
             window.openSecureErpDocument(`${API_BASE}/inventory?action=view-doc&type=transfer&id=${btn.dataset.id}`, `Transfer_Receipt_${btn.dataset.id}`);
           }

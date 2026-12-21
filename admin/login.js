@@ -156,7 +156,11 @@ document.getElementById("loginForm").addEventListener("submit", async function (
   try {
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Erp-Session-Mode": "httponly"
+      },
       body: JSON.stringify({ username, password }),
     });
 
@@ -166,8 +170,8 @@ document.getElementById("loginForm").addEventListener("submit", async function (
       throw new Error(data.error || "Login failed");
     }
 
-    // Store auth data
-    localStorage.setItem("erp_token", data.token);
+    // Store opaque marker when HttpOnly cookie session is active (keeps raw JWT out of localStorage / XSS reach)
+    localStorage.setItem("erp_token", data.cookie_auth ? "__httponly__" : (data.token || "__httponly__"));
     localStorage.setItem("erp_user", JSON.stringify(data.user));
     if (data.companies && data.companies.length > 0) {
       localStorage.setItem("erp_companies", JSON.stringify(data.companies));

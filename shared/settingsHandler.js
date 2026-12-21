@@ -14,23 +14,12 @@ const {
 } = require("./securityMonitor");
 const { ensureAuditColumnsForTables } = require("./auditTrail");
 const { safeEmitNotification } = require("./notificationCenter");
+const { verifySessionToken, revokeUserSessions } = require("./authSession");
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
 const nodemailer = require("nodemailer");
 
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
-
-function authenticateUser(req) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return null;
-  }
-  const token = authHeader.split(" ")[1];
-  try {
-    return jwt.verify(token, JWT_SECRET);
-  } catch (e) {
-    return null;
-  }
+async function authenticateUser(req, sql) {
+  return await verifySessionToken(req, sql);
 }
 
 async function ensureSettingsTables(sql) {
@@ -168,12 +157,12 @@ function maskEmail(email) {
 async function handleSettings(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
-  const user = authenticateUser(req);
+  const sql = getSQL();
+  const user = await authenticateUser(req, sql);
   if (!user) {
     return res.status(401).json({ error: "Unauthorized. Please log in." });
   }
 
-  const sql = getSQL();
   await ensureSettingsTables(sql);
 
   const action = req.query.action || req.body?.action;
@@ -417,7 +406,10 @@ async function handleSettings(req, res) {
 
       // Hash password and update user
       const hash = await bcrypt.hash(new_password, 10);
-      await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${user.id} RETURNING id`;
+      await sql`UPDATE users SET password_hash = ${hash}, session_version = COALESCE(session_version, 1) + 1 WHERE id = ${user.id} RETURNING id`.catch(async () => {
+        await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${user.id} RETURNING id`;
+      });
+      await revokeUserSessions(sql, user.id, { bumpVersion: true });
 
       // Mark OTP as used
       await sql`UPDATE password_reset_otps SET is_used = true WHERE id = ${otpRecord.id}`;
@@ -591,6 +583,7 @@ async function handleSettings(req, res) {
 
       const hash = await bcrypt.hash(new_password, 10);
       await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${targetId} RETURNING id`;
+      await revokeUserSessions(sql, targetId, { bumpVersion: true });
 
       await safeEmitNotification(sql, {
         companyId: null,

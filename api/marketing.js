@@ -1,6 +1,6 @@
 const { getSQL } = require("../shared/db");
 const { parsePaginationParams, buildPaginationMeta, normalizeSearchQuery } = require("../shared/pagination");
-const jwt = require("jsonwebtoken");
+const { verifySessionToken } = require("../shared/authSession");
 const nodemailer = require("nodemailer");
 const {
   withRequestMonitor,
@@ -15,20 +15,10 @@ const { safeEmitNotification } = require("../shared/notificationCenter");
 
 let marketingBootSchemaDone = false;
 
-const JWT_SECRET = process.env.JWT_SECRET || "business-erp-jwt-secret-key-2026";
-
-function verifyToken(req) {
-  let token = null;
-  const authHeader = req.headers?.authorization || req.headers?.Authorization;
-  if (authHeader && typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  } else if (req.query && req.query.token) {
-    token = req.query.token;
-  } else if (req.body && req.body.token) {
-    token = req.body.token;
-  }
-  if (!token || token === "null" || token === "undefined") return null;
-  try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
+function maskSmtpRow(r) {
+  if (!r || typeof r !== "object") return r;
+  const { smtp_password, ...safeRow } = r;
+  return { ...safeRow, has_password: Boolean(smtp_password), smtp_password: "" };
 }
 
 const INSPENOX_FOOTER_HTML = `
@@ -55,10 +45,9 @@ async function createTransporter(smtp, options = {}) {
 module.exports = withRequestMonitor("marketing", async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(200).end();
 
-  const user = verifyToken(req);
-  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
-
   const sql = getSQL();
+  const user = await verifySessionToken(req, sql);
+  if (!user) return res.status(401).json({ error: "Unauthorized. Please login." });
 
   if (!marketingBootSchemaDone) {
     try {
@@ -196,7 +185,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
       hydrateActorUsernames(rows);
       return res.status(200).json({
         success: true,
-        smtps: rows,
+        smtps: rows.map(maskSmtpRow),
         pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
       });
     }
@@ -282,7 +271,7 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
         targetRoute: "mkt_smtp"
       });
 
-      return res.status(200).json({ success: true, smtp: result, message: "SMTP credentials saved successfully!" });
+      return res.status(200).json({ success: true, smtp: maskSmtpRow(result), message: "SMTP credentials saved successfully!" });
     }
 
     else if (action === "smtp-delete") {
@@ -301,7 +290,17 @@ module.exports = withRequestMonitor("marketing", async function handler(req, res
 
       if (smtp_id) {
         const rows = await sql`SELECT * FROM smtp_settings WHERE id = ${parseInt(smtp_id)}`;
-        if (rows.length > 0) smtpConfig = rows[0];
+        if (rows.length > 0) {
+          smtpConfig = {
+            ...rows[0],
+            ...(smtp_host ? { smtp_host } : {}),
+            ...(smtp_port ? { smtp_port: parseInt(smtp_port, 10) } : {}),
+            ...(smtp_secure ? { smtp_secure } : {}),
+            ...(smtp_user ? { smtp_user } : {}),
+            ...(from_email ? { from_email } : {}),
+            ...(smtp_password ? { smtp_password } : {})
+          };
+        }
       }
 
       if (!smtpConfig) {

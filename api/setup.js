@@ -1,5 +1,6 @@
 const { getSQL } = require("../shared/db");
 const bcrypt = require("bcryptjs");
+const { verifySessionToken } = require("../shared/authSession");
 const { ensureMenuCatalogSynced } = require("../shared/menuCatalog");
 const { ensureSecurityMonitorSchema, withRequestMonitor } = require("../shared/securityMonitor");
 const { AUDITED_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, backfillAuditActorUsernames } = require("../shared/auditTrail");
@@ -13,6 +14,21 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
 
   try {
     const sql = getSQL();
+
+    // Require Superadmin authentication once system users exist
+    let existingUserCount = 0;
+    try {
+      const cntRows = await sql`SELECT COUNT(*)::int AS cnt FROM users`;
+      existingUserCount = parseInt(cntRows[0]?.cnt, 10) || 0;
+    } catch (_) {
+      existingUserCount = 0;
+    }
+    if (existingUserCount > 0) {
+      const caller = await verifySessionToken(req, sql);
+      if (!caller || String(caller.role || "").trim().toLowerCase() !== "superadmin") {
+        return res.status(401).json({ error: "System already initialized. Superadmin authentication required." });
+      }
+    }
 
     // ═══════════════════════════════════════════════════════════
 
@@ -1690,9 +1706,10 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: "All database tables created/migrated successfully. Default superadmin seeded.",
-      tables_created: 57,
-      default_login: { username: "superadmin", password: "admin@123" },
+      message: existingSA.length === 0
+        ? "All database tables created/migrated successfully. Initial superadmin account seeded — change password immediately after login."
+        : "All database tables verified/migrated successfully.",
+      tables_created: 57
     });
   } catch (error) {
     console.error("Setup error:", error);

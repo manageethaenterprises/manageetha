@@ -124,6 +124,7 @@ app.all('/api/notifications', runHandler('./api/auth'));
 // ═══════════════ STATIC FILES ═══════════════
 app.get('/version.json', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
   res.sendFile(path.join(__dirname, 'version.json'));
 });
 app.get('/admin/erp.webmanifest', (req, res) => {

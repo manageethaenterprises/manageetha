@@ -23,6 +23,7 @@
 7. [Functional Roles & Core Business Workflows](#-functional-roles--core-business-workflows)
 8. [Local Development & Deployment](#-local-development--deployment)
 9. [Pre-Deployment Checklist](PRE_DEPLOY_CHECKLIST.md)
+10. [Security Posture & Operations Report](SECURITY_REPORT.md)
 
 ---
 

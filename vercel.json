@@ -6,6 +6,8 @@
     { "source": "/shared/:path*", "destination": "/api/auth?action=not-found" },
     { "source": "/desktop/:path*", "destination": "/api/auth?action=not-found" },
     { "source": "/README.md", "destination": "/api/auth?action=not-found" },
+    { "source": "/SECURITY_REPORT.md", "destination": "/api/auth?action=not-found" },
+    { "source": "/PRE_DEPLOY_CHECKLIST.md", "destination": "/api/auth?action=not-found" },
     { "source": "/package.json", "destination": "/api/auth?action=not-found" },
     { "source": "/package-lock.json", "destination": "/api/auth?action=not-found" },
     { "source": "/vercel.json", "destination": "/api/auth?action=not-found" },

@@ -10311,6 +10311,69 @@ function toLocalYmd(dateStr) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+// ── Helper Modal: Second Confirmation Before Permanent Invoice Cancellation ──
+function confirmCancelInvoiceIrreversible(invObj, reason, hasDc) {
+  return new Promise((resolve) => {
+    const invNo = invObj?.invoice_number || invObj?.id || "";
+    const dcNo = hasDc && invObj?.challan_number ? invObj.challan_number : null;
+    const confirmOverlay = document.createElement("div");
+    confirmOverlay.className = "modal-overlay";
+    confirmOverlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(15,23,42,0.72);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(2px);";
+
+    confirmOverlay.innerHTML = `
+      <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="cancelInvFinalConfirmTitle" style="max-width:500px;width:100%;background:var(--bg-primary,#ffffff);border-radius:12px;padding:22px 24px;border:2px solid rgba(220,38,38,0.45);box-shadow:0 24px 48px -12px rgba(0,0,0,0.45);">
+        <div style="display:flex;align-items:flex-start;gap:12px;margin-bottom:14px;">
+          <div style="width:42px;height:42px;border-radius:50%;background:rgba(220,38,38,0.14);color:#dc2626;display:flex;align-items:center;justify-content:center;font-size:21px;flex-shrink:0;">⚠️</div>
+          <div style="flex:1;">
+            <h3 id="cancelInvFinalConfirmTitle" style="font-size:16px;font-weight:800;color:#dc2626;margin:0;">Final Confirmation: Cancel Invoice #${esc(invNo)}?</h3>
+            <div style="font-size:12px;color:var(--text3);margin-top:2px;">Please review carefully before clicking OK.</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline cancelInvFinalCloseBtn" style="padding:2px 8px;">&times;</button>
+        </div>
+
+        <div style="background:rgba(220,38,38,0.06);border:1px solid rgba(220,38,38,0.3);border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:13px;color:var(--text1);line-height:1.55;">
+          <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">
+            <li><strong>Cannot be undone or reverted:</strong> Cancelling Invoice <strong>#${esc(invNo)}</strong>${dcNo ? ` and DC <strong>#${esc(dcNo)}</strong>` : ''} is permanent and cannot be reverted back to active.</li>
+            <li><strong>New invoice number required to bill again:</strong> If you want to bill again, a fresh invoice must be created and it will be issued with a <strong>new invoice number</strong>.</li>
+            <li><strong>Invoice number stays marked Cancelled:</strong> Invoice <strong>#${esc(invNo)}</strong> will be permanently marked as <strong>Cancelled</strong> and cannot be reused. If this invoice number should not be marked as cancelled, click <strong>Cancel</strong>; otherwise click <strong>OK</strong>.</li>
+          </ul>
+        </div>
+
+        <div style="background:var(--bg-secondary,#f8fafc);border:1px solid var(--border,#e2e8f0);border-radius:6px;padding:8px 10px;font-size:12px;color:var(--text2);margin-bottom:16px;word-break:break-word;">
+          <strong>Cancellation Reason:</strong> ${esc(reason)}
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary cancelInvFinalCloseBtn" id="btnCancelInvSecondAbort" style="padding:8px 16px;font-weight:600;">Cancel</button>
+          <button type="button" class="btn btn-danger" id="btnCancelInvSecondOk" style="background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;border:none;padding:8px 22px;font-weight:800;">OK</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(confirmOverlay);
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKeyDown);
+      confirmOverlay.remove();
+      resolve(result);
+    };
+
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") finish(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+
+    confirmOverlay.querySelectorAll(".cancelInvFinalCloseBtn").forEach(btn => {
+      btn.addEventListener("click", () => finish(false));
+    });
+    confirmOverlay.querySelector("#btnCancelInvSecondOk")?.addEventListener("click", () => finish(true));
+    confirmOverlay.querySelector("#btnCancelInvSecondAbort")?.focus();
+  });
+}
+
 // ── Helper Modal: Cancel Invoice & Restore SKU Inventory ──
 async function openCancelInvoiceModal(invObj, onSuccess) {
   if (!invObj || !invObj.id) return;
@@ -10476,6 +10539,12 @@ async function openCancelInvoiceModal(invObj, onSuccess) {
       reasonInp?.focus();
       return;
     }
+
+    const confirmedIrreversible = await confirmCancelInvoiceIrreversible(invObj, reason, hasDc);
+    if (!confirmedIrreversible) {
+      return;
+    }
+
     const submitBtn = overlay.querySelector("#btnConfirmCancelInvoice");
     setButtonLoading(submitBtn, true, "Cancelling & Adjusting Stock...");
 

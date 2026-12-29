@@ -10730,7 +10730,7 @@ async function loadInvoicesSubTab() {
           <span id="invModAlertStatusText" style="color:var(--text2);">Loading notification settings...</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input type="email" id="invModAlertEmailInp" class="form-input" value="info@manageetha.in" placeholder="info@manageetha.in" style="padding:5px 10px;font-size:12px;min-width:220px;">
+          <input type="email" id="invModAlertEmailInp" class="form-input" value="inspenox@gmail.com" placeholder="inspenox@gmail.com" style="padding:5px 10px;font-size:12px;min-width:220px;">
           <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text2);cursor:pointer;">
             <input type="checkbox" id="invModAlertAlwaysCcChk" style="width:14px;height:14px;"> Always CC
           </label>

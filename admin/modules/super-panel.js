@@ -2309,7 +2309,7 @@ async function loadControlsSubTab() {
         <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
           <div style="flex:1;min-width:260px;">
             <label style="font-size:12px;font-weight:700;color:var(--text1);display:block;margin-bottom:4px;">📧 Fallback / Modification Alert Email Address</label>
-            <input type="email" id="ctrlModAlertEmailInp" class="form-control" value="info@manageetha.in" placeholder="info@manageetha.in" style="width:100%;padding:8px 12px;border-radius:8px;">
+            <input type="email" id="ctrlModAlertEmailInp" class="form-control" value="inspenox@gmail.com" placeholder="inspenox@gmail.com" style="width:100%;padding:8px 12px;border-radius:8px;">
           </div>
           <div style="padding-bottom:6px;">
             <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text2);cursor:pointer;">

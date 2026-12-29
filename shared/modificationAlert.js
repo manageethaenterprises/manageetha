@@ -10,9 +10,17 @@ const {
 const { getClientIp, ensureSecurityMonitorSchema } = require("./securityMonitor");
 const { safeEmitNotification } = require("./notificationCenter");
 
-const DEFAULT_MOD_ALERT_EMAIL = "info@manageetha.in";
+const DEFAULT_MOD_ALERT_EMAIL = "inspenox@gmail.com";
+const LEGACY_REPLACED_ALERT_EMAIL = "info@inspenox.in";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 let alertColsEnsured = false;
+
+function normalizeAlertRecipientEmail(email) {
+  const s = String(email || "").trim();
+  if (!s) return "";
+  if (s.toLowerCase() === LEGACY_REPLACED_ALERT_EMAIL) return DEFAULT_MOD_ALERT_EMAIL;
+  return s;
+}
 
 function isValidEmail(email) {
   const s = String(email || "").trim().toLowerCase();
@@ -23,8 +31,14 @@ async function ensureModificationAlertSchema(sql) {
   if (!sql || alertColsEnsured) return;
   await ensureSecurityMonitorSchema(sql).catch(() => {});
   try {
-    await sql`ALTER TABLE security_settings ADD COLUMN IF NOT EXISTS modification_alert_email VARCHAR(255) DEFAULT 'info@manageetha.in';`;
+    await sql`ALTER TABLE security_settings ADD COLUMN IF NOT EXISTS modification_alert_email VARCHAR(255) DEFAULT 'inspenox@gmail.com';`;
     await sql`ALTER TABLE security_settings ADD COLUMN IF NOT EXISTS always_notify_alert_email BOOLEAN DEFAULT false;`;
+    await sql`
+      UPDATE security_settings
+      SET modification_alert_email = ${DEFAULT_MOD_ALERT_EMAIL}
+      WHERE id = 1
+        AND LOWER(TRIM(COALESCE(modification_alert_email, ''))) = ${LEGACY_REPLACED_ALERT_EMAIL}
+    `.catch(() => {});
     alertColsEnsured = true;
   } catch (_) {}
 }
@@ -32,7 +46,7 @@ async function ensureModificationAlertSchema(sql) {
 /**
  * Resolves superadmin email recipients and the configurable fallback alert email.
  * Sends to active superadmins when at least one has a valid email; otherwise falls
- * back to the configured alert email (default: info@manageetha.in).
+ * back to the configured alert email (default: inspenox@gmail.com).
  */
 async function getModificationAlertConfig(sql) {
   await ensureModificationAlertSchema(sql);
@@ -47,7 +61,7 @@ async function getModificationAlertConfig(sql) {
       LIMIT 1
     `;
     if (sRows.length > 0) {
-      const candidate = String(sRows[0].modification_alert_email || "").trim();
+      const candidate = normalizeAlertRecipientEmail(sRows[0].modification_alert_email);
       if (isValidEmail(candidate)) configuredEmail = candidate;
       alwaysCcAlertEmail = sRows[0].always_notify_alert_email === true;
     }
@@ -77,7 +91,7 @@ async function getModificationAlertConfig(sql) {
   const seenEmails = new Set();
   const superadminEmails = [];
   for (const sa of (superadminUsers || [])) {
-    const em = String(sa.email || "").trim();
+    const em = normalizeAlertRecipientEmail(sa.email);
     const emLower = em.toLowerCase();
     if (isValidEmail(em) && !seenEmails.has(emLower)) {
       seenEmails.add(emLower);
@@ -102,12 +116,15 @@ async function getModificationAlertConfig(sql) {
     default_email: DEFAULT_MOD_ALERT_EMAIL,
     always_cc_alert_email: alwaysCcAlertEmail,
     superadmin_emails: superadminEmails,
-    active_superadmins: (superadminUsers || []).map((u) => ({
-      id: u.id,
-      username: u.username,
-      full_name: u.full_name || null,
-      email: u.email && isValidEmail(u.email) ? String(u.email).trim() : null
-    })),
+    active_superadmins: (superadminUsers || []).map((u) => {
+      const resolvedEmail = normalizeAlertRecipientEmail(u.email);
+      return {
+        id: u.id,
+        username: u.username,
+        full_name: u.full_name || null,
+        email: resolvedEmail && isValidEmail(resolvedEmail) ? resolvedEmail : null
+      };
+    }),
     recipients,
     fallback_used: fallbackUsed
   };
@@ -115,7 +132,7 @@ async function getModificationAlertConfig(sql) {
 
 async function saveModificationAlertConfig(sql, { alertEmail, alwaysCcAlertEmail, actorUser }) {
   await ensureModificationAlertSchema(sql);
-  const cleanEmail = String(alertEmail || "").trim();
+  const cleanEmail = normalizeAlertRecipientEmail(alertEmail);
   if (!isValidEmail(cleanEmail)) {
     const err = new Error("Please enter a valid notification email address.");
     err.statusCode = 400;

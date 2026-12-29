@@ -3083,6 +3083,12 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
 
   const pendingAmt = Math.max(0, parseFloat(sale.grand_total) - totalPaid);
   const invRefStr = sale.invoice_number ? String(sale.invoice_number) : `INV-${sale.id}`;
+  const isCancelled = Boolean(sale.is_cancelled || sale.cancelled || String(sale.status || '').toLowerCase() === 'cancelled');
+  const cancelReason = String(sale.cancel_reason || '').trim();
+  const isInventoryAdded = Boolean(sale.inventory_restored || isCancelled);
+  const cancelledAtStr = sale.cancelled_at ? formatDate(sale.cancelled_at) : '';
+  const cancelledByStr = String(sale.cancelled_by_name || '').trim();
+  const hasLinkedDc = Boolean(sale.challan_number && String(sale.challan_number).trim() !== '' && String(sale.challan_number).toLowerCase() !== 'null');
 
   const isCompact = items.length > 5;
   const isDense = items.length > 9;
@@ -3093,14 +3099,27 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
 
     return `
       <div class="inv-box ${densityClass}">
-        <div style="display:flex;justify-content:space-between;align-items:center;background:#f8fafc;border-bottom:1px solid #000;padding:2px 8px;">
-          <span style="font-weight:bold;font-size:10.5px;color:#15803d;">${copyTitle}</span>
-          <span style="font-size:9.5px;font-style:italic;">GST Invoice Copy</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;background:${isCancelled ? '#fef2f2' : '#f8fafc'};border-bottom:1px solid #000;padding:2px 8px;">
+          <span style="font-weight:bold;font-size:10.5px;color:${isCancelled ? '#b91c1c' : '#15803d'};">${copyTitle}${isCancelled ? ' — ❌ CANCELLED' : ''}</span>
+          <span style="font-size:9.5px;font-style:italic;${isCancelled ? 'color:#b91c1c;font-weight:bold;' : ''}">${isCancelled ? 'CANCELLED INVOICE • INVENTORY ADDED' : 'GST Invoice Copy'}</span>
         </div>
 
-        <div style="text-align:center;border-bottom:1px solid #000;padding:3px 0;font-size:15px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;background:#ffffff;">
-          TAX INVOICE
+        <div style="text-align:center;border-bottom:1px solid #000;padding:3px 0;font-size:15px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;background:${isCancelled ? '#fee2e2' : '#ffffff'};color:${isCancelled ? '#991b1b' : '#000'};">
+          TAX INVOICE${isCancelled ? ' (CANCELLED)' : ''}
         </div>
+
+        ${isCancelled ? `
+          <div style="border:2px solid #dc2626;background:#fef2f2;color:#991b1b;padding:5px 8px;margin:4px 6px;border-radius:4px;font-size:10px;line-height:1.35;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-weight:bold;font-size:10.5px;color:#b91c1c;">
+              <span>❌ STATUS: INVOICE CANCELLED${hasLinkedDc ? ` &amp; DC #${esc(sale.challan_number)} CANCELLED` : ''}</span>
+              ${isInventoryAdded ? `<span style="background:#dcfce7;color:#166534;border:1px solid #16a34a;padding:1px 6px;border-radius:3px;font-size:9.5px;">📦 INVENTORY HAS BEEN ADDED</span>` : ''}
+            </div>
+            <div style="margin-top:3px;color:#7f1d1d;">
+              <b>Cancellation Reason / Description:</b> ${esc(cancelReason || 'Cancelled')}
+              ${(cancelledByStr || cancelledAtStr) ? `<span style="color:#991b1b;font-size:9px;"> (${cancelledByStr ? `By: ${esc(cancelledByStr)}` : ''}${cancelledByStr && cancelledAtStr ? ' | ' : ''}${cancelledAtStr ? `Date: ${esc(cancelledAtStr)}` : ''})</span>` : ''}
+            </div>
+          </div>
+        ` : ''}
 
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1.5px solid #000;padding:3px 10px;background:#ffffff;">
           <div style="font-weight:bold;font-size:11px;color:#15803d;">
@@ -3288,6 +3307,12 @@ function printTaxInvoice(sale, items, payments = [], returns = [], existingWin =
 
             <div style="margin-top:4px;font-weight:bold;text-decoration:underline;font-size:9.5px;">Terms & Conditions:</div>
             <div style="white-space:pre-line;font-size:8.5px;color:#333;margin-top:1px;line-height:1.2;">${esc(formatSaleTermsWithWarranty(sale.terms_conditions, wrMeta.warrantySubLine, '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.'))}</div>
+            ${(isCancelled && showIncentive) ? `
+              <div style="margin-top:5px;padding:4px 6px;background:#fffbeb;border:1.5px solid #d97706;border-radius:4px;font-size:8.5px;color:#78350f;line-height:1.3;">
+                <div style="font-weight:bold;text-decoration:underline;color:#92400e;">Note / Terms (Company Copy — Return &amp; Store Verification):</div>
+                <div>Item should be checked while returned with full condition. Physical stock should be present in the inventory at the store.</div>
+              </div>
+            ` : ''}
           </div>
 
           <!-- RIGHT BOX: QR CODE & SIGNATURES -->
@@ -3542,6 +3567,11 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
   const barcodeSvg = window.generateBarcodeSVG ? window.generateBarcodeSVG(invNo, 32, true) : '';
   const qrCodeSvg = window.generateQRCodeSVG ? window.generateQRCodeSVG(websiteUrl, 75) : '';
   const grandTotalWords = numberToWordsINR ? numberToWordsINR(Math.round(grandTotal)) : `${Math.round(grandTotal)} Rupees Only`;
+  const isCustomCancelled = Boolean(sale.is_cancelled || sale.cancelled || String(sale.status || '').toLowerCase() === 'cancelled');
+  const customCancelReason = String(sale.cancel_reason || '').trim();
+  const isCustomInvAdded = Boolean(sale.inventory_restored || isCustomCancelled);
+  const customCancelledAtStr = sale.cancelled_at ? formatDate(sale.cancelled_at) : '';
+  const customCancelledByStr = String(sale.cancelled_by_name || '').trim();
 
   // Parse dealer breakdown if available
   let customMeta = {};
@@ -3778,6 +3808,18 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
       </div>
 
       <div style="border: 2px solid #000; padding: 2px;">
+        ${isCustomCancelled ? `
+          <div style="border:2px solid #dc2626;background:#fef2f2;color:#991b1b;padding:6px 10px;margin:4px;border-radius:4px;font-size:11px;line-height:1.35;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-weight:bold;font-size:12px;color:#b91c1c;">
+              <span>❌ STATUS: INVOICE CANCELLED</span>
+              ${isCustomInvAdded ? `<span style="background:#dcfce7;color:#166534;border:1px solid #16a34a;padding:2px 7px;border-radius:4px;font-size:10px;">📦 INVENTORY HAS BEEN ADDED</span>` : ''}
+            </div>
+            <div style="margin-top:3px;color:#7f1d1d;">
+              <b>Cancellation Reason / Description:</b> ${esc(customCancelReason || 'Cancelled')}
+              ${(customCancelledByStr || customCancelledAtStr) ? `<span style="font-size:10px;"> (${customCancelledByStr ? `By: ${esc(customCancelledByStr)}` : ''}${customCancelledByStr && customCancelledAtStr ? ' | ' : ''}${customCancelledAtStr ? `Date: ${esc(customCancelledAtStr)}` : ''})</span>` : ''}
+            </div>
+          </div>
+        ` : ''}
         <!-- Header -->
         <table style="border-bottom: 2px solid #000;">
           <tr>
@@ -3891,6 +3933,12 @@ function printCustomInvoice(sale, items = [], existingWin = null) {
         <div style="border-top:1px solid #000; padding:6px 10px; font-size:10px; background:#f8fafc;">
           <div style="font-weight:bold; text-decoration:underline; margin-bottom:2px;">Terms &amp; Conditions:</div>
           <div style="white-space:pre-line; line-height:1.3;">${esc(sale.terms_conditions || '1. All goods supplied in good working condition.\n2. Subject to jurisdiction mentioned in invoice.\n3. Warranty as per manufacturer norms.')}</div>
+          ${isCustomCancelled ? `
+            <div style="margin-top:6px;padding:5px 8px;background:#fffbeb;border:1.5px solid #d97706;border-radius:4px;font-size:10px;color:#78350f;">
+              <div style="font-weight:bold;text-decoration:underline;color:#92400e;">Note / Terms (Company Copy — Return &amp; Store Verification):</div>
+              <div>Item should be checked while returned with full condition. Physical stock should be present in the inventory at the store.</div>
+            </div>
+          ` : ''}
         </div>
 
         <!-- Signatures and QR Code -->
@@ -4932,13 +4980,18 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
     : parseFloat(sale.paid_amount || 0);
 
   const pendingDcBal = Math.max(0, dcGrandTotal - totalPaid);
+  const isDcCancelled = Boolean(sale.is_cancelled || sale.cancelled || String(sale.status || '').toLowerCase() === 'cancelled');
+  const dcCancelReason = String(sale.cancel_reason || '').trim();
+  const isDcInvAdded = Boolean(sale.inventory_restored || isDcCancelled);
+  const dcCancelledAtStr = sale.cancelled_at ? formatDate(sale.cancelled_at) : '';
+  const dcCancelledByStr = String(sale.cancelled_by_name || '').trim();
 
   function renderSingleDC(copyTitle, showIncentive = false) {
     return `
       <div class="dc-container">
-        <div style="display:flex;justify-content:space-between;align-items:center;background:#f0fdf4;border-bottom:1px solid #15803d;padding:2px 6px;margin-bottom:6px;">
-          <span style="font-weight:bold;font-size:11px;color:#15803d;">${copyTitle}</span>
-          <span style="font-size:10px;font-style:italic;">Delivery Document</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;background:${isDcCancelled ? '#fef2f2' : '#f0fdf4'};border-bottom:1px solid ${isDcCancelled ? '#dc2626' : '#15803d'};padding:2px 6px;margin-bottom:6px;">
+          <span style="font-weight:bold;font-size:11px;color:${isDcCancelled ? '#b91c1c' : '#15803d'};">${copyTitle}${isDcCancelled ? ' — ❌ CANCELLED' : ''}</span>
+          <span style="font-size:10px;font-style:italic;${isDcCancelled ? 'color:#b91c1c;font-weight:bold;' : ''}">${isDcCancelled ? 'CANCELLED DC • INVENTORY ADDED' : 'Delivery Document'}</span>
         </div>
 
         <div class="dc-header">
@@ -4948,12 +5001,24 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
             <div style="font-weight:bold;font-size:11.5px;color:#15803d;">
               Dated : <b>${formatDate(sale.sale_date)}</b>
             </div>
-            <div class="dc-title" style="margin-bottom:0;position:absolute;left:50%;transform:translateX(-50%);font-size:18px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:#15803d;">DELIVERY CHALLAN</div>
+            <div class="dc-title" style="margin-bottom:0;position:absolute;left:50%;transform:translateX(-50%);font-size:18px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;color:${isDcCancelled ? '#b91c1c' : '#15803d'};">DELIVERY CHALLAN${isDcCancelled ? ' (CANCELLED)' : ''}</div>
             <div style="text-align:right;">
               <div style="font-size:8.5px;font-weight:bold;color:#15803d;margin-bottom:2px;">📷 SCAN FOR SERVICE TICKET</div>
               ${window.generateBarcodeSVG(dcRefStr, 34, true)}
             </div>
           </div>
+          ${isDcCancelled ? `
+            <div style="border:2px solid #dc2626;background:#fef2f2;color:#991b1b;padding:6px 10px;margin:6px 0;border-radius:5px;font-size:11px;line-height:1.4;text-align:left;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-weight:bold;font-size:12px;color:#b91c1c;">
+                <span>❌ STATUS: DELIVERY CHALLAN${sale.invoice_number ? ` &amp; INVOICE #${esc(sale.invoice_number)}` : ''} CANCELLED</span>
+                ${isDcInvAdded ? `<span style="background:#dcfce7;color:#166534;border:1px solid #16a34a;padding:2px 7px;border-radius:4px;font-size:10.5px;">📦 INVENTORY HAS BEEN ADDED</span>` : ''}
+              </div>
+              <div style="margin-top:4px;color:#7f1d1d;">
+                <b>Cancellation Reason / Description:</b> ${esc(dcCancelReason || 'Cancelled')}
+                ${(dcCancelledByStr || dcCancelledAtStr) ? `<span style="font-size:10px;"> (${dcCancelledByStr ? `By: ${esc(dcCancelledByStr)}` : ''}${dcCancelledByStr && dcCancelledAtStr ? ' | ' : ''}${dcCancelledAtStr ? `Date: ${esc(dcCancelledAtStr)}` : ''})</span>` : ''}
+              </div>
+            </div>
+          ` : ''}
           ${returnsList.length > 0 ? `
             <div style="border: 2px dashed #dc3545; background: #fff5f5; color: #dc3545; font-weight: bold; text-align: center; padding: 4px; margin: 4px 0; border-radius: 6px; font-size: 11px;">
               ⚠️ NOTICE: PRODUCT(S) RETURNED AGAINST THIS DELIVERY CHALLAN. SEE ATTACHED PAGE 3 FOR SALES RETURN & REFUND VOUCHER DETAILS.
@@ -5083,6 +5148,12 @@ function printDeliveryChallan(sale, items, payments = [], returns = [], existing
         <div style="border:1px solid #cbd5e1;padding:6px 8px;background:#f8fafc;margin-bottom:8px;font-size:10px;color:#1e293b;">
           <div style="font-weight:bold;color:#15803d;text-decoration:underline;margin-bottom:2px;">Company Terms &amp; Notes:</div>
           <div style="white-space:pre-line;line-height:1.3;">${esc(formatSaleTermsWithWarranty(sale.terms_conditions, dcWrMeta.warrantySubLine, '1. All goods supplied in good working condition.\n2. Payment terms as agreed upon.\n3. Warranty as per manufacturer norms.'))}</div>
+          ${(isDcCancelled && showIncentive) ? `
+            <div style="border:1.5px solid #d97706;padding:6px 8px;background:#fffbeb;margin-top:6px;font-size:10.5px;color:#78350f;border-radius:4px;">
+              <div style="font-weight:bold;color:#92400e;text-decoration:underline;margin-bottom:2px;">Note / Terms (Company Copy — Return &amp; Store Verification):</div>
+              <div style="line-height:1.35;">Item should be checked while returned with full condition. Physical stock should be present in the inventory at the store.</div>
+            </div>
+          ` : ''}
         </div>
 
         <!-- FOOTER & BANK DETAILS -->
@@ -10096,10 +10167,16 @@ async function loadHistorySubTab() {
         const hasHighValueItem = maxVal > 10000 || (s.items_summary || []).some(it => Math.max(parseFloat(it.rate || 0), parseFloat(it.total || 0)) > 10000);
         const showDcBtn = !s.is_custom && hasHighValueItem;
         const activeQuery = (document.getElementById("salesHistorySearchInp")?.value || "").trim();
+        const isCancelled = Boolean(s.is_cancelled || s.cancelled || String(s.status || '').toLowerCase() === 'cancelled');
+        const cancelReason = String(s.cancel_reason || '').trim();
+        const isInvAdded = Boolean(s.inventory_restored || isCancelled);
 
         return `
-          <tr>
-            <td><span class="badge badge-purple">#${esc(s.challan_number || s.id)}</span></td>
+          <tr ${isCancelled ? 'style="background:rgba(220,38,38,0.045);"' : ''}>
+            <td>
+              <span class="badge badge-purple">#${esc(s.challan_number || s.id)}</span>
+              ${isCancelled ? `<div style="margin-top:4px;"><span class="badge badge-danger" style="background:#dc2626;color:#fff;font-size:10px;font-weight:800;">❌ DC Cancelled</span></div>` : ''}
+            </td>
             <td><span class="badge badge-outline" style="font-weight:600;">${esc(s.company_name || 'Main')}</span></td>
             <td>${formatDate(s.sale_date)}</td>
             <td>
@@ -10119,17 +10196,27 @@ async function loadHistorySubTab() {
               ${formatCurrency(pending)}
             </td>
             <td>
-              <span class="badge ${isPaid ? 'badge-success' : (paid > 0 ? 'badge-warning' : 'badge-danger')}">
-                ${isPaid ? 'Fully Paid ✅' : (paid > 0 ? 'Part Paid ⏳' : 'Unpaid ⚠️')}
-              </span>
-              ${s.return_count > 0 ? `<span class="badge badge-danger" style="margin-left:4px;background:#dc3545;color:#fff;" title="Total refunded: ₹${parseFloat(s.total_refunded || 0).toFixed(2)}">↩️ Returned (${s.return_count})</span>` : ''}
+              ${isCancelled ? `
+                <div style="display:flex;flex-direction:column;gap:4px;">
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                    <span class="badge badge-danger" style="background:#dc2626;color:#fff;font-weight:800;">❌ Cancelled</span>
+                    ${isInvAdded ? `<span class="badge badge-success" style="background:#0d9488;color:#fff;font-weight:700;">📦 Inventory Added</span>` : ''}
+                  </div>
+                  ${cancelReason ? `<div style="font-size:11px;color:#b91c1c;font-weight:600;max-width:200px;white-space:normal;word-break:break-word;">Reason: ${esc(cancelReason)}</div>` : ''}
+                </div>
+              ` : `
+                <span class="badge ${isPaid ? 'badge-success' : (paid > 0 ? 'badge-warning' : 'badge-danger')}">
+                  ${isPaid ? 'Fully Paid ✅' : (paid > 0 ? 'Part Paid ⏳' : 'Unpaid ⚠️')}
+                </span>
+                ${s.return_count > 0 ? `<span class="badge badge-danger" style="margin-left:4px;background:#dc3545;color:#fff;" title="Total refunded: ₹${parseFloat(s.total_refunded || 0).toFixed(2)}">↩️ Returned (${s.return_count})</span>` : ''}
+              `}
             </td>
             <td>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${showDcBtn ? `<button class="btn btn-sm btn-primary printDcBtn" data-id="${s.id}">🚚 Print DC</button>` : ''}
                 <button class="btn btn-sm btn-info printInvBtn" data-id="${s.id}">🧾 Tax Invoice</button>
-                ${pending > 0 ? `<button class="btn btn-sm btn-success recordPayBtn" data-id="${s.id}">💳 Record Payment</button>` : ''}
-                ${(showDcBtn || isSuper) ? `<button class="btn btn-sm btn-warning editDcHistoryBtn" data-id="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
+                ${(!isCancelled && pending > 0) ? `<button class="btn btn-sm btn-success recordPayBtn" data-id="${s.id}">💳 Record Payment</button>` : ''}
+                ${(!isCancelled && (showDcBtn || isSuper)) ? `<button class="btn btn-sm btn-warning editDcHistoryBtn" data-id="${s.id}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
               </div>
             </td>
           </tr>
@@ -10222,6 +10309,293 @@ function toLocalYmd(dateStr) {
   const d = new Date(s);
   if (isNaN(d.getTime())) return "";
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// ── Helper Modal: Cancel Invoice & Restore SKU Inventory ──
+async function openCancelInvoiceModal(invObj, onSuccess) {
+  if (!invObj || !invObj.id) return;
+
+  const hasDc = Boolean(invObj.challan_number && String(invObj.challan_number).trim() !== "" && String(invObj.challan_number).toLowerCase() !== "null");
+  const overlay = document.createElement("div");
+  overlay.className = "modal-overlay";
+  overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.68);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
+  overlay.innerHTML = `
+    <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:680px;width:100%;max-height:92vh;overflow-y:auto;padding:24px;border:1px solid var(--border);box-shadow:0 20px 25px -5px rgba(0,0,0,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;">
+        <div>
+          <h3 style="font-size:17px;font-weight:800;color:var(--danger);margin:0;">❌ Cancel Invoice #${esc(invObj.invoice_number || invObj.id)}</h3>
+          <div style="font-size:11.5px;color:var(--text3);margin-top:2px;">Marks Invoice${hasDc ? ` &amp; DC #${esc(invObj.challan_number)}` : ''} as Cancelled and adds physical stock back against each SKU</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline closeCancelInvModal">&times;</button>
+      </div>
+
+      <div style="background:var(--bg-secondary);padding:12px 14px;border-radius:8px;border:1px solid var(--border);margin-bottom:14px;font-size:12.5px;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;">
+        <div><strong>Invoice No:</strong> <span class="badge badge-purple">${esc(invObj.invoice_number || 'N/A')}</span></div>
+        ${hasDc ? `<div><strong>Delivery Challan:</strong> <span class="badge badge-info">DC #${esc(invObj.challan_number)}</span></div>` : ''}
+        <div><strong>Customer:</strong> ${esc(invObj.customer_name || 'Counter Customer')}</div>
+        <div><strong>Invoice Date:</strong> ${formatDate(invObj.invoice_date)}</div>
+        <div><strong>Company:</strong> ${esc(invObj.company_name || 'Main')}</div>
+        <div><strong>Grand Total:</strong> <strong style="color:var(--primary);">${formatCurrency(invObj.grand_total)}</strong></div>
+      </div>
+
+      <div id="cancelInvPreviewContainer" style="margin-bottom:14px;">
+        <div style="font-size:12px;color:var(--text3);padding:10px;text-align:center;"><div class="spinner"></div> Loading SKU inventory adjustment preview...</div>
+      </div>
+
+      <form id="cancelInvoiceForm">
+        <div class="form-group" style="margin-bottom:14px;">
+          <label for="cancelInvReasonInp" class="form-label" style="font-weight:700;color:var(--danger);display:block;margin-bottom:6px;">
+            📝 Reason / Description for Cancelling Invoice *
+          </label>
+          <textarea id="cancelInvReasonInp" class="form-input" rows="3" required maxlength="2000" placeholder="Describe why this invoice is being cancelled (e.g., Customer cancelled order, Wrong billing details, Unit returned to store in full working condition)..." style="width:100%;box-sizing:border-box;padding:10px 12px;font-size:13px;resize:vertical;border:1.5px solid rgba(220,38,38,0.45);"></textarea>
+          <div style="font-size:11px;color:var(--text3);margin-top:4px;">This cancellation description will be saved permanently and printed on both the Tax Invoice and Delivery Challan.</div>
+        </div>
+
+        <div style="background:rgba(245,158,11,0.08);border:1.5px solid rgba(217,119,6,0.4);padding:10px 12px;border-radius:8px;margin-bottom:16px;font-size:11.5px;color:var(--text1);line-height:1.45;">
+          <div style="font-weight:800;color:#b45309;margin-bottom:3px;">📋 Note / Terms (Printed on Company Copy):</div>
+          <div>"Item should be checked while returned with full condition. Physical stock should be present in the inventory at the store."</div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--border);padding-top:14px;">
+          <button type="button" class="btn btn-secondary closeCancelInvModal">Keep Invoice Active</button>
+          <button type="submit" class="btn btn-danger" id="btnConfirmCancelInvoice" style="background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font-weight:800;border:none;padding:9px 18px;">
+            ❌ Confirm Cancel Invoice &amp; Add Inventory
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  const closeModal = () => overlay.remove();
+  overlay.querySelectorAll(".closeCancelInvModal").forEach(b => b.addEventListener("click", closeModal));
+
+  // Fetch exact sale items & returns to preview SKU-by-SKU stock restoration accurately
+  const previewEl = overlay.querySelector("#cancelInvPreviewContainer");
+  let previewHtml = "";
+  try {
+    let rawItems = [];
+    let priorReturns = [];
+    if (invObj.sale_id) {
+      const detRes = await fetch(`${API_BASE}/sales?action=get-details&id=${invObj.sale_id}`, { headers: authHeaders() });
+      const detData = await detRes.json();
+      if (detData.success) {
+        rawItems = detData.items || [];
+        priorReturns = detData.returns || [];
+      }
+    }
+    if (rawItems.length === 0 && Array.isArray(invObj.items_summary)) {
+      rawItems = invObj.items_summary;
+    }
+
+    const retByProd = new Map();
+    priorReturns.forEach(r => {
+      const pid = parseInt(r.product_id, 10);
+      if (pid) retByProd.set(pid, (retByProd.get(pid) || 0) + (parseInt(r.quantity_returned, 10) || 0));
+    });
+
+    const skuMap = new Map();
+    const customItems = [];
+    rawItems.forEach(it => {
+      const pid = parseInt(it.product_id, 10);
+      const qty = Math.max(0, parseInt(it.quantity, 10) || 0);
+      if (!pid || qty <= 0) {
+        customItems.push({ name: it.product_name || it.description || "Custom Item", qty });
+        return;
+      }
+      if (!skuMap.has(pid)) {
+        skuMap.set(pid, {
+          product_id: pid,
+          sku: (it.sku && String(it.sku).trim()) ? String(it.sku).trim() : (it.display_sku || `SKU-${pid}`),
+          name: it.product_name || it.description || `Product #${pid}`,
+          sold_qty: 0,
+          serials: []
+        });
+      }
+      const entry = skuMap.get(pid);
+      entry.sold_qty += qty;
+      const sn = it.serial_number ? String(it.serial_number).trim() : "";
+      if (sn && !entry.serials.includes(sn)) entry.serials.push(sn);
+    });
+
+    const skuEntries = Array.from(skuMap.values());
+    if (skuEntries.length > 0) {
+      previewHtml = `
+        <div style="font-size:12px;font-weight:700;color:var(--text1);margin-bottom:6px;">📦 Inventory Adjustment Preview (Against Each SKU):</div>
+        <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
+          <table class="data-table" style="margin:0;font-size:11.5px;">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product &amp; Serial</th>
+                <th style="text-align:center;">Billed Qty</th>
+                <th style="text-align:center;">Prev. Returned</th>
+                <th style="text-align:center;">Stock To Add</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${skuEntries.map(s => {
+                const retQ = retByProd.get(s.product_id) || 0;
+                const netAdd = Math.max(0, s.sold_qty - retQ);
+                return `
+                  <tr>
+                    <td><span class="badge badge-purple" style="font-family:monospace;">${esc(s.sku)}</span></td>
+                    <td>
+                      <div style="font-weight:700;">${esc(s.name)}</div>
+                      ${s.serials.length > 0 ? `<div style="font-size:10.5px;color:var(--text3);">S/N: ${esc(s.serials.join(", "))}</div>` : ''}
+                    </td>
+                    <td style="text-align:center;">${s.sold_qty}</td>
+                    <td style="text-align:center;color:${retQ > 0 ? 'var(--warning)' : 'var(--text3)'};">${retQ}</td>
+                    <td style="text-align:center;font-weight:800;color:var(--success);">+${netAdd} NOS</td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      previewHtml = `<div style="font-size:11.5px;color:var(--text2);background:var(--bg-secondary);padding:8px 12px;border-radius:6px;border:1px solid var(--border);">ℹ️ This is a custom / non-inventory invoice (no tracked SKU stock to restore). Invoice &amp; status will be marked Cancelled.</div>`;
+    }
+    if (customItems.length > 0 && skuEntries.length > 0) {
+      previewHtml += `<div style="font-size:11px;color:var(--text3);margin-top:6px;">+ ${customItems.length} custom non-inventory line item(s) without tracked stock.</div>`;
+    }
+  } catch (_) {
+    previewHtml = `<div style="font-size:11.5px;color:var(--text2);padding:8px;border:1px solid var(--border);border-radius:6px;">Inventory stock for all linked SKUs will be restored automatically on confirmation.</div>`;
+  }
+  if (previewEl) previewEl.innerHTML = previewHtml;
+
+  const reasonInp = overlay.querySelector("#cancelInvReasonInp");
+  if (reasonInp) reasonInp.focus();
+
+  overlay.querySelector("#cancelInvoiceForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const reason = (reasonInp?.value || "").trim();
+    if (!reason) {
+      showToast("Please enter a description / reason for cancelling this invoice.", "error");
+      reasonInp?.focus();
+      return;
+    }
+    const submitBtn = overlay.querySelector("#btnConfirmCancelInvoice");
+    setButtonLoading(submitBtn, true, "Cancelling & Adjusting Stock...");
+
+    try {
+      const res = await fetch(`${API_BASE}/sales?action=cancel-invoice`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          invoice_id: invObj.id,
+          cancel_reason: reason
+        })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        showToast(data.error || "Failed to cancel invoice", "error");
+        setButtonLoading(submitBtn, false);
+        return;
+      }
+
+      showToast(data.message || "Invoice cancelled & inventory adjusted!", "success");
+      if (typeof onSuccess === "function") onSuccess();
+
+      const restoredRows = Array.isArray(data.restored_items) ? data.restored_items : [];
+      const cancelledDcNo = data.challan_number || (hasDc ? invObj.challan_number : null);
+      const modalContent = overlay.querySelector(".modal-content");
+      if (modalContent) {
+        modalContent.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;">
+            <h3 style="font-size:17px;font-weight:800;color:var(--success);margin:0;">
+              ✅ Invoice #${esc(data.invoice_number || invObj.invoice_number)} Cancelled &amp; Inventory Added
+            </h3>
+            <button type="button" class="btn btn-sm btn-outline closeAfterCancelBtn">&times;</button>
+          </div>
+
+          <div style="background:rgba(220,38,38,0.06);border:1.5px solid rgba(220,38,38,0.35);padding:12px 14px;border-radius:8px;margin-bottom:14px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px;">
+              <span class="badge badge-danger" style="background:#dc2626;color:#fff;font-weight:800;">❌ INVOICE CANCELLED</span>
+              ${cancelledDcNo ? `<span class="badge badge-danger" style="background:#b91c1c;color:#fff;font-weight:800;">❌ DC #${esc(cancelledDcNo)} CANCELLED</span>` : ''}
+              <span class="badge badge-success" style="background:#0d9488;color:#fff;font-weight:800;">📦 INVENTORY ADDED</span>
+            </div>
+            <div style="font-size:12.5px;color:var(--text1);"><strong>Cancellation Reason:</strong> ${esc(data.cancel_reason || reason)}</div>
+          </div>
+
+          ${restoredRows.length > 0 ? `
+            <div style="font-size:12.5px;font-weight:700;color:var(--text1);margin-bottom:6px;">📦 Adjusted Inventory by SKU:</div>
+            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:16px;">
+              <table class="data-table" style="margin:0;font-size:12px;">
+                <thead>
+                  <tr>
+                    <th>SKU</th>
+                    <th>Product</th>
+                    <th style="text-align:center;">Added Back</th>
+                    <th style="text-align:center;">New Store Stock</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${restoredRows.map(r => `
+                    <tr>
+                      <td><span class="badge badge-purple" style="font-family:monospace;">${esc(r.sku)}</span></td>
+                      <td style="font-weight:600;">${esc(r.name)}</td>
+                      <td style="text-align:center;font-weight:800;color:var(--success);">+${r.restored_qty} NOS</td>
+                      <td style="text-align:center;font-weight:700;">${r.new_stock} NOS</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+
+          <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:14px;">
+            ${invObj.sale_id ? `
+              <button type="button" class="btn btn-info" id="btnPrintCancelledInvNow">🧾 Print Cancelled Tax Invoice</button>
+              ${cancelledDcNo ? `<button type="button" class="btn btn-primary" id="btnPrintCancelledDcNow">🚚 Print Cancelled DC</button>` : ''}
+            ` : ''}
+            <button type="button" class="btn btn-secondary closeAfterCancelBtn">Done</button>
+          </div>
+        `;
+
+        modalContent.querySelectorAll(".closeAfterCancelBtn").forEach(b => b.addEventListener("click", closeModal));
+        modalContent.querySelector("#btnPrintCancelledInvNow")?.addEventListener("click", async () => {
+          const printWin = window.open("", "_blank", "width=950,height=1050");
+          try {
+            const r = await fetch(`${API_BASE}/sales?action=get-details&id=${invObj.sale_id}`, { headers: authHeaders() });
+            const d = await r.json();
+            if (d.success) {
+              if (d.sale && d.sale.is_custom) printCustomInvoice(d.sale, d.items, printWin);
+              else printTaxInvoice(d.sale, d.items, d.payments, d.returns, printWin);
+            } else {
+              if (printWin) printWin.close();
+              showToast("Failed to load cancelled invoice for printing", "error");
+            }
+          } catch (err) {
+            if (printWin) printWin.close();
+            showToast("Print error: " + err.message, "error");
+          }
+        });
+        modalContent.querySelector("#btnPrintCancelledDcNow")?.addEventListener("click", async () => {
+          const printWin = window.open("", "_blank", "width=900,height=1000");
+          try {
+            const r = await fetch(`${API_BASE}/sales?action=get-details&id=${invObj.sale_id}`, { headers: authHeaders() });
+            const d = await r.json();
+            if (d.success) {
+              printDeliveryChallan(d.sale, d.items, d.payments, d.returns, printWin);
+            } else {
+              if (printWin) printWin.close();
+              showToast("Failed to load cancelled DC for printing", "error");
+            }
+          } catch (err) {
+            if (printWin) printWin.close();
+            showToast("Print error: " + err.message, "error");
+          }
+        });
+      } else {
+        closeModal();
+      }
+    } catch (err) {
+      showToast("Cancel invoice error: " + err.message, "error");
+      setButtonLoading(submitBtn, false);
+    }
+  });
 }
 
 // ── SubTab 3: Tax Invoices ──
@@ -10512,6 +10886,7 @@ async function loadInvoicesSubTab() {
   }
 
   let pendingPageMap = new Map();
+  let invPageMap = new Map();
   let pendingDcSearchTimer = null;
   let invSearchTimer = null;
   let globalFilterTimer = null;
@@ -10737,8 +11112,11 @@ async function loadInvoicesSubTab() {
       const isEligibleForDc = pending <= 10000;
       const isCounterSale = i.party_type === 'counter' || (i.customer_name && String(i.customer_name).trim().toLowerCase() === 'counter customer');
       const hasDc = hasRowRaisedDc(i);
+      const isCancelled = Boolean(i.is_cancelled || i.cancelled || String(i.status || '').toLowerCase() === 'cancelled');
+      const cancelReason = String(i.cancel_reason || '').trim();
+      const isInvAdded = Boolean(i.inventory_restored || isCancelled);
       const showPrintDcBtn = !i.is_custom && !isCounterSale && hasDc;
-      const showRaiseDcBtn = !i.is_custom && !isCounterSale && !hasDc && i.sale_id;
+      const showRaiseDcBtn = !isCancelled && !i.is_custom && !isCounterSale && !hasDc && i.sale_id;
       const hasInvoiceNo = i.invoice_number && String(i.invoice_number).trim() !== '';
 
       const custPhone = i.customer_phone || i.cell_phone || '';
@@ -10746,17 +11124,21 @@ async function loadInvoicesSubTab() {
       const pTypeLabel = pTypeKey === 'counter' ? '⚡ Counter' : (pTypeKey === 'dealer' ? '🏢 Dealer' : (pTypeKey === 'supplier' ? '🏭 Supplier' : '👤 Customer'));
       const bTypeLabel = i.billing_type || i.supply_type || 'Direct Sale';
       const dcDeliveryBadge = hasDc
-        ? `<span class="badge badge-success" style="font-size:10px;padding:1px 6px;font-weight:700;" title="Delivery Challan #${esc(i.challan_number)} raised — Delivered">🚚 DC #${esc(i.challan_number)} • Delivered</span>`
+        ? (isCancelled
+            ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;font-weight:700;background:#dc2626;color:#fff;" title="Delivery Challan #${esc(i.challan_number)} cancelled">🚚 DC #${esc(i.challan_number)} • ❌ Cancelled</span>`
+            : `<span class="badge badge-success" style="font-size:10px;padding:1px 6px;font-weight:700;" title="Delivery Challan #${esc(i.challan_number)} raised — Delivered">🚚 DC #${esc(i.challan_number)} • Delivered</span>`)
         : `<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;font-weight:700;font-size:10px;padding:1px 7px;" title="Delivery Challan not raised yet">DC Pending</span>`;
 
       return `
-        <tr>
+        <tr ${isCancelled ? 'style="background:rgba(220,38,38,0.045);"' : ''}>
           <td>
-            <span class="badge badge-purple">${esc(i.invoice_number || 'N/A')}</span>
+            <span class="badge badge-purple" ${isCancelled ? 'style="text-decoration:line-through;opacity:0.85;"' : ''}>${esc(i.invoice_number || 'N/A')}</span>
+            ${isCancelled ? `<span class="badge badge-danger" style="margin-left:4px;font-size:10px;background:#dc2626;color:#fff;font-weight:800;">❌ CANCELLED</span>` : ''}
             ${i.is_custom ? `<span class="badge badge-info" style="margin-left:4px;font-size:10px;text-transform:uppercase;">${esc(i.custom_type || 'Custom')}</span>` : ''}
             ${i.is_manual_number ? `<span class="badge badge-warning" style="margin-left:4px;font-size:9.5px;" title="Manual Invoice # Override">Manual</span>` : ''}
             <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
               ${!i.is_custom ? dcDeliveryBadge : (hasDc ? dcDeliveryBadge : '')}
+              ${(isCancelled && isInvAdded) ? `<span class="badge badge-success" style="font-size:10px;padding:1px 6px;background:#0d9488;color:#fff;font-weight:700;">📦 Inventory Added</span>` : ''}
               <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;">${pTypeLabel}</span>
               <span class="badge badge-outline" style="font-size:10px;padding:1px 6px;color:var(--primary);border-color:rgba(99,102,241,0.35);" title="Series: ${esc(i.series_key || 'all::all')}">${esc(bTypeLabel)}</span>
             </div>
@@ -10777,13 +11159,25 @@ async function loadInvoicesSubTab() {
             ${formatCurrency(pending)}
           </td>
           <td>
-            <span class="badge ${isPaid ? 'badge-success' : (paid > 0 ? 'badge-warning' : 'badge-danger')}">
-              ${isPaid ? 'Fully Paid ✅' : (paid > 0 ? 'Part Paid ⏳' : 'Unpaid ⚠️')}
-            </span>
-            ${i.return_count > 0 ? `<span class="badge badge-danger" style="margin-left:4px;background:#dc3545;color:#fff;" title="Total refunded: ₹${parseFloat(i.total_refunded || 0).toFixed(2)}">↩️ Returned (${i.return_count})</span>` : ''}
+            ${isCancelled ? `
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                  <span class="badge badge-danger" style="background:#dc2626;color:#fff;font-weight:800;">❌ Cancelled</span>
+                  ${isInvAdded ? `<span class="badge badge-success" style="background:#0d9488;color:#fff;font-weight:700;">📦 Inventory Added</span>` : ''}
+                </div>
+                ${cancelReason ? `<div style="font-size:11px;color:#b91c1c;font-weight:600;max-width:220px;white-space:normal;word-break:break-word;line-height:1.3;">Reason: ${esc(cancelReason)}</div>` : ''}
+                ${(i.cancelled_by_name || i.cancelled_at) ? `<div style="font-size:10px;color:var(--text3);">${i.cancelled_by_name ? `By ${esc(i.cancelled_by_name)}` : ''}${i.cancelled_by_name && i.cancelled_at ? ' • ' : ''}${i.cancelled_at ? formatDate(i.cancelled_at) : ''}</div>` : ''}
+                <div style="font-size:10px;color:var(--text3);">Bill: ${isPaid ? 'Paid' : (paid > 0 ? 'Part Paid' : 'Unpaid')}</div>
+              </div>
+            ` : `
+              <span class="badge ${isPaid ? 'badge-success' : (paid > 0 ? 'badge-warning' : 'badge-danger')}">
+                ${isPaid ? 'Fully Paid ✅' : (paid > 0 ? 'Part Paid ⏳' : 'Unpaid ⚠️')}
+              </span>
+              ${i.return_count > 0 ? `<span class="badge badge-danger" style="margin-left:4px;background:#dc3545;color:#fff;" title="Total refunded: ₹${parseFloat(i.total_refunded || 0).toFixed(2)}">↩️ Returned (${i.return_count})</span>` : ''}
+            `}
           </td>
           <td>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               ${hasInvoiceNo ? `<button class="btn btn-sm btn-info printInvFromInvBtn" data-saleid="${i.sale_id}">🧾 Print Tax Invoice</button>` : ''}
               ${showPrintDcBtn ? `<button class="btn btn-sm btn-primary printDcFromInvBtn" data-saleid="${i.sale_id}">🚚 Print DC</button>` : ''}
               ${showRaiseDcBtn ? (
@@ -10797,16 +11191,20 @@ async function loadInvoicesSubTab() {
                   </button>
                 `
               ) : ''}
-              ${pending > 0 ? `<button class="btn btn-sm btn-success recordPayInvBtn" data-saleid="${i.sale_id}">💳 Record Payment</button>` : ''}
-              <button class="btn btn-sm btn-warning editInvBtn" data-invid="${i.id}" data-saleid="${i.sale_id || ''}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Tax Invoice' : 'Edit Tax Invoice (Invoice # locked)'}">✏️ Edit Invoice</button>
-              ${hasDc ? `<button class="btn btn-sm btn-outline-warning editDcFromInvBtn" data-saleid="${i.sale_id}" style="font-weight:700;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
+              ${(!isCancelled && pending > 0) ? `<button class="btn btn-sm btn-success recordPayInvBtn" data-saleid="${i.sale_id}">💳 Record Payment</button>` : ''}
+              ${!isCancelled ? `<button class="btn btn-sm btn-warning editInvBtn" data-invid="${i.id}" data-saleid="${i.sale_id || ''}" style="background:linear-gradient(135deg, #f59e0b, #d97706);color:#000;font-weight:700;border:none;" title="${isSuper ? 'Edit Tax Invoice' : 'Edit Tax Invoice (Invoice # locked)'}">✏️ Edit Invoice</button>` : ''}
+              ${(!isCancelled && hasDc) ? `<button class="btn btn-sm btn-outline-warning editDcFromInvBtn" data-saleid="${i.sale_id}" style="font-weight:700;" title="${isSuper ? 'Edit Delivery Challan' : 'Edit Delivery Challan (DC # locked)'}">✏️ Edit DC</button>` : ''}
+              ${!isCancelled
+                ? `<button class="btn btn-sm btn-danger cancelInvBtn" data-invid="${i.id}" style="background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;border:none;font-weight:700;" title="Cancel this invoice &amp; add stock back against each SKU">❌ Cancel Invoice</button>`
+                : `<span class="badge badge-outline" style="color:#b91c1c;border-color:rgba(220,38,38,0.35);font-size:11px;font-weight:700;padding:4px 8px;">❌ Cancelled • Stock Added</span>`}
               ${isSuper ? `<button class="btn btn-sm btn-danger deleteInvBtn" data-invid="${i.id}" data-invno="${esc(i.invoice_number)}">🗑️ Delete</button>` : ''}
             </div>
           </td>
         </tr>
       `;
     },
-    onRender: () => {
+    onRender: (items) => {
+      invPageMap = new Map((items || []).map(x => [String(x.id), x]));
       const tbody = document.getElementById("invTableBody");
       if (!tbody) return;
 
@@ -10815,6 +11213,13 @@ async function loadInvoicesSubTab() {
         pendingDcsPager.reload(pendingDcsPager.getCurrentPage());
         updateGlobalProductBuyerSummary();
       };
+
+      tbody.querySelectorAll(".cancelInvBtn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const invObj = invPageMap.get(String(btn.dataset.invid));
+          if (invObj) openCancelInvoiceModal(invObj, refreshInvoicesAndSummary);
+        });
+      });
 
       tbody.querySelectorAll(".editInvBtn").forEach(btn => {
         btn.addEventListener("click", () => {

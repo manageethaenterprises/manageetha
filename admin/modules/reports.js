@@ -360,9 +360,10 @@ async function loadGSTReportSubTab() {
                 })()}
               </td>
               <td>
-                <span class="badge ${r.payment_status === 'paid' || r.payment_status === 'completed' || r.payment_status === 'approved' ? 'badge-success' : 'badge-warning'}">
-                  ${esc(r.payment_status || 'completed')}
+                <span class="badge ${(r.is_cancelled || r.payment_status === 'cancelled') ? 'badge-danger' : (r.payment_status === 'paid' || r.payment_status === 'completed' || r.payment_status === 'approved' ? 'badge-success' : 'badge-warning')}">
+                  ${esc(r.is_cancelled ? 'cancelled' : (r.payment_status || 'completed'))}
                 </span>
+                ${r.is_cancelled && r.cancel_reason ? `<div style="font-size:10px;color:var(--danger);margin-top:2px;">${esc(r.cancel_reason)}</div>` : ''}
               </td>
             </tr>
           `;

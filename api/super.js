@@ -3,6 +3,7 @@ const bcrypt = require('bcryptjs');
 const { verifySessionToken, revokeUserSessions } = require('../shared/authSession');
 const {
   ensureInvoiceSeriesSchema,
+  ensureInvoiceCancelColumns,
   normalizePartyType,
   normalizeBillingType,
   makeSeriesKey,
@@ -97,6 +98,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       global.__usersCustomMenusMigrated = true;
     }
     await ensureAuditColumnsForTables(sql, 'super', MODULE_AUDIT_TABLES.super);
+    await ensureInvoiceCancelColumns(sql);
 
     if (action && String(action).startsWith('security-')) {
       return await handleSecurityAdminAction(sql, req, res, String(action), user);
@@ -148,8 +150,8 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
         extraSeriesRows
       ] = await Promise.all([
         filterCompany
-          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
-          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate}`,
+          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds}) AND COALESCE(cancelled, false) = false`
+          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND COALESCE(cancelled, false) = false`,
         (filterCompany
           ? sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE (return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
           : sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})`
@@ -184,7 +186,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
               LEFT JOIN users u_mod ON u_mod.id = c.modified_by
               LEFT JOIN (
                 SELECT company_id, SUM(grand_total) as total_sales FROM sales
-                WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
+                WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND COALESCE(cancelled, false) = false GROUP BY company_id
               ) s ON c.id = s.company_id
               LEFT JOIN (
                 SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
@@ -216,7 +218,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
               LEFT JOIN users u_mod ON u_mod.id = c.modified_by
               LEFT JOIN (
                 SELECT company_id, SUM(grand_total) as total_sales FROM sales
-                WHERE sale_date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
+                WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND COALESCE(cancelled, false) = false GROUP BY company_id
               ) s ON c.id = s.company_id
               LEFT JOIN (
                 SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
@@ -245,6 +247,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
             SELECT TO_CHAR(sale_date::date, ${bucketFmt}) as bucket, SUM(grand_total) as sales, 0::numeric as services, 0::numeric as expenses, 0::numeric as purchases
             FROM sales
             WHERE sale_date IS NOT NULL AND sale_date BETWEEN ${startDate} AND ${endDate}
+              AND COALESCE(cancelled, false) = false
               AND (${!filterCompany} OR company_id = ANY(${companyIds}))
             GROUP BY 1
             UNION ALL

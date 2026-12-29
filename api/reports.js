@@ -1,5 +1,5 @@
 const { getSQL } = require("../shared/db");
-const { getCompanyFamilyInfo } = require("../shared/companyFamily");
+const { getCompanyFamilyInfo, ensureInvoiceCancelColumns } = require("../shared/companyFamily");
 const { parsePaginationParams, normalizeSearchQuery, applyPagedSliceFallback } = require("../shared/pagination");
 const { verifySessionToken } = require("../shared/authSession");
 const { isSuperadminUser, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
@@ -31,6 +31,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
       ...MODULE_AUDIT_TABLES.payroll,
       ...MODULE_AUDIT_TABLES.inventory
     ]);
+    await ensureInvoiceCancelColumns(sql);
     reportsBootSchemaDone = true;
   }
   const action = req.query.action || req.body?.action || "auditor-transactions";
@@ -78,7 +79,9 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(s.paid_amount, 0), s.grand_total, 0)::numeric as amount_in,
                      0::numeric as amount_out,
                      COALESCE(NULLIF(s.payment_mode, ''), 'Cash') as payment_mode,
-                     COALESCE(NULLIF(s.payment_status, ''), 'completed') as payment_status,
+                     CASE WHEN COALESCE(inv.cancelled, s.cancelled, false) THEN 'cancelled' ELSE COALESCE(NULLIF(s.payment_status, ''), 'completed') END as payment_status,
+                     COALESCE(inv.cancelled, s.cancelled, false) as is_cancelled,
+                     COALESCE(NULLIF(TRIM(inv.cancel_reason), ''), NULLIF(TRIM(s.cancel_reason), ''), '') as cancel_reason,
                      'Sales Supply' as category_label,
                      COALESCE(s.supply_type, 'Taxable Goods Supply') as description,
                      COALESCE(s.modified_by, s.created_by) as modified_by,
@@ -113,7 +116,9 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
                      COALESCE(NULLIF(s.paid_amount, 0), s.grand_total, 0)::numeric as amount_in,
                      0::numeric as amount_out,
                      COALESCE(NULLIF(s.payment_mode, ''), 'Cash') as payment_mode,
-                     COALESCE(NULLIF(s.payment_status, ''), 'completed') as payment_status,
+                     CASE WHEN COALESCE(inv.cancelled, s.cancelled, false) THEN 'cancelled' ELSE COALESCE(NULLIF(s.payment_status, ''), 'completed') END as payment_status,
+                     COALESCE(inv.cancelled, s.cancelled, false) as is_cancelled,
+                     COALESCE(NULLIF(TRIM(inv.cancel_reason), ''), NULLIF(TRIM(s.cancel_reason), ''), '') as cancel_reason,
                      'Sales Supply' as category_label,
                      COALESCE(s.supply_type, 'Taxable Goods Supply') as description,
                      COALESCE(s.modified_by, s.created_by) as modified_by,
@@ -543,6 +548,9 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
       };
 
       filteredRows.forEach(r => {
+        if (r.is_cancelled || r.payment_status === "cancelled") {
+          return;
+        }
         const inAmt = parseFloat(r.amount_in || 0);
         const outAmt = parseFloat(r.amount_out || 0);
         const taxAmt = parseFloat(r.tax_amount || 0);
@@ -865,6 +873,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
             LEFT JOIN companies c ON s.company_id = c.id
             LEFT JOIN customers cust ON s.customer_id = cust.id
             WHERE s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
+              AND COALESCE(s.cancelled, false) = false
             ORDER BY s.sale_date DESC
           `;
         } else {
@@ -881,6 +890,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
             LEFT JOIN companies c ON s.company_id = c.id
             LEFT JOIN customers cust ON s.customer_id = cust.id
             WHERE s.company_id = ${targetCompId} AND s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
+              AND COALESCE(s.cancelled, false) = false
             ORDER BY s.sale_date DESC
           `;
         }
@@ -901,6 +911,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
             LEFT JOIN products p ON si.product_id = p.id
             LEFT JOIN product_categories c ON p.category_id = c.id
             WHERE s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
+              AND COALESCE(s.cancelled, false) = false
           `;
         } else {
           itemRows = await sql`
@@ -913,6 +924,7 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
             LEFT JOIN products p ON si.product_id = p.id
             LEFT JOIN product_categories c ON p.category_id = c.id
             WHERE s.company_id = ${targetCompId} AND s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
+              AND COALESCE(s.cancelled, false) = false
           `;
         }
       } catch (e) {
@@ -1063,6 +1075,8 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
             LEFT JOIN customers cust ON s.customer_id = cust.id
             LEFT JOIN dealers v ON s.dealer_id = v.id
             WHERE s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
+              AND COALESCE(s.cancelled, false) = false
+              AND COALESCE(inv.cancelled, false) = false
             ORDER BY s.sale_date ASC
           `;
         } else {
@@ -1081,6 +1095,8 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
             LEFT JOIN dealers v ON s.dealer_id = v.id
             WHERE (s.company_id = ${targetCompId} OR s.company_id IN (SELECT id FROM companies WHERE parent_company_id = ${targetCompId}))
               AND s.sale_date::date BETWEEN ${startDate}::date AND ${endDate}::date
+              AND COALESCE(s.cancelled, false) = false
+              AND COALESCE(inv.cancelled, false) = false
             ORDER BY s.sale_date ASC
           `;
         }

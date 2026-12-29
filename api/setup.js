@@ -913,6 +913,23 @@ module.exports = withRequestMonitor("setup", async function handler(req, res) {
     await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS party_type VARCHAR(50);`;
     await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS billing_type VARCHAR(80);`;
     await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_manual_number BOOLEAN DEFAULT false;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'generated';`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled BOOLEAN DEFAULT false;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancel_reason TEXT;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_by INT;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(255);`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS inventory_restored BOOLEAN DEFAULT false;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS inventory_restored_at TIMESTAMP;`;
+    await sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS inventory_restored_summary_json TEXT;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled BOOLEAN DEFAULT false;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active';`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancel_reason TEXT;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_by INT;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(255);`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS inventory_restored BOOLEAN DEFAULT false;`;
+    await sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS inventory_restored_at TIMESTAMP;`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS delivery_challans (

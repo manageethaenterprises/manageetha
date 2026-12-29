@@ -103,6 +103,93 @@ async function attachSaleItemsSummary(sql, rows, idField = 'id') {
   return rows;
 }
 
+/**
+ * Compute unique per-product_id (SKU) quantities remaining to restore for a sale,
+ * subtracting any quantities already returned via sales_returns or already restored
+ * by a prior invoice cancellation transaction so stock is never duplicated or missed.
+ */
+async function computePendingRestoreItemsForSale(sql, saleId, invId = null, fallbackCompId = null) {
+  if (!saleId) {
+    return { itemsToRestore: [], nonInventoryItems: [] };
+  }
+  const [rawItems, priorReturns, priorCancelTxs] = await Promise.all([
+    sql`
+      SELECT si.id as sale_item_id, si.product_id, si.quantity, si.description, si.serial_number,
+             p.id as prod_exists_id, p.sku, p.name as product_name, p.company_id as prod_company_id,
+             COALESCE(p.current_stock, 0)::int as current_stock
+      FROM sale_items si
+      LEFT JOIN products p ON si.product_id = p.id
+      WHERE si.sale_id = ${saleId}
+      ORDER BY si.id ASC
+    `,
+    sql`
+      SELECT product_id, COALESCE(SUM(quantity_returned), 0)::int as returned_qty
+      FROM sales_returns
+      WHERE sale_id = ${saleId} AND product_id IS NOT NULL
+      GROUP BY product_id
+    `.catch(() => []),
+    invId
+      ? sql`
+          SELECT product_id, COALESCE(SUM(quantity), 0)::int as restored_qty
+          FROM inventory_transactions
+          WHERE reference_type = 'invoice_cancel' AND reference_id = ${invId} AND product_id IS NOT NULL
+          GROUP BY product_id
+        `.catch(() => [])
+      : Promise.resolve([])
+  ]);
+
+  const returnedMap = new Map((priorReturns || []).map(r => [parseInt(r.product_id, 10), parseInt(r.returned_qty, 10) || 0]));
+  const txRestoredMap = new Map((priorCancelTxs || []).map(r => [parseInt(r.product_id, 10), parseInt(r.restored_qty, 10) || 0]));
+
+  const skuMap = new Map();
+  const nonInventoryItems = [];
+
+  for (const it of rawItems) {
+    const pid = toSafeInt(it.product_id);
+    const qty = Math.max(0, parseInt(it.quantity, 10) || 0);
+    if (!pid || !it.prod_exists_id || qty <= 0) {
+      nonInventoryItems.push({
+        sale_item_id: it.sale_item_id,
+        product_id: pid || null,
+        description: it.description || it.product_name || "Custom / Non-Inventory Item",
+        quantity: qty,
+        reason: !pid ? "Custom non-inventory item (stock not deducted at billing)" : (!it.prod_exists_id ? "Product record no longer exists" : "Zero quantity")
+      });
+      continue;
+    }
+    if (!skuMap.has(pid)) {
+      skuMap.set(pid, {
+        product_id: pid,
+        sku: (it.sku && String(it.sku).trim()) ? String(it.sku).trim() : `SKU-${pid}`,
+        name: it.product_name || it.description || `Product #${pid}`,
+        prod_company_id: toSafeInt(it.prod_company_id) || fallbackCompId || null,
+        prev_stock: parseInt(it.current_stock, 10) || 0,
+        sold_qty: 0,
+        serials: []
+      });
+    }
+    const entry = skuMap.get(pid);
+    entry.sold_qty += qty;
+    const sn = it.serial_number ? String(it.serial_number).trim() : "";
+    if (sn && !entry.serials.includes(sn)) entry.serials.push(sn);
+  }
+
+  const itemsToRestore = [];
+  for (const [pid, entry] of skuMap.entries()) {
+    const alreadyReturnedQty = returnedMap.get(pid) || 0;
+    const alreadyTxRestoredQty = txRestoredMap.get(pid) || 0;
+    const netRestoreQty = Math.max(0, entry.sold_qty - alreadyReturnedQty - alreadyTxRestoredQty);
+    itemsToRestore.push({
+      ...entry,
+      already_returned_qty: alreadyReturnedQty,
+      already_tx_restored_qty: alreadyTxRestoredQty,
+      restored_qty: netRestoreQty
+    });
+  }
+
+  return { itemsToRestore, nonInventoryItems };
+}
+
 async function recordSalePaymentSafely(sql, payRow) {
   const {
     compId, saleId, invDateVal, paymentMode, bankSubType,
@@ -201,6 +288,7 @@ async function recordSalePaymentSafely(sql, payRow) {
 const { getSQL, requestMetricsStorage } = require("../shared/db");
 const {
   ensureInvoiceSeriesSchema,
+  ensureInvoiceCancelColumns,
   normalizePartyType,
   normalizeBillingType,
   makeSeriesKey,
@@ -313,6 +401,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       } catch (_) {}
     }
     await ensureAuditColumnsForTables(sql, "sales", MODULE_AUDIT_TABLES.sales);
+    await ensureInvoiceCancelColumns(sql);
     salesBootSchemaDone = true;
   }
 
@@ -747,6 +836,12 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const rowsPromise = sql`
         SELECT s.*, cust.name as customer_name_ref, COALESCE(s.customer_name, cust.name, 'Counter Customer') as customer_name,
                COALESCE(s.cell_phone, cust.phone, '') as customer_phone,
+               COALESCE(inv.cancelled, s.cancelled, false) as is_cancelled,
+               COALESCE(NULLIF(TRIM(inv.cancel_reason), ''), NULLIF(TRIM(s.cancel_reason), ''), '') as cancel_reason,
+               COALESCE(inv.cancelled_at, s.cancelled_at) as cancelled_at,
+               COALESCE(NULLIF(TRIM(inv.cancelled_by_name), ''), NULLIF(TRIM(s.cancelled_by_name), ''), '') as cancelled_by_name,
+               COALESCE(inv.inventory_restored, s.inventory_restored, false) as inventory_restored,
+               inv.invoice_number as inv_invoice_number,
                c.name as company_name,
                c.gstin as company_gstin, c.hsn_code as company_hsn,
                c.address as company_address, c.city as company_city, c.state as company_state,
@@ -755,6 +850,7 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                c.bank_name, c.bank_account, c.bank_ifsc, c.bank_branch,
                u_mod.username as modified_by_username
         FROM sales s
+        LEFT JOIN invoices inv ON inv.sale_id = s.id
         LEFT JOIN customers cust ON s.customer_id = cust.id
         LEFT JOIN companies c ON s.company_id = c.id
         LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
@@ -851,6 +947,16 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                inv.destination as inv_destination,
                inv.delivery_note as inv_delivery_note,
                inv.delivery_note_date as inv_delivery_note_date,
+               inv.id as invoice_id,
+               inv.invoice_number as inv_invoice_number,
+               inv.invoice_date as inv_invoice_date,
+               inv.cancelled as inv_cancelled,
+               inv.cancel_reason as inv_cancel_reason,
+               inv.cancelled_at as inv_cancelled_at,
+               inv.cancelled_by_name as inv_cancelled_by_name,
+               inv.inventory_restored as inv_inventory_restored,
+               inv.inventory_restored_at as inv_inventory_restored_at,
+               inv.inventory_restored_summary_json as inv_inventory_restored_summary_json,
                u_mod.username as modified_by_username
         FROM sales s
         LEFT JOIN companies c ON s.company_id = c.id
@@ -867,9 +973,19 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       }
       hydrateActorUsernames(sale);
       syncDispatchFieldsOnRow(sale[0]);
+      sale[0].is_cancelled = Boolean(sale[0].inv_cancelled || sale[0].cancelled);
+      sale[0].cancelled = sale[0].is_cancelled;
+      sale[0].cancel_reason = sale[0].inv_cancel_reason || sale[0].cancel_reason || "";
+      sale[0].cancelled_at = sale[0].inv_cancelled_at || sale[0].cancelled_at || null;
+      sale[0].cancelled_by_name = sale[0].inv_cancelled_by_name || sale[0].cancelled_by_name || "";
+      sale[0].inventory_restored = Boolean(sale[0].inv_inventory_restored || sale[0].inventory_restored);
+      sale[0].inventory_restored_at = sale[0].inv_inventory_restored_at || sale[0].inventory_restored_at || null;
+      sale[0].inventory_restored_summary_json = sale[0].inv_inventory_restored_summary_json || null;
+      if (sale[0].inv_invoice_number && !sale[0].invoice_number) sale[0].invoice_number = sale[0].inv_invoice_number;
+      if (sale[0].inv_invoice_date && !sale[0].invoice_date) sale[0].invoice_date = sale[0].inv_invoice_date;
 
       const items = await sql`
-        SELECT si.*, p.name as product_name, p.brand, p.model, p.hsn_sac
+        SELECT si.*, p.name as product_name, p.brand, p.model, p.hsn_sac, p.sku
         FROM sale_items si
         LEFT JOIN products p ON si.product_id = p.id
         WHERE si.sale_id = ${parseInt(saleId)}
@@ -2020,6 +2136,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       if (saleArr.length === 0) return res.status(404).json({ error: "Sale not found" });
 
       const sale = saleArr[0];
+      if (sale.cancelled === true || String(sale.status || '').toLowerCase() === 'cancelled') {
+        return res.status(400).json({ error: "Cannot record payment: This invoice / sale has been cancelled." });
+      }
+      const linkedCancelledInv = await sql`
+        SELECT id FROM invoices WHERE sale_id = ${sale.id} AND COALESCE(cancelled, false) = true LIMIT 1
+      `.catch(() => []);
+      if (linkedCancelledInv.length > 0) {
+        return res.status(400).json({ error: "Cannot record payment: Linked Tax Invoice has been cancelled." });
+      }
       if (!(await canUserEditCompanyRecord(sql, user, sale.company_id))) {
         return res.status(403).json({ error: "Access denied. Cannot record payment for another company's sale." });
       }
@@ -2416,6 +2541,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       if (sRows.length === 0) return res.status(404).json({ error: "Sale / Delivery Challan not found" });
 
       const sale = sRows[0];
+      if (sale.cancelled === true || String(sale.status || '').toLowerCase() === 'cancelled') {
+        return res.status(400).json({ error: "Cannot raise Tax Invoice: This order / sale has been cancelled." });
+      }
       const compId = sale.company_id;
 
       // Update item serial / chassis numbers in sale_items if provided
@@ -2741,6 +2869,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       if (sRows.length === 0) return res.status(404).json({ error: "Order / Sale not found" });
 
       const sale = sRows[0];
+      if (sale.cancelled === true || String(sale.status || '').toLowerCase() === 'cancelled') {
+        return res.status(400).json({ error: "Cannot issue Delivery Challan: This order / sale has been cancelled." });
+      }
+      const linkedCancelledInvDc = await sql`
+        SELECT id FROM invoices WHERE sale_id = ${sale.id} AND COALESCE(cancelled, false) = true LIMIT 1
+      `.catch(() => []);
+      if (linkedCancelledInvDc.length > 0) {
+        return res.status(400).json({ error: "Cannot issue Delivery Challan: Linked Tax Invoice has been cancelled." });
+      }
       const compId = sale.company_id;
 
       // Permission guard:
@@ -2932,6 +3069,12 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
 
         const rowsPromise = sql`
           SELECT i.*, s.challan_number, s.paid_amount, s.pending_amount, s.payment_status, s.payment_mode, s.is_custom, s.custom_type,
+                 COALESCE(i.cancelled, s.cancelled, false) as is_cancelled,
+                 COALESCE(NULLIF(TRIM(i.cancel_reason), ''), NULLIF(TRIM(s.cancel_reason), ''), '') as cancel_reason,
+                 COALESCE(i.cancelled_at, s.cancelled_at) as cancelled_at,
+                 COALESCE(NULLIF(TRIM(i.cancelled_by_name), ''), NULLIF(TRIM(s.cancelled_by_name), ''), '') as cancelled_by_name,
+                 COALESCE(i.inventory_restored, s.inventory_restored, false) as inventory_restored,
+                 COALESCE(i.inventory_restored_at, s.inventory_restored_at) as inventory_restored_at,
                  COALESCE(i.party_type, s.party_type, 'customer') as party_type,
                  COALESCE(i.billing_type, s.supply_type, 'Direct Sale') as billing_type,
                  s.supply_type, s.terms_conditions, s.custom_meta_json,
@@ -3248,6 +3391,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const invRows = await sql`SELECT * FROM invoices WHERE id = ${invId}`;
       if (invRows.length === 0) return res.status(404).json({ error: "Invoice not found" });
       const currentInv = invRows[0];
+      if (currentInv.cancelled === true || String(currentInv.status || '').toLowerCase() === 'cancelled') {
+        return res.status(400).json({ error: "Cancelled invoice cannot be edited." });
+      }
       const compId = currentInv.company_id;
       const saleId = currentInv.sale_id;
 
@@ -3550,6 +3696,9 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const sRows = await sql`SELECT * FROM sales WHERE id = ${targetSaleId}`;
       if (sRows.length === 0) return res.status(404).json({ error: "Delivery Challan not found" });
       const currentSale = sRows[0];
+      if (currentSale.cancelled === true || String(currentSale.status || '').toLowerCase() === 'cancelled') {
+        return res.status(400).json({ error: "Cancelled Delivery Challan cannot be edited." });
+      }
       const compId = currentSale.company_id;
 
       if (!(await canUserEditCompanyRecord(sql, user, compId))) {
@@ -3753,6 +3902,319 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       });
     }
 
+    // ═══════════════ CANCEL INVOICE (KEEP INVOICE, MARK CANCELLED, ADJUST INVENTORY ONCE PER SKU) ═══════════════
+    else if (action === "cancel-invoice") {
+      await ensureInvoiceCancelColumns(sql);
+
+      const invId = parseInt(req.body?.invoice_id || req.body?.id || req.query.id, 10);
+      if (!invId || isNaN(invId)) {
+        return res.status(400).json({ error: "Valid Invoice ID is required." });
+      }
+
+      const rawReason = req.body?.cancel_reason ?? req.body?.reason ?? req.body?.description ?? "";
+      const cleanReason = String(rawReason || "").trim().slice(0, 2000);
+      if (!cleanReason) {
+        return res.status(400).json({ error: "Cancellation description / reason is required." });
+      }
+
+      const invRows = await sql`SELECT * FROM invoices WHERE id = ${invId} LIMIT 1`;
+      if (invRows.length === 0) {
+        return res.status(404).json({ error: "Invoice not found." });
+      }
+      const invObj = invRows[0];
+      const compId = invObj.company_id;
+      const saleId = invObj.sale_id ? parseInt(invObj.sale_id, 10) : null;
+
+      if (!(await canUserEditCompanyRecord(sql, user, compId))) {
+        return res.status(403).json({ error: "Access denied: you cannot cancel invoices from another company." });
+      }
+
+      if (invObj.cancelled === true || invObj.inventory_restored === true || String(invObj.status || "").toLowerCase() === "cancelled") {
+        return res.status(400).json({
+          error: `Invoice #${invObj.invoice_number || invId} is already marked Cancelled and inventory has already been adjusted.`
+        });
+      }
+
+      let saleObj = null;
+      if (saleId) {
+        const sRows = await sql`SELECT * FROM sales WHERE id = ${saleId} LIMIT 1`;
+        if (sRows.length > 0) {
+          saleObj = sRows[0];
+          if (saleObj.cancelled === true || saleObj.inventory_restored === true || String(saleObj.status || "").toLowerCase() === "cancelled") {
+            return res.status(400).json({
+              error: `Linked sale / DC for Invoice #${invObj.invoice_number || invId} is already marked Cancelled and inventory has already been restored.`
+            });
+          }
+        }
+      }
+
+      const { itemsToRestore, nonInventoryItems } = await computePendingRestoreItemsForSale(sql, saleId, invId, compId);
+      const activeRestoreItems = itemsToRestore.filter(it => it.restored_qty > 0);
+
+      const invNoLabel = invObj.invoice_number || `INV-${invId}`;
+      const dcNoLabel = saleObj?.challan_number && String(saleObj.challan_number).trim() && String(saleObj.challan_number).toLowerCase() !== "null"
+        ? String(saleObj.challan_number).trim()
+        : null;
+
+      const restoreProdIds = activeRestoreItems.map(it => it.product_id);
+      const restoreQtys = activeRestoreItems.map(it => it.restored_qty);
+      const restoreSerialsJson = activeRestoreItems.map(it => (it.serials.length > 0 ? JSON.stringify(it.serials) : null));
+      const restoreNotes = activeRestoreItems.map(it =>
+        `Invoice #${invNoLabel}${dcNoLabel ? ` / DC #${dcNoLabel}` : ""} Cancelled (+${it.restored_qty} ${it.sku}) — Reason: ${cleanReason}`.slice(0, 500)
+      );
+
+      const plannedSummary = itemsToRestore.map(it => ({
+        product_id: it.product_id,
+        sku: it.sku,
+        name: it.name,
+        sold_qty: it.sold_qty,
+        already_returned_qty: it.already_returned_qty,
+        restored_qty: it.restored_qty,
+        prev_stock: it.prev_stock,
+        new_stock: it.prev_stock + it.restored_qty,
+        serial_numbers: it.serials
+      }));
+      const summaryJson = JSON.stringify(plannedSummary);
+
+      const actorDisplay = formatActorDisplayName(user);
+      const actorId = user?.id ? parseInt(user.id, 10) || null : null;
+
+      // Single-statement atomic PostgreSQL CTE: prevents race conditions, duplicate SKU restocks, or partial writes
+      let cteRes;
+      if (restoreProdIds.length > 0) {
+        cteRes = await sql`
+          WITH claimed_inv AS (
+            UPDATE invoices SET
+              cancelled = true,
+              status = 'cancelled',
+              cancel_reason = ${cleanReason},
+              cancelled_at = NOW(),
+              cancelled_by = ${actorId},
+              cancelled_by_name = ${actorDisplay},
+              inventory_restored = true,
+              inventory_restored_at = NOW(),
+              inventory_restored_summary_json = ${summaryJson},
+              modified_by = ${actorId},
+              modified_by_name = ${actorDisplay},
+              modified_at = NOW()
+            WHERE id = ${invId}
+              AND COALESCE(cancelled, false) = false
+              AND COALESCE(inventory_restored, false) = false
+            RETURNING id, sale_id, company_id, invoice_number
+          ),
+          upd_sale AS (
+            UPDATE sales s SET
+              cancelled = true,
+              status = 'cancelled',
+              cancel_reason = ${cleanReason},
+              cancelled_at = NOW(),
+              cancelled_by = ${actorId},
+              cancelled_by_name = ${actorDisplay},
+              inventory_restored = true,
+              inventory_restored_at = NOW(),
+              modified_by = ${actorId},
+              modified_by_name = ${actorDisplay},
+              modified_at = NOW()
+            FROM claimed_inv ci
+            WHERE ci.sale_id IS NOT NULL AND s.id = ci.sale_id
+            RETURNING s.id
+          ),
+          upd_dc AS (
+            UPDATE delivery_challans dc SET
+              status = 'cancelled',
+              cancelled_reason = ${cleanReason}
+            FROM claimed_inv ci
+            WHERE dc.invoice_id = ci.id OR (ci.sale_id IS NOT NULL AND dc.sale_id = ci.sale_id)
+            RETURNING dc.id
+          ),
+          upd_products AS (
+            UPDATE products p SET
+              current_stock = COALESCE(p.current_stock, 0) + v.qty
+            FROM claimed_inv ci,
+                 unnest(${restoreProdIds}::int[], ${restoreQtys}::int[]) AS v(id, qty)
+            WHERE p.id = v.id
+              AND v.qty > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM inventory_transactions it
+                WHERE it.reference_type = 'invoice_cancel'
+                  AND it.reference_id = ci.id
+                  AND it.product_id = v.id
+              )
+            RETURNING p.id, p.sku, p.name, p.company_id, p.current_stock
+          ),
+          ins_tx AS (
+            INSERT INTO inventory_transactions (
+              company_id, product_id, transaction_type, quantity,
+              reference_type, reference_id, serial_numbers_json, performed_by, notes
+            )
+            SELECT
+              COALESCE(up.company_id, ci.company_id),
+              up.id,
+              'in',
+              v.qty,
+              'invoice_cancel',
+              ci.id,
+              v.serials_json,
+              ${actorId},
+              v.note
+            FROM claimed_inv ci
+            JOIN unnest(${restoreProdIds}::int[], ${restoreQtys}::int[], ${restoreSerialsJson}::text[], ${restoreNotes}::text[]) AS v(id, qty, serials_json, note) ON true
+            JOIN upd_products up ON up.id = v.id
+            WHERE NOT EXISTS (
+              SELECT 1 FROM inventory_transactions it
+              WHERE it.reference_type = 'invoice_cancel'
+                AND it.reference_id = ci.id
+                AND it.product_id = up.id
+            )
+            RETURNING id, product_id
+          )
+          SELECT
+            (SELECT id FROM claimed_inv) AS claimed_invoice_id,
+            COALESCE((SELECT json_agg(row_to_json(up)) FROM upd_products up), '[]'::json) AS updated_products_json,
+            (SELECT COUNT(*)::int FROM ins_tx) AS tx_count
+        `;
+      } else {
+        cteRes = await sql`
+          WITH claimed_inv AS (
+            UPDATE invoices SET
+              cancelled = true,
+              status = 'cancelled',
+              cancel_reason = ${cleanReason},
+              cancelled_at = NOW(),
+              cancelled_by = ${actorId},
+              cancelled_by_name = ${actorDisplay},
+              inventory_restored = true,
+              inventory_restored_at = NOW(),
+              inventory_restored_summary_json = ${summaryJson},
+              modified_by = ${actorId},
+              modified_by_name = ${actorDisplay},
+              modified_at = NOW()
+            WHERE id = ${invId}
+              AND COALESCE(cancelled, false) = false
+              AND COALESCE(inventory_restored, false) = false
+            RETURNING id, sale_id, company_id, invoice_number
+          ),
+          upd_sale AS (
+            UPDATE sales s SET
+              cancelled = true,
+              status = 'cancelled',
+              cancel_reason = ${cleanReason},
+              cancelled_at = NOW(),
+              cancelled_by = ${actorId},
+              cancelled_by_name = ${actorDisplay},
+              inventory_restored = true,
+              inventory_restored_at = NOW(),
+              modified_by = ${actorId},
+              modified_by_name = ${actorDisplay},
+              modified_at = NOW()
+            FROM claimed_inv ci
+            WHERE ci.sale_id IS NOT NULL AND s.id = ci.sale_id
+            RETURNING s.id
+          ),
+          upd_dc AS (
+            UPDATE delivery_challans dc SET
+              status = 'cancelled',
+              cancelled_reason = ${cleanReason}
+            FROM claimed_inv ci
+            WHERE dc.invoice_id = ci.id OR (ci.sale_id IS NOT NULL AND dc.sale_id = ci.sale_id)
+            RETURNING dc.id
+          )
+          SELECT
+            (SELECT id FROM claimed_inv) AS claimed_invoice_id,
+            '[]'::json AS updated_products_json,
+            0::int AS tx_count
+        `;
+      }
+
+      const rowRes = cteRes[0] || {};
+      if (!rowRes.claimed_invoice_id) {
+        return res.status(400).json({
+          error: `Invoice #${invNoLabel} has already been cancelled and inventory has already been adjusted.`
+        });
+      }
+
+      let updatedProducts = [];
+      try {
+        updatedProducts = typeof rowRes.updated_products_json === "string"
+          ? JSON.parse(rowRes.updated_products_json)
+          : (rowRes.updated_products_json || []);
+      } catch (_) {}
+      const updatedStockByPid = new Map(updatedProducts.map(up => [parseInt(up.id, 10), up]));
+
+      const finalRestoredItems = plannedSummary.map(it => {
+        const up = updatedStockByPid.get(it.product_id);
+        return {
+          ...it,
+          new_stock: up ? parseInt(up.current_stock, 10) : it.new_stock
+        };
+      });
+
+      let companyName = "";
+      try {
+        const cRows = await sql`SELECT name FROM companies WHERE id = ${compId} LIMIT 1`;
+        companyName = cRows[0]?.name || "";
+      } catch (_) {}
+
+      const skuSummaryTxt = activeRestoreItems.length > 0
+        ? activeRestoreItems.map(it => `${it.sku} (+${it.restored_qty})`).join(", ")
+        : "No physical SKU stock adjustment needed";
+
+      const store = (requestMetricsStorage && typeof requestMetricsStorage.getStore === "function")
+        ? requestMetricsStorage.getStore()
+        : null;
+      await recordSalesDocumentModification(sql, store, {
+        docType: dcNoLabel ? `Tax Invoice & DC #${dcNoLabel}` : "Tax Invoice",
+        actionName: "cancel-invoice",
+        docNumber: invNoLabel,
+        recordId: invId,
+        saleId,
+        entityTable: "invoices",
+        companyId: compId,
+        companyName,
+        user,
+        req,
+        changes: [
+          { field: "cancelled", label: "Invoice & DC Status", oldValue: "Active", newValue: "Cancelled (Inventory Added)" },
+          { field: "cancel_reason", label: "Cancellation Reason", oldValue: "—", newValue: cleanReason },
+          { field: "inventory_restored", label: "SKU Stock Added Back", oldValue: "—", newValue: skuSummaryTxt }
+        ],
+        oldSnapshot: { cancelled: false, status: invObj.status || "generated", invoice_number: invNoLabel, challan_number: dcNoLabel },
+        newSnapshot: { cancelled: true, status: "cancelled", cancel_reason: cleanReason, restored_items: finalRestoredItems }
+      });
+
+      await safeEmitNotification(sql, {
+        companyId: compId,
+        companyName: companyName || null,
+        roles: ["storeadmin", "sales", "inventory", "accountant"],
+        includeSuperadmins: true,
+        excludeActor: true,
+        actorUser: user,
+        priority: "high",
+        module: "sales",
+        category: "invoice_cancelled",
+        icon: "❌",
+        title: `Invoice #${invNoLabel}${dcNoLabel ? ` & DC #${dcNoLabel}` : ""} Cancelled`,
+        message: `Cancelled by ${actorDisplay}. Inventory restored: ${skuSummaryTxt}. Reason: ${cleanReason}`,
+        targetRoute: "sales_invoices",
+        referenceType: "invoices",
+        referenceId: invId
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: `Invoice #${invNoLabel}${dcNoLabel ? ` & DC #${dcNoLabel}` : ""} marked as Cancelled and inventory adjusted (${skuSummaryTxt})!`,
+        invoice_id: invId,
+        sale_id: saleId,
+        invoice_number: invNoLabel,
+        challan_number: dcNoLabel,
+        cancel_reason: cleanReason,
+        cancelled_by_name: actorDisplay,
+        restored_items: finalRestoredItems,
+        non_inventory_items: nonInventoryItems,
+        tx_count: rowRes.tx_count || 0
+      });
+    }
+
     // ═══════════════ DELETE INVOICE (SUPERADMIN ONLY) ═══════════════
     else if (action === "delete-invoice") {
       if (user.role !== "superadmin") {
@@ -3769,14 +4231,23 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const saleId = invObj.sale_id;
       const seriesFilter = invObj.series_key || null;
 
-      // Restore inventory stock for sale items if linked to a sale
+      // Restore inventory stock for sale items ONLY if not already restored via cancellation / returns
       if (saleId) {
-        const saleItems = await sql`SELECT product_id, quantity FROM sale_items WHERE sale_id = ${saleId}`;
-        for (const item of saleItems) {
-          if (item.product_id && !isNaN(parseInt(item.product_id))) {
+        const sRowsDel = await sql`SELECT cancelled, inventory_restored FROM sales WHERE id = ${saleId} LIMIT 1`;
+        const alreadyRestored = Boolean(
+          invObj.cancelled || invObj.inventory_restored ||
+          sRowsDel[0]?.cancelled || sRowsDel[0]?.inventory_restored
+        );
+        if (!alreadyRestored) {
+          const { itemsToRestore } = await computePendingRestoreItemsForSale(sql, saleId, invId, compId);
+          const dedIds = itemsToRestore.filter(x => x.restored_qty > 0).map(x => x.product_id);
+          const dedQtys = itemsToRestore.filter(x => x.restored_qty > 0).map(x => x.restored_qty);
+          if (dedIds.length > 0) {
             await sql`
-              UPDATE products SET current_stock = current_stock + ${parseInt(item.quantity || 0)}
-              WHERE id = ${parseInt(item.product_id)}
+              UPDATE products AS p SET
+                current_stock = COALESCE(p.current_stock, 0) + v.qty
+              FROM unnest(${dedIds}::int[], ${dedQtys}::int[]) AS v(id, qty)
+              WHERE p.id = v.id
             `;
           }
         }
@@ -3820,13 +4291,24 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const saleRows = await sql`SELECT * FROM sales WHERE id = ${saleId}`;
       if (saleRows.length === 0) return res.status(404).json({ error: "Delivery Challan not found" });
 
-      // Restore inventory stock for sale items
-      const saleItems = await sql`SELECT product_id, quantity FROM sale_items WHERE sale_id = ${saleId}`;
-      for (const item of saleItems) {
-        if (item.product_id && !isNaN(parseInt(item.product_id))) {
+      const saleDelObj = saleRows[0];
+      const linkedInvDel = await sql`SELECT id, cancelled, inventory_restored FROM invoices WHERE sale_id = ${saleId} LIMIT 1`.catch(() => []);
+      const alreadyRestored = Boolean(
+        saleDelObj.cancelled || saleDelObj.inventory_restored ||
+        linkedInvDel[0]?.cancelled || linkedInvDel[0]?.inventory_restored
+      );
+
+      // Restore inventory stock for sale items ONLY if not already restored via cancellation / returns
+      if (!alreadyRestored) {
+        const { itemsToRestore } = await computePendingRestoreItemsForSale(sql, saleId, linkedInvDel[0]?.id || null, saleDelObj.company_id);
+        const dedIds = itemsToRestore.filter(x => x.restored_qty > 0).map(x => x.product_id);
+        const dedQtys = itemsToRestore.filter(x => x.restored_qty > 0).map(x => x.restored_qty);
+        if (dedIds.length > 0) {
           await sql`
-            UPDATE products SET current_stock = current_stock + ${parseInt(item.quantity || 0)}
-            WHERE id = ${parseInt(item.product_id)}
+            UPDATE products AS p SET
+              current_stock = COALESCE(p.current_stock, 0) + v.qty
+            FROM unnest(${dedIds}::int[], ${dedQtys}::int[]) AS v(id, qty)
+            WHERE p.id = v.id
           `;
         }
       }
@@ -4026,6 +4508,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           LEFT JOIN products p ON si.product_id = p.id
           WHERE (${useAll} OR s.company_id = ${cId})
             AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
+            AND COALESCE(s.cancelled, false) = false
+            AND COALESCE(inv.cancelled, false) = false
             AND (
               ${pattern === null}
               OR s.challan_number ILIKE ${pattern}
@@ -4074,6 +4558,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
              )
         WHERE (${useAll} OR s.company_id = ${cId})
           AND (s.is_custom IS NOT TRUE OR s.is_custom = false)
+          AND COALESCE(s.cancelled, false) = false
+          AND COALESCE(inv.cancelled, false) = false
           AND (
             ${pattern === null}
             OR s.challan_number ILIKE ${pattern}
@@ -4143,6 +4629,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
       const sRows = await sql`SELECT * FROM sales WHERE id = ${saleId}`;
       if (sRows.length === 0) return res.status(404).json({ error: "Sale record not found" });
       const saleObj = sRows[0];
+      if (saleObj.cancelled === true || String(saleObj.status || "").toLowerCase() === "cancelled") {
+        return res.status(400).json({ error: "Cannot process sales return: This invoice / sale has already been cancelled and inventory has already been restored." });
+      }
+      const cancelledInvForReturn = await sql`
+        SELECT id FROM invoices WHERE sale_id = ${saleId} AND COALESCE(cancelled, false) = true LIMIT 1
+      `.catch(() => []);
+      if (cancelledInvForReturn.length > 0) {
+        return res.status(400).json({ error: "Cannot process sales return: Linked Tax Invoice has already been cancelled and inventory restored." });
+      }
       if (!(await canUserEditCompanyRecord(sql, user, saleObj.company_id))) {
         return res.status(403).json({ error: "Access denied. Cannot process return for another company's sale." });
       }

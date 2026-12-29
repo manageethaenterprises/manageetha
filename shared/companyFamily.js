@@ -199,6 +199,40 @@ function getIndianFinancialYear(dateVal) {
 
 // ── Party Type & Billing Type Normalizers ──
 let _seriesSchemaPromise = null;
+let _cancelSchemaPromise = null;
+
+async function ensureInvoiceCancelColumns(sql) {
+  if (_cancelSchemaPromise) return _cancelSchemaPromise;
+  _cancelSchemaPromise = (async () => {
+    try {
+      await Promise.all([
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled BOOLEAN DEFAULT false;`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'generated';`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancel_reason TEXT;`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_by INT;`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(255);`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS inventory_restored BOOLEAN DEFAULT false;`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS inventory_restored_at TIMESTAMP;`,
+        sql`ALTER TABLE invoices ADD COLUMN IF NOT EXISTS inventory_restored_summary_json TEXT;`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled BOOLEAN DEFAULT false;`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active';`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancel_reason TEXT;`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_by INT;`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(255);`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS inventory_restored BOOLEAN DEFAULT false;`,
+        sql`ALTER TABLE sales ADD COLUMN IF NOT EXISTS inventory_restored_at TIMESTAMP;`,
+        sql`ALTER TABLE delivery_challans ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'active';`,
+        sql`ALTER TABLE delivery_challans ADD COLUMN IF NOT EXISTS cancelled_reason TEXT;`
+      ]);
+    } catch (err) {
+      _cancelSchemaPromise = null;
+      console.warn("ensureInvoiceCancelColumns warning:", err.message);
+    }
+  })();
+  return _cancelSchemaPromise;
+}
 
 async function ensureInvoiceSeriesSchema(sql) {
   if (_seriesSchemaPromise) return _seriesSchemaPromise;
@@ -1397,6 +1431,7 @@ async function getNextFamilyWarrantyReplacementNumber(sql, compId) {
 
 module.exports = {
   ensureInvoiceSeriesSchema,
+  ensureInvoiceCancelColumns,
   normalizePartyType,
   normalizeBillingType,
   makeSeriesKey,

@@ -831,6 +831,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
     else if (action === "list") {
       const pg = parsePaginationParams(req, 10);
       const searchPat = buildSafeIlikePattern(req);
+      const rawCancelStatus = String(req.query.cancel_status || req.query.invoice_status || 'all').trim().toLowerCase();
+      const cancelStatus = ['cancelled', 'active'].includes(rawCancelStatus) ? rawCancelStatus : 'all';
       const cId = isAll ? null : toSafeInt(compQuery);
 
       const rowsPromise = sql`
@@ -855,6 +857,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         LEFT JOIN companies c ON s.company_id = c.id
         LEFT JOIN users u_mod ON u_mod.id = COALESCE(s.modified_by, s.created_by)
         WHERE (${isAll} OR s.company_id = ${cId})
+          AND (
+            ${cancelStatus === 'all'}
+            OR (${cancelStatus === 'cancelled'} AND (COALESCE(inv.cancelled, false) = true OR COALESCE(s.cancelled, false) = true OR LOWER(COALESCE(inv.status, '')) = 'cancelled' OR LOWER(COALESCE(s.status, '')) = 'cancelled'))
+            OR (${cancelStatus === 'active'} AND COALESCE(inv.cancelled, false) = false AND COALESCE(s.cancelled, false) = false AND LOWER(COALESCE(inv.status, '')) != 'cancelled' AND LOWER(COALESCE(s.status, '')) != 'cancelled')
+          )
           AND (
             ${searchPat === null}
             OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
@@ -887,9 +894,15 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           ? sql`
               SELECT COUNT(*)::int as total
               FROM sales s
+              LEFT JOIN invoices inv ON inv.sale_id = s.id
               LEFT JOIN customers cust ON s.customer_id = cust.id
               LEFT JOIN companies c ON s.company_id = c.id
               WHERE (${isAll} OR s.company_id = ${cId})
+                AND (
+                  ${cancelStatus === 'all'}
+                  OR (${cancelStatus === 'cancelled'} AND (COALESCE(inv.cancelled, false) = true OR COALESCE(s.cancelled, false) = true OR LOWER(COALESCE(inv.status, '')) = 'cancelled' OR LOWER(COALESCE(s.status, '')) = 'cancelled'))
+                  OR (${cancelStatus === 'active'} AND COALESCE(inv.cancelled, false) = false AND COALESCE(s.cancelled, false) = false AND LOWER(COALESCE(inv.status, '')) != 'cancelled' AND LOWER(COALESCE(s.status, '')) != 'cancelled')
+                )
                 AND (
                   ${searchPat === null}
                   OR COALESCE(s.challan_number, '') ILIKE ${searchPat}
@@ -3062,6 +3075,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
         const fromDate = toSafeDateStr(req.query.from_date);
         const toDate = toSafeDateStr(req.query.to_date);
         const deliveryStatus = String(req.query.delivery_status || 'all').toLowerCase().trim();
+        const rawInvStatus = String(req.query.invoice_status || req.query.cancel_status || 'all').toLowerCase().trim();
+        const invoiceStatus = ['cancelled', 'active'].includes(rawInvStatus) ? rawInvStatus : 'all';
         const cId = isAll ? null : toSafeInt(compQuery);
 
         let totalCount = 0;
@@ -3102,6 +3117,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           WHERE (${isAll} OR i.company_id = ${cId})
             AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
             AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
+            AND (
+              ${invoiceStatus === 'all'}
+              OR (${invoiceStatus === 'cancelled'} AND (COALESCE(i.cancelled, false) = true OR COALESCE(s.cancelled, false) = true OR LOWER(COALESCE(i.status, '')) = 'cancelled' OR LOWER(COALESCE(s.status, '')) = 'cancelled'))
+              OR (${invoiceStatus === 'active'} AND COALESCE(i.cancelled, false) = false AND COALESCE(s.cancelled, false) = false AND LOWER(COALESCE(i.status, '')) != 'cancelled' AND LOWER(COALESCE(s.status, '')) != 'cancelled')
+            )
             AND (
               ${deliveryStatus === 'all'}
               OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
@@ -3151,7 +3171,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           pg.isPaged
             ? sql`
                 SELECT COUNT(*)::int as total,
-                       COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')::int as delivered_count
+                       COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')::int as delivered_count,
+                       COUNT(*) FILTER (WHERE COALESCE(i.cancelled, false) = true OR COALESCE(s.cancelled, false) = true OR LOWER(COALESCE(i.status, '')) = 'cancelled' OR LOWER(COALESCE(s.status, '')) = 'cancelled')::int as cancelled_count
                 FROM invoices i
                 LEFT JOIN sales s ON i.sale_id = s.id
                 LEFT JOIN customers cust ON i.customer_id = cust.id
@@ -3159,6 +3180,11 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
                 WHERE (${isAll} OR i.company_id = ${cId})
                   AND (${fromDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date >= ${fromDate}::date)
                   AND (${toDate === null} OR COALESCE(i.invoice_date, s.sale_date, i.created_at)::date <= ${toDate}::date)
+                  AND (
+                    ${invoiceStatus === 'all'}
+                    OR (${invoiceStatus === 'cancelled'} AND (COALESCE(i.cancelled, false) = true OR COALESCE(s.cancelled, false) = true OR LOWER(COALESCE(i.status, '')) = 'cancelled' OR LOWER(COALESCE(s.status, '')) = 'cancelled'))
+                    OR (${invoiceStatus === 'active'} AND COALESCE(i.cancelled, false) = false AND COALESCE(s.cancelled, false) = false AND LOWER(COALESCE(i.status, '')) != 'cancelled' AND LOWER(COALESCE(s.status, '')) != 'cancelled')
+                  )
                   AND (
                     ${deliveryStatus === 'all'}
                     OR (${deliveryStatus === 'delivered'} AND NULLIF(TRIM(COALESCE(s.challan_number, '')), '') IS NOT NULL AND LOWER(TRIM(s.challan_number)) != 'null')
@@ -3210,7 +3236,8 @@ module.exports = withRequestMonitor("sales", async function handler(req, res) {
           summaryData = {
             invoice_count: totalCount,
             delivered_count: cntRows[0]?.delivered_count || 0,
-            pending_delivery_count: Math.max(0, totalCount - (cntRows[0]?.delivered_count || 0))
+            pending_delivery_count: Math.max(0, totalCount - (cntRows[0]?.delivered_count || 0)),
+            cancelled_count: cntRows[0]?.cancelled_count || 0
           };
         }
         await attachSaleItemsSummary(sql, rows, 'sale_id');

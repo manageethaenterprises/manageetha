@@ -10105,7 +10105,14 @@ async function loadHistorySubTab() {
   subContent.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
       <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">Sales & Delivery Challan History</h3>
-      <input type="text" id="salesHistorySearchInp" class="form-input" placeholder="🔍 Search Challan #, Customer, SKU, Product, Phone..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:330px;max-width:100%;">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <select id="salesHistoryCancelStatusFilter" class="form-select" style="padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;min-width:170px;" title="Filter by cancelled status">
+          <option value="all">📋 All Sales &amp; DCs</option>
+          <option value="active">✅ Active Only</option>
+          <option value="cancelled">❌ Cancelled Only</option>
+        </select>
+        <input type="text" id="salesHistorySearchInp" class="form-input" placeholder="🔍 Search Challan #, Customer, SKU, Product, Phone..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:330px;max-width:100%;">
+      </div>
     </div>
 
     <div class="table-container">
@@ -10149,7 +10156,8 @@ async function loadHistorySubTab() {
       emptyHtml: `<tr><td colspan="11" style="text-align:center;padding:20px;color:var(--text3);">No sales or Delivery Challans found.</td></tr>`,
       fetchPage: async (page, limit, signal) => {
         const q = (document.getElementById("salesHistorySearchInp")?.value || "").trim();
-        const res = await fetch(`${API_BASE}/sales?action=list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}`, { headers: authHeaders(), signal });
+        const cancelStatus = document.getElementById("salesHistoryCancelStatusFilter")?.value || "all";
+        const res = await fetch(`${API_BASE}/sales?action=list&company_id=${compId}&page=${page}&limit=${limit}&search=${encodeURIComponent(q)}&cancel_status=${encodeURIComponent(cancelStatus)}`, { headers: authHeaders(), signal });
         const data = await res.json();
         if (!data.success) throw new Error(data.error || "Failed to fetch sales history");
         return {
@@ -10293,6 +10301,9 @@ async function loadHistorySubTab() {
     document.getElementById("salesHistorySearchInp")?.addEventListener("input", () => {
       clearTimeout(salesHistorySearchTimer);
       salesHistorySearchTimer = setTimeout(() => salesHistoryPager.reload(1), 300);
+    });
+    document.getElementById("salesHistoryCancelStatusFilter")?.addEventListener("change", () => {
+      salesHistoryPager.reload(1);
     });
 
     await salesHistoryPager.reload(1);
@@ -10767,6 +10778,11 @@ async function loadInvoicesSubTab() {
       <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">🧾 Raised Tax Invoices &amp; Custom Invoices</h3>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         <button class="btn btn-primary" id="btnCreateCustomInvoice" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;font-weight:600;padding:8px 16px;border-radius:6px;box-shadow:0 2px 4px rgba(79,70,229,0.25);transition:all 0.15s ease;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">➕ Create Custom Invoice</button>
+        <select id="invCancelStatusFilter" class="form-select" style="padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;min-width:175px;" title="Filter by invoice cancellation status">
+          <option value="all">📋 All Invoices</option>
+          <option value="active">✅ Active Invoices</option>
+          <option value="cancelled">❌ Cancelled Invoices</option>
+        </select>
         <input type="text" id="invSearchInp" class="form-input" placeholder="🔍 Search Invoice #, Customer, Phone, SKU, Product..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:310px;max-width:100%;">
       </div>
     </div>
@@ -11145,12 +11161,14 @@ async function loadInvoicesSubTab() {
     fetchPage: async (page, limit, signal) => {
       const filters = getActiveGlobalFilters();
       const q = (document.getElementById("invSearchInp")?.value || "").trim();
+      const invoiceStatus = document.getElementById("invCancelStatusFilter")?.value || "all";
       const params = new URLSearchParams({
         action: "invoices-list",
         company_id: String(compId),
         page: String(page),
         limit: String(limit),
-        delivery_status: filters.deliveryStatus || "all"
+        delivery_status: filters.deliveryStatus || "all",
+        invoice_status: invoiceStatus
       });
       if (q) params.set("search", q);
       if (filters.skuQ) params.set("sku_q", filters.skuQ);
@@ -11444,6 +11462,9 @@ async function loadInvoicesSubTab() {
   document.getElementById("invSearchInp")?.addEventListener("input", () => {
     clearTimeout(invSearchTimer);
     invSearchTimer = setTimeout(() => invPager.reload(1), 300);
+  });
+  document.getElementById("invCancelStatusFilter")?.addEventListener("change", () => {
+    invPager.reload(1);
   });
 
   document.getElementById("btnCreateCustomInvoice")?.addEventListener("click", function () {

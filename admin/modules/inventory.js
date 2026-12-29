@@ -1518,7 +1518,22 @@ async function loadProductsSubTab() {
       tb.querySelectorAll(".deleteProdBtn").forEach(btn => {
         btn.addEventListener("click", async () => {
           const p = (pageItems || []).find(x => x.id == btn.dataset.id);
-          if (!confirm(`Are you sure you want to delete product '${p?.name || 'Item'}' (${p?.sku || ''})?\nExisting SKU codes on all other products will NOT be shifted so printed barcodes stay intact.`)) return;
+          const pName = p?.name || 'Item';
+          const pSku = p?.sku || '';
+          const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Product '${pName}'?`,
+                subtitle: "Product will be deactivated and moved to the Deleted Products Archive.",
+                itemLabel: `${pName}${pSku ? ` (${pSku})` : ''}`,
+                warnings: [
+                  { lead: "Catalog deactivation:", text: "Product is marked inactive and removed from active sales & purchase selection (can be restored from Deleted Products Archive if needed)." },
+                  { lead: "SKU & barcode preservation:", text: "This product's SKU and all other products' SKU codes will NOT be shifted, keeping printed barcodes intact." },
+                  { lead: "Historical records kept:", text: "Past invoices, purchase bills, and stock movement logs referencing this item remain intact." }
+                ],
+                confirmText: "🗑️ OK, Delete Product"
+              })
+            : confirm(`Are you sure you want to delete product '${pName}' (${pSku})?\nExisting SKU codes on all other products will NOT be shifted so printed barcodes stay intact.`);
+          if (!confirmed) return;
           if (btn.disabled) return;
           const origHtml = btn.innerHTML;
           btn.disabled = true;
@@ -3098,7 +3113,20 @@ async function loadSuppliersSubTab() {
       tbody.querySelectorAll(".deleteSupBtn").forEach(btn => {
         btn.addEventListener("click", async () => {
           const sup = (pageItems || []).find(x => x.id == btn.dataset.id);
-          if (!confirm(`Are you sure you want to delete supplier '${sup?.legal_name || 'dealer'}'?`)) return;
+          const supName = sup?.legal_name || 'dealer';
+          const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Supplier '${supName}'?`,
+                subtitle: "Supplier will be deactivated from active procurement.",
+                itemLabel: `${supName}${sup?.supplier_code ? ` (${sup.supplier_code})` : ''}`,
+                warnings: [
+                  { lead: "Removed from active dropdowns:", text: "Marks this supplier inactive so it can no longer be selected on new purchases or Purchase Orders." },
+                  { lead: "Existing history preserved:", text: "Previously recorded purchase bills, ledgers, and product mappings remain intact." }
+                ],
+                confirmText: "🗑️ OK, Delete Supplier"
+              })
+            : confirm(`Are you sure you want to delete supplier '${supName}'?`);
+          if (!confirmed) return;
           if (btn.disabled) return;
           const origHtml = btn.innerHTML;
           btn.disabled = true;
@@ -4252,7 +4280,20 @@ async function loadReorderSubTab() {
       curTbody.querySelectorAll(".deletePoBtn").forEach(btn => {
         btn.addEventListener("click", async () => {
           const po = (pageItems || []).find(x => x.id == btn.dataset.id);
-          if (!confirm(`Are you sure you want to delete Purchase Order #${po?.po_number || btn.dataset.id}?\nDeleting this PO will enable re-ordering for its items.`)) return;
+          const poNo = po?.po_number || btn.dataset.id;
+          const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Purchase Order #${poNo}?`,
+                subtitle: "Confirm permanent Purchase Order removal.",
+                itemLabel: `Purchase Order #${poNo}`,
+                warnings: [
+                  { lead: "Cannot be undone:", text: "Permanently deletes this Purchase Order from the database." },
+                  { lead: "Re-order enabled:", text: "All items in this PO will become eligible for re-ordering again." }
+                ],
+                confirmText: "🗑️ OK, Delete PO"
+              })
+            : confirm(`Are you sure you want to delete Purchase Order #${poNo}?\nDeleting this PO will enable re-ordering for its items.`);
+          if (!confirmed) return;
           try {
             const r = await fetch(`${API_BASE}/inventory?action=po-delete&id=${btn.dataset.id}`, {
               method: "POST",
@@ -4718,7 +4759,20 @@ async function loadInventoryPurchaseOrderSubTab() {
       tbody.querySelectorAll(".deletePoBtn").forEach(btn => {
         btn.addEventListener("click", async () => {
           const po = (pageItems || []).find(x => x.id == btn.dataset.id);
-          if (!confirm(`Are you sure you want to delete Purchase Order #${po?.po_number || btn.dataset.id}?`)) return;
+          const poNo = po?.po_number || btn.dataset.id;
+          const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Purchase Order #${poNo}?`,
+                subtitle: "Confirm permanent Purchase Order removal.",
+                itemLabel: `Purchase Order #${poNo}`,
+                warnings: [
+                  { lead: "Cannot be undone:", text: "Permanently deletes this Purchase Order record from the database." },
+                  { lead: "Re-order enabled:", text: "Linked items will be unlocked for creating a new Purchase Order." }
+                ],
+                confirmText: "🗑️ OK, Delete PO"
+              })
+            : confirm(`Are you sure you want to delete Purchase Order #${poNo}?`);
+          if (!confirmed) return;
           if (btn.disabled) return;
           const origHtml = btn.innerHTML;
           btn.disabled = true;
@@ -5917,7 +5971,20 @@ async function loadStockReceiptSubTab() {
             }
           }
 
-          if (!confirm(`Are you sure you want to delete sub-item "${itemName}" (${itemQty} NOS) from Bill ${billNo}?\n\n⚠️ Only this sub-item will be removed, ${itemQty} NOS will be deducted from product stock, and the invoice total will be recalculated.\n\nThe rest of the bill will remain intact.`)) {
+          const confirmedSub = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Sub-Item from Bill ${billNo}?`,
+                subtitle: "Deleting this line item immediately adjusts store stock & bill totals.",
+                itemLabel: `${itemName} (${itemQty} NOS) • Purchase Bill ${billNo}`,
+                warnings: [
+                  { lead: "Inventory stock deduction:", text: `${itemQty} NOS will be immediately deducted from this product's current stock.` },
+                  { lead: "Bill recalculation:", text: "Only this sub-item will be removed and the purchase bill total will be recalculated (if it is the last item, the entire purchase entry and linked EXP-PUR expense record will be removed)." },
+                  { lead: "Cannot be undone:", text: "Once confirmed, this line item deletion cannot be reverted." }
+                ],
+                confirmText: "🗑️ OK, Delete Item"
+              })
+            : confirm(`Are you sure you want to delete sub-item "${itemName}" (${itemQty} NOS) from Bill ${billNo}?\n\n⚠️ Only this sub-item will be removed, ${itemQty} NOS will be deducted from product stock, and the invoice total will be recalculated.\n\nThe rest of the bill will remain intact.`);
+          if (!confirmedSub) {
             return;
           }
 
@@ -5986,7 +6053,20 @@ async function loadStockReceiptSubTab() {
           const r = (pageItems || []).find(x => x.id == btn.dataset.id);
           const billNo = r?.purchase_invoice_no || 'N/A';
           const itemsCount = r?.items_count || (r?.items?.length || 1);
-          if (!confirm(`Are you sure you want to delete the ENTIRE purchase entry Bill ${billNo}?\n\n⚠️ This will delete ALL ${itemsCount} sub-items in this bill and adjust product stocks accordingly.`)) {
+          const confirmedBill = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Entire Purchase Bill ${billNo}?`,
+                subtitle: "Superadmin permanent deletion — affects multi-SKU stock & expenses.",
+                itemLabel: `Purchase Bill ${billNo} (${itemsCount} line item${itemsCount == 1 ? '' : 's'})`,
+                warnings: [
+                  { lead: "Cannot be undone (Superadmin only):", text: `Permanently deletes the entire Purchase Bill ${billNo} and all ${itemsCount} sub-item(s).` },
+                  { lead: "Stock reversal:", text: "All purchased item quantities from this bill will be deducted back from current product inventory stock." },
+                  { lead: "Expense cleanup:", text: "Auto-recorded purchase expense entry (EXP-PUR) linked to this bill is removed so Profit & Loss stays accurate." }
+                ],
+                confirmText: "🗑️ OK, Delete Entire Bill"
+              })
+            : confirm(`Are you sure you want to delete the ENTIRE purchase entry Bill ${billNo}?\n\n⚠️ This will delete ALL ${itemsCount} sub-items in this bill and adjust product stocks accordingly.`);
+          if (!confirmedBill) {
             return;
           }
           if (btn.disabled) return;
@@ -9553,102 +9633,6 @@ async function loadHsnMasterSubTab() {
             <option value="5">5% GST</option>
             <option value="12">12% GST</option>
             <option value="18">18% GST</option>
-            <option value="28">28% GST</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- HSN Table -->
-      <div class="table-container" style="background:var(--bg-card,#fff);border-radius:10px;border:1px solid var(--border,#e2e8f0);overflow:hidden;">
-        <table class="data-table" style="width:100%;border-collapse:collapse;">
-          <thead>
-            <tr style="background:var(--bg-subtle,#f8fafc);border-bottom:1px solid var(--border,#e2e8f0);">
-              <th style="padding:12px 16px;text-align:left;font-size:13px;font-weight:600;color:var(--text2);">HSN / SAC Code</th>
-              <th style="padding:12px 16px;text-align:left;font-size:13px;font-weight:600;color:var(--text2);">Description / Category</th>
-              <th style="padding:12px 16px;text-align:center;font-size:13px;font-weight:600;color:var(--text2);">GST Rate (%)</th>
-              <th style="padding:12px 16px;text-align:center;font-size:13px;font-weight:600;color:var(--text2);">Status</th>
-              <th style="padding:12px 16px;text-align:center;font-size:13px;font-weight:600;color:var(--text2);">Last Updated</th>
-              <th style="padding:12px 16px;text-align:right;font-size:13px;font-weight:600;color:var(--text2);">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="hsnTableBody">
-            <tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text3);">Loading HSN codes...</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 4px;flex-wrap:gap:8px;">
-        <div id="hsnInfo"></div>
-        <div id="hsnPagination" class="pagination"></div>
-      </div>
-    </div>
-  `;
-
-  let hsnSearchTimer = null;
-
-  const hsnLoader = window.createServerPagedTable({
-    pageSize: 10,
-    tbody: "hsnTableBody",
-    paginationContainer: "hsnPagination",
-    infoContainer: "hsnInfo",
-    emptyHtml: `<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text3);">No HSN codes found matching filters.</td></tr>`,
-    fetchPage: async (page, limit, signal) => {
-      const query = (document.getElementById("hsnSearchInput")?.value || "").trim();
-      const rateFilter = document.getElementById("hsnRateFilter")?.value || "all";
-      const res = await fetch(`${API_BASE}/inventory?action=hsn-list&page=${page}&limit=${limit}&search=${encodeURIComponent(query)}&rate=${encodeURIComponent(rateFilter)}`, { headers: authHeaders(), signal });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Failed to load HSN codes");
-      return {
-        items: data.hsn_codes || [],
-        total: data.pagination ? data.pagination.total : (data.hsn_codes || []).length,
-        summary: data.summary || {}
-      };
-    },
-    onDataLoaded: (meta) => {
-      const s = meta.summary || {};
-      if (s.distinct_codes !== undefined) {
-        document.getElementById("statTotalHsn").innerHTML = `${s.distinct_codes} <span style="font-size:13px;font-weight:600;color:var(--text3);">(${s.total_rates || 0} rates)</span>`;
-        document.getElementById("statActiveHsn").textContent = s.active_count || 0;
-        document.getElementById("stat18Gst").textContent = s.gst_18_count || 0;
-        document.getElementById("stat12Gst").textContent = s.gst_12_count || 0;
-      }
-    },
-    renderRow: (h) => {
-      const updatedStr = h.updated_at ? new Date(h.updated_at).toLocaleDateString() : '—';
-      const rateCount = parseInt(h.code_rate_count || 1, 10);
-      const multiRateBadge = rateCount > 1 ? `<span class="badge badge-info" style="font-size:10.5px;padding:2px 6px;margin-left:6px;" title="Supported rates: ${esc(h.supported_rates || '')}">Multi-Rate (${rateCount})</span>` : '';
-      return `
-        <tr style="border-bottom:1px solid var(--border,#e2e8f0);">
-          <td style="padding:12px 16px;font-weight:700;font-family:monospace;color:var(--text1,#0f172a);white-space:nowrap;">
-            <span class="badge badge-purple" style="font-size:13px;padding:4px 8px;">${esc(h.code)}</span>
-            ${multiRateBadge}
-          </td>
-          <td style="padding:12px 16px;color:var(--text2,#334155);max-width:300px;">
-            ${esc(h.description || 'Standard Goods/Services HSN Code')}
-          </td>
-          <td style="padding:12px 16px;text-align:center;">
-            <span class="badge badge-success" style="font-size:13px;font-weight:700;">${parseFloat(h.gst_rate || 0)}%</span>
-          </td>
-          <td style="padding:12px 16px;text-align:center;">
-            <span class="badge ${h.is_active ? 'badge-success' : 'badge-danger'}">
-              ${h.is_active ? 'Active' : 'Inactive'}
-            </span>
-          </td>
-          <td style="padding:12px 16px;text-align:center;font-size:12px;color:var(--text3);">
-            ${updatedStr}
-          </td>
-          <td style="padding:12px 16px;text-align:right;">
-            <button class="btn btn-sm btn-secondary editHsnBtn" data-id="${h.id}" style="margin-right:6px;">✏️ Edit</button>
-            <button class="btn btn-sm btn-danger deleteHsnBtn" data-id="${h.id}">🗑️ Delete</button>
-          </td>
-        </tr>
-      `;
-    },
-    onRender: (pageItems) => {
-      const curTbody = document.getElementById("hsnTableBody");
-      if (!curTbody) return;
-
-      curTbody.querySelectorAll(".editHsnBtn").forEach(btn => {
-        btn.addEventListener("click", () => {
           const item = (pageItems || []).find(h => h.id == btn.dataset.id);
           if (item) showHsnModal(item);
         });
@@ -12140,7 +12124,19 @@ async function openEntityLedgerModal(entityType = 'supplier', entityId, fromDate
 
       tbody.querySelectorAll(".elDeleteRowBtn").forEach(b => {
         b.addEventListener("click", async () => {
-          if (!confirm("Are you sure you want to delete this ledger entry?")) return;
+          const confirmedLedger = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: "Delete Ledger Entry?",
+                subtitle: "Permanent removal from supplier / dealer statement.",
+                itemLabel: `Ledger Entry #${b.dataset.id}`,
+                warnings: [
+                  { lead: "Cannot be undone:", text: "Permanently deletes this manual entry from the entity ledger." },
+                  { lead: "Balance recalculation:", text: "Running and closing balances for this party statement will be recalculated immediately." }
+                ],
+                confirmText: "🗑️ OK, Delete Entry"
+              })
+            : confirm("Are you sure you want to delete this ledger entry?");
+          if (!confirmedLedger) return;
           try {
             const r = await fetch(`${API_BASE}/inventory?action=entity-ledger-delete&id=${b.dataset.id}`, { headers: authHeaders() });
             const d = await r.json();

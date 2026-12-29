@@ -11127,7 +11127,20 @@ async function loadInvoicesSubTab() {
           const sId = btn.dataset.saleid;
           const dcNo = btn.dataset.dcno;
           if (!sId) return;
-          if (!confirm(`Are you sure you want to delete ${dcNo}?\nThis action cannot be undone.`)) return;
+          const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete ${dcNo}?`,
+                subtitle: "Superadmin permanent deletion — review impact carefully.",
+                itemLabel: `${dcNo} (Sale ID #${sId})`,
+                warnings: [
+                  { lead: "Cannot be undone or reverted:", text: "Permanently deletes this order / Delivery Challan along with all linked line items, payment receipts, return records, and any linked invoice." },
+                  { lead: "Inventory stock adjustment:", text: "Any product quantities deducted by this order (not already returned or cancelled) will be added back to inventory." },
+                  { lead: "Audit alert:", text: "This deletion is logged and a critical notification is dispatched to Superadmin, Storeadmin & Accounts." }
+                ],
+                confirmText: "🗑️ OK, Delete Permanently"
+              })
+            : confirm(`Are you sure you want to delete ${dcNo}?\nThis action cannot be undone.`);
+          if (!confirmed) return;
 
           setButtonLoading(btn, true, "Deleting...");
           try {
@@ -11396,7 +11409,20 @@ async function loadInvoicesSubTab() {
           const invId = btn.dataset.invid;
           const invNo = btn.dataset.invno;
           if (!invId) return;
-          if (!confirm(`Are you sure you want to delete Invoice ${invNo}?\nRemaining invoices will be automatically re-sequenced based on previous invoices.`)) return;
+          const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+            ? await window.openErpDeleteConfirmModal({
+                title: `Delete Invoice #${invNo}?`,
+                subtitle: "Superadmin permanent deletion — this affects invoice numbering & accounting.",
+                itemLabel: `Invoice #${invNo} (ID #${invId})`,
+                warnings: [
+                  { lead: "Cannot be undone or reverted:", text: "Permanently removes this Invoice along with its linked sale items, payment receipts, returns, and underlying sale record." },
+                  { lead: "Automatic series re-sequencing:", text: "All subsequent active invoice numbers in this branch series will be automatically shifted and re-sequenced to stay gapless." },
+                  { lead: "Inventory & alternative:", text: "Unrestored SKU quantities will be restored to store stock. To keep the invoice number and GST audit trail intact without shifting later invoices, click Cancel and use \"Cancel Invoice\" instead." }
+                ],
+                confirmText: "🗑️ OK, Delete & Re-sequence"
+              })
+            : confirm(`Are you sure you want to delete Invoice ${invNo}?\nRemaining invoices will be automatically re-sequenced based on previous invoices.`);
+          if (!confirmed) return;
 
           setButtonLoading(btn, true, "Deleting...");
           try {
@@ -11660,7 +11686,20 @@ async function loadPaymentReceiptsSubTab() {
             const rcptNo = btn.dataset.rcptno;
             const amt = btn.dataset.amt;
             if (!rcptId) return;
-            if (!confirm(`Are you sure you want to delete Payment Receipt ${rcptNo} (Amount: ₹${amt})?\nRemaining payment receipts will be automatically re-sequenced and customer pending balance recalculated.`)) return;
+            const confirmed = typeof window.openErpDeleteConfirmModal === "function"
+              ? await window.openErpDeleteConfirmModal({
+                  title: `Delete Payment Receipt #${rcptNo}?`,
+                  subtitle: "Superadmin permanent deletion — customer balances & receipt numbers will change.",
+                  itemLabel: `Receipt #${rcptNo} • Amount: ₹${amt}`,
+                  warnings: [
+                    { lead: "Cannot be undone or reverted:", text: `Permanently deletes Payment Receipt #${rcptNo} (₹${amt}) from transaction history.` },
+                    { lead: "Balance & status recalculation:", text: "Linked sale paid amount, pending customer balance, and payment status (Paid / Partially Paid / Unpaid) will be recalculated immediately." },
+                    { lead: "Receipt re-sequencing:", text: "Remaining payment receipt numbers for this company will be automatically re-sequenced and a critical alert will be sent." }
+                  ],
+                  confirmText: "🗑️ OK, Delete Receipt"
+                })
+              : confirm(`Are you sure you want to delete Payment Receipt ${rcptNo} (Amount: ₹${amt})?\nRemaining payment receipts will be automatically re-sequenced and customer pending balance recalculated.`);
+            if (!confirmed) return;
 
             try {
               const res = await fetch(`${API_BASE}/sales?action=delete-payment&id=${rcptId}`, {

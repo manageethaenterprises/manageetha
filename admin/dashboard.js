@@ -697,6 +697,92 @@ window.isCurrentUserSuperadmin = function() {
   }
 };
 
+window.openErpDeleteConfirmModal = function({
+  title = "Confirm Permanent Deletion",
+  subtitle = "Please review all warning terms below before deleting.",
+  itemLabel = "",
+  warnings = [],
+  confirmText = "OK, Delete Permanently",
+  cancelText = "Cancel"
+} = {}) {
+  return new Promise((resolve) => {
+    const safeEsc = typeof esc === "function"
+      ? esc
+      : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+    const cleanWarnings = Array.isArray(warnings) && warnings.length > 0
+      ? warnings
+      : [{ lead: "Permanent action:", text: "Once deleted, this record cannot be recovered or undone." }];
+
+    const warningsHtml = cleanWarnings.map((w) => {
+      if (w && typeof w === "object") {
+        const leadHtml = w.lead ? `<strong>${safeEsc(w.lead)}</strong> ` : "";
+        return `<li>${leadHtml}${safeEsc(w.text || "")}</li>`;
+      }
+      return `<li>${safeEsc(String(w || ""))}</li>`;
+    }).join("");
+
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay erp-delete-confirm-overlay";
+    overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(15,23,42,0.72);z-index:10060;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(2px);";
+
+    overlay.innerHTML = `
+      <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="erpDelConfirmTitle" style="max-width:520px;width:100%;background:var(--bg-primary,#ffffff);border-radius:12px;padding:22px 24px;border:2px solid rgba(220,38,38,0.45);box-shadow:0 24px 48px -12px rgba(0,0,0,0.45);">
+        <div style="display:flex;align-items:flex-start;gap:12px;margin-bottom:14px;">
+          <div style="width:42px;height:42px;border-radius:50%;background:rgba(220,38,38,0.14);color:#dc2626;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">🗑️</div>
+          <div style="flex:1;min-width:0;">
+            <h3 id="erpDelConfirmTitle" style="font-size:16px;font-weight:800;color:#dc2626;margin:0;line-height:1.3;">${safeEsc(title)}</h3>
+            ${subtitle ? `<div style="font-size:12px;color:var(--text3,#64748b);margin-top:3px;">${safeEsc(subtitle)}</div>` : ""}
+          </div>
+          <button type="button" class="btn btn-sm btn-outline erpDelConfirmCloseBtn" style="padding:2px 8px;flex-shrink:0;">&times;</button>
+        </div>
+
+        ${itemLabel ? `
+          <div style="background:var(--bg-secondary,#f8fafc);border:1px solid var(--border,#e2e8f0);border-radius:8px;padding:9px 12px;font-size:12.5px;color:var(--text1,#0f172a);margin-bottom:12px;word-break:break-word;">
+            <strong>Record to Delete:</strong> ${safeEsc(itemLabel)}
+          </div>
+        ` : ""}
+
+        <div style="background:rgba(220,38,38,0.06);border:1.5px solid rgba(220,38,38,0.32);border-radius:8px;padding:12px 14px;margin-bottom:18px;font-size:12.5px;color:var(--text1,#0f172a);line-height:1.55;">
+          <div style="font-weight:800;color:#b91c1c;margin-bottom:6px;display:flex;align-items:center;gap:6px;">
+            <span>⚠️ Warning &amp; Terms Upon Deletion</span>
+          </div>
+          <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:5px;">
+            ${warningsHtml}
+          </ul>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary erpDelConfirmCloseBtn" id="erpDelCancelBtn" style="padding:8px 16px;font-weight:600;">${safeEsc(cancelText)}</button>
+          <button type="button" class="btn btn-danger" id="erpDelOkBtn" style="background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;border:none;padding:8px 20px;font-weight:800;">${safeEsc(confirmText)}</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+
+    let settled = false;
+    const finish = (accepted) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKeyDown);
+      overlay.remove();
+      resolve(accepted);
+    };
+
+    const onKeyDown = (ev) => {
+      if (ev.key === "Escape") finish(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+
+    overlay.querySelectorAll(".erpDelConfirmCloseBtn").forEach((btn) => {
+      btn.addEventListener("click", () => finish(false));
+    });
+    overlay.querySelector("#erpDelOkBtn")?.addEventListener("click", () => finish(true));
+    overlay.querySelector("#erpDelCancelBtn")?.focus();
+  });
+};
+
 window.formatIstAuditDateTime = function(val) {
   if (!val) return "—";
   try {

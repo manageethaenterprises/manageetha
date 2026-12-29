@@ -903,6 +903,7 @@ async function handleNotifications(req, res) {
       const sinceId = Math.max(0, toSafeInt(req.query?.since_id, 0) || 0);
       const drawerLimit = Math.min(30, Math.max(5, toSafeInt(req.query?.limit, 20) || 20));
       const sortReq = String(req.query?.sort || "").trim().toLowerCase();
+      const includeHeartbeat = String(req.query?.heartbeat || "") === "1";
 
       const [countRows, prefRows, recentRows, newRows] = await Promise.all([
         sql`
@@ -957,6 +958,14 @@ async function handleNotifications(req, res) {
               ORDER BY COALESCE(priority_rank, 3) ASC, id DESC
               LIMIT 25
             `
+          : Promise.resolve([]),
+        includeHeartbeat
+          ? sql`
+              UPDATE users
+              SET last_login_at = NOW()
+              WHERE id = ${user.id}
+                AND (last_login_at IS NULL OR last_login_at < NOW() - INTERVAL '90 seconds')
+            `.catch(() => [])
           : Promise.resolve([])
       ]);
 

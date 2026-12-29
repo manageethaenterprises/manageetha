@@ -298,7 +298,13 @@ function getISTTime(d = new Date()) {
       if (!decoded || !decoded.id) {
         return res.status(401).json({ error: "Invalid or expired session" });
       }
-      await sql`UPDATE users SET last_login_at = NOW() WHERE id = ${decoded.id}`;
+      await sql`
+        UPDATE users
+        SET last_login_at = NOW()
+        WHERE id = ${decoded.id}
+          AND (last_login_at IS NULL OR last_login_at < NOW() - INTERVAL '90 seconds')
+      `;
+      res.setHeader("Cache-Control", "private, no-store");
       return res.status(200).json({ success: true, online: true });
     } catch (err) {
       return res.status(401).json({ error: "Invalid token" });
@@ -352,7 +358,12 @@ function getISTTime(d = new Date()) {
 
       // Fetch user + update activity pulse + sync menu catalog in parallel (no serial round-trips)
       const [, userRows] = await Promise.all([
-        sql`UPDATE users SET last_login_at = NOW() WHERE id = ${decoded.id}`,
+        sql`
+          UPDATE users
+          SET last_login_at = NOW()
+          WHERE id = ${decoded.id}
+            AND (last_login_at IS NULL OR last_login_at < NOW() - INTERVAL '60 seconds')
+        `,
         sql`
           SELECT u.*, c.name as company_name, c.logo_data as company_logo,
                  c.gstin as company_gstin, c.state as company_state

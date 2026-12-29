@@ -425,7 +425,14 @@
     if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
     const now = Date.now();
     if (!force && lastVersionCheckMs && (now - lastVersionCheckMs) < 55000) return null;
+    if (!force) {
+      try {
+        const sharedCheck = parseInt(localStorage.getItem("erp_web_ver_check_at") || "0", 10) || 0;
+        if (sharedCheck && (now - sharedCheck) < 90000) return null;
+      } catch (_) {}
+    }
     lastVersionCheckMs = now;
+    try { localStorage.setItem("erp_web_ver_check_at", String(now)); } catch (_) {}
     try {
       const resp = await fetch(`/version.json?t=${now}`, { cache: "no-store" });
       if (!resp || !resp.ok) return null;

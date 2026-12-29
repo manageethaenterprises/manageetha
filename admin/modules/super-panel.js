@@ -277,7 +277,7 @@ async function renderSuperDashboard(container) {
     const eDate = document.getElementById("dashEnd").value;
 
     try {
-      const res = await fetch(`${API_BASE}/super?action=dashboard-stats&company_id=${compId}&start_date=${sDate}&end_date=${eDate}`, {
+      const res = await fetch(`${API_BASE}/reports?action=dashboard-summary&company_id=${compId}&start_date=${sDate}&end_date=${eDate}`, {
         headers: authHeaders()
       });
       const data = await res.json();
@@ -4822,11 +4822,20 @@ async function renderServerMonitorPage(container) {
       document.getElementById("srvMonAutoRefreshChk")?.addEventListener("change", (e) => {
         cleanupTimer();
         if (e.target.checked) {
-          autoTimer = setInterval(() => {
+          let refreshInFlight = false;
+          autoTimer = setInterval(async () => {
             if (!document.getElementById("srvMonAutoRefreshChk")) { cleanupTimer(); return; }
-            loadServerSummary();
-            epPager.reload(epPager.getCurrentPage());
-            reqPager.reload(reqPager.getCurrentPage());
+            if (document.hidden || refreshInFlight) return;
+            refreshInFlight = true;
+            try {
+              await Promise.allSettled([
+                loadServerSummary(),
+                epPager.reload(epPager.getCurrentPage()),
+                reqPager.reload(reqPager.getCurrentPage())
+              ]);
+            } finally {
+              refreshInFlight = false;
+            }
           }, 30000);
         }
       });

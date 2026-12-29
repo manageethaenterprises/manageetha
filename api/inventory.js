@@ -20,6 +20,12 @@ const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, hydrateActorUsernames 
 const { checkAndEmitStockAlerts, safeEmitNotification } = require("../shared/notificationCenter");
 const { parseProductSearchTerms, filterAndRankProductRows } = require("../shared/inventorySearch");
 const {
+  buildReadCacheKey,
+  shouldBypassReadCache,
+  getOrLoadCached,
+  sendCachedJsonResponse
+} = require("../shared/readCache");
+const {
   roundCurrency,
   parseSpreadsheetNumber,
   parseSpreadsheetGstRate,
@@ -1531,127 +1537,141 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const searchPat = buildSafeIlikePattern(req);
       const sortKey = String(req.query.sort_key || 'legal_name').trim();
       const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+      const supCacheKey = buildReadCacheKey(
+        "inventory",
+        "suppliers-list",
+        { sa: isSuper ? 1 : 0, all: isAllSup ? 1 : 0, comp: isAllSup ? "all" : compToInspect },
+        req.query
+      );
 
-      const rowsPromise = sql`
-        SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
-               s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
-               s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
-               s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
-               s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
-               s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
-               s.created_at, s.source_parent_supplier_id,
-               s.modified_by,
-               COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username) as modified_by_name,
-               COALESCE(s.modified_at, s.created_at) as modified_at,
-               (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
-               c.name as company_name,
-               c.parent_company_id as company_parent_id,
-               COALESCE(s.share_across_branches, true) as share_across_branches,
-               COALESCE(s.is_inhouse, false) as is_inhouse
-        FROM suppliers s
-        LEFT JOIN companies c ON s.company_id = c.id
-        LEFT JOIN users u_mod ON u_mod.id = s.modified_by
-        WHERE s.is_active = true
-          AND (
-            ${isAllSup}
-            OR s.company_id = ${compToInspect}
-            OR (
-              COALESCE(s.share_across_branches, true) = true
-              AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
-            )
-            OR (
-              s.company_id IS NULL
+      const cachedSup = await getOrLoadCached(
+        "inventory",
+        supCacheKey,
+        { ttlMs: 25000, bypass: shouldBypassReadCache(req) },
+        async () => {
+          const rowsPromise = sql`
+            SELECT s.id, s.company_id, s.supplier_code, s.legal_name, s.trade_name, s.gstin, s.pan,
+                   s.address, s.state, s.state_code, s.contact_person, s.designation, s.phone, s.email,
+                   s.supply_state, s.contacts_json, s.bank_details_json, s.bank_name, s.bank_account_no,
+                   s.bank_ifsc, s.bank_branch, s.gst_registration_type, s.credit_terms, s.credit_limit,
+                   s.credit_period_days, s.credit_interest_rate, s.opening_balance, s.opening_balance_type,
+                   s.opening_balance_date, s.opening_balance_notes, s.account_code, s.notes, s.is_active,
+                   s.created_at, s.source_parent_supplier_id,
+                   s.modified_by,
+                   COALESCE(NULLIF(CASE WHEN s.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(s.modified_by_name) END, ''), u_mod.username) as modified_by_name,
+                   COALESCE(s.modified_at, s.created_at) as modified_at,
+                   (s.opening_balance_doc IS NOT NULL AND octet_length(s.opening_balance_doc) > 10) as has_opening_doc,
+                   c.name as company_name,
+                   c.parent_company_id as company_parent_id,
+                   COALESCE(s.share_across_branches, true) as share_across_branches,
+                   COALESCE(s.is_inhouse, false) as is_inhouse
+            FROM suppliers s
+            LEFT JOIN companies c ON s.company_id = c.id
+            LEFT JOIN users u_mod ON u_mod.id = s.modified_by
+            WHERE s.is_active = true
               AND (
-                EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
-                OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
-                OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
+                ${isAllSup}
+                OR s.company_id = ${compToInspect}
+                OR (
+                  COALESCE(s.share_across_branches, true) = true
+                  AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
+                )
+                OR (
+                  s.company_id IS NULL
+                  AND (
+                    EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
+                    OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
+                    OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
+                  )
+                )
               )
-            )
-          )
-          AND (
-            ${searchPat === null}
-            OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
-            OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
-            OR COALESCE(s.gstin, '') ILIKE ${searchPat}
-            OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
-            OR COALESCE(c.name, '') ILIKE ${searchPat}
-            OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
-            OR COALESCE(s.designation, '') ILIKE ${searchPat}
-            OR COALESCE(s.email, '') ILIKE ${searchPat}
-            OR COALESCE(s.phone, '') ILIKE ${searchPat}
-            OR COALESCE(s.address, '') ILIKE ${searchPat}
-            OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
-            OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
-            OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
-            OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
-            OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
-          )
-        ORDER BY
-          CASE WHEN ${pg.isPaged && sortKey === 'legal_name' && sortDir === 'desc'} THEN s.legal_name END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'asc'} THEN c.name END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'desc'} THEN c.name END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'gstin' && sortDir === 'asc'} THEN s.gstin END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'gstin' && sortDir === 'desc'} THEN s.gstin END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'supply_state' && sortDir === 'asc'} THEN s.supply_state END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'supply_state' && sortDir === 'desc'} THEN s.supply_state END DESC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'opening_balance' && sortDir === 'asc'} THEN COALESCE(s.opening_balance, 0) END ASC NULLS LAST,
-          CASE WHEN ${pg.isPaged && sortKey === 'opening_balance' && sortDir === 'desc'} THEN COALESCE(s.opening_balance, 0) END DESC NULLS LAST,
-          CASE WHEN ${!pg.isPaged && !isAllSup} THEN (CASE WHEN s.company_id = ${compToInspect} THEN 0 ELSE 1 END) END ASC NULLS LAST,
-          s.legal_name ASC
-        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
-      `;
+              AND (
+                ${searchPat === null}
+                OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
+                OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
+                OR COALESCE(s.gstin, '') ILIKE ${searchPat}
+                OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
+                OR COALESCE(c.name, '') ILIKE ${searchPat}
+                OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
+                OR COALESCE(s.designation, '') ILIKE ${searchPat}
+                OR COALESCE(s.email, '') ILIKE ${searchPat}
+                OR COALESCE(s.phone, '') ILIKE ${searchPat}
+                OR COALESCE(s.address, '') ILIKE ${searchPat}
+                OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
+                OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
+                OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
+                OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
+                OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
+              )
+            ORDER BY
+              CASE WHEN ${pg.isPaged && sortKey === 'legal_name' && sortDir === 'desc'} THEN s.legal_name END DESC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'asc'} THEN c.name END ASC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'company_name' && sortDir === 'desc'} THEN c.name END DESC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'gstin' && sortDir === 'asc'} THEN s.gstin END ASC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'gstin' && sortDir === 'desc'} THEN s.gstin END DESC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'supply_state' && sortDir === 'asc'} THEN s.supply_state END ASC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'supply_state' && sortDir === 'desc'} THEN s.supply_state END DESC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'opening_balance' && sortDir === 'asc'} THEN COALESCE(s.opening_balance, 0) END ASC NULLS LAST,
+              CASE WHEN ${pg.isPaged && sortKey === 'opening_balance' && sortDir === 'desc'} THEN COALESCE(s.opening_balance, 0) END DESC NULLS LAST,
+              CASE WHEN ${!pg.isPaged && !isAllSup} THEN (CASE WHEN s.company_id = ${compToInspect} THEN 0 ELSE 1 END) END ASC NULLS LAST,
+              s.legal_name ASC
+            LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+          `;
 
-      const [cntRows, rows] = await Promise.all([
-        pg.isPaged
-          ? sql`
-              SELECT COUNT(*)::int as total
-              FROM suppliers s
-              LEFT JOIN companies c ON s.company_id = c.id
-              WHERE s.is_active = true
-                AND (
-                  ${isAllSup}
-                  OR s.company_id = ${compToInspect}
-                  OR (
-                    COALESCE(s.share_across_branches, true) = true
-                    AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
-                  )
-                  OR (
-                    s.company_id IS NULL
+          const [cntRows, rows] = await Promise.all([
+            pg.isPaged
+              ? sql`
+                  SELECT COUNT(*)::int as total
+                  FROM suppliers s
+                  LEFT JOIN companies c ON s.company_id = c.id
+                  WHERE s.is_active = true
                     AND (
-                      EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
-                      OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
-                      OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
+                      ${isAllSup}
+                      OR s.company_id = ${compToInspect}
+                      OR (
+                        COALESCE(s.share_across_branches, true) = true
+                        AND (s.company_id = ANY(${targetCompIds}) OR s.company_id IS NULL)
+                      )
+                      OR (
+                        s.company_id IS NULL
+                        AND (
+                          EXISTS (SELECT 1 FROM products p WHERE p.supplier_id = s.id AND p.company_id = ANY(${targetCompIds}))
+                          OR EXISTS (SELECT 1 FROM product_suppliers ps WHERE ps.supplier_id = s.id AND ps.company_id = ANY(${targetCompIds}))
+                          OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.supplier_id = s.id AND pu.company_id = ANY(${targetCompIds}))
+                        )
+                      )
                     )
-                  )
-                )
-                AND (
-                  ${searchPat === null}
-                  OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
-                  OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
-                  OR COALESCE(s.gstin, '') ILIKE ${searchPat}
-                  OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
-                  OR COALESCE(c.name, '') ILIKE ${searchPat}
-                  OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
-                  OR COALESCE(s.designation, '') ILIKE ${searchPat}
-                  OR COALESCE(s.email, '') ILIKE ${searchPat}
-                  OR COALESCE(s.phone, '') ILIKE ${searchPat}
-                  OR COALESCE(s.address, '') ILIKE ${searchPat}
-                  OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
-                  OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
-                  OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
-                  OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
-                  OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
-                )
-            `
-          : Promise.resolve(null),
-        rowsPromise
-      ]);
-      const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
-      return res.status(200).json({
-        success: true,
-        suppliers: rows,
-        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
-      });
+                    AND (
+                      ${searchPat === null}
+                      OR COALESCE(s.legal_name, '') ILIKE ${searchPat}
+                      OR COALESCE(s.trade_name, '') ILIKE ${searchPat}
+                      OR COALESCE(s.gstin, '') ILIKE ${searchPat}
+                      OR COALESCE(s.supply_state, '') ILIKE ${searchPat}
+                      OR COALESCE(c.name, '') ILIKE ${searchPat}
+                      OR COALESCE(s.contact_person, '') ILIKE ${searchPat}
+                      OR COALESCE(s.designation, '') ILIKE ${searchPat}
+                      OR COALESCE(s.email, '') ILIKE ${searchPat}
+                      OR COALESCE(s.phone, '') ILIKE ${searchPat}
+                      OR COALESCE(s.address, '') ILIKE ${searchPat}
+                      OR COALESCE(s.credit_terms, '') ILIKE ${searchPat}
+                      OR COALESCE(s.bank_name, '') ILIKE ${searchPat}
+                      OR COALESCE(s.bank_account_no, '') ILIKE ${searchPat}
+                      OR COALESCE(s.opening_balance_notes, '') ILIKE ${searchPat}
+                      OR COALESCE(s.contacts_json::text, '') ILIKE ${searchPat}
+                    )
+                `
+              : Promise.resolve(null),
+            rowsPromise
+          ]);
+          const totalCount = cntRows ? (cntRows[0]?.total || 0) : 0;
+          return {
+            success: true,
+            suppliers: rows,
+            pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+          };
+        }
+      );
+      return sendCachedJsonResponse(req, res, cachedSup, { maxAgeSec: 15, swrSec: 30 });
     }
 
     else if (action === "supplier-create") {
@@ -2228,71 +2248,79 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const searchPat = buildSafeIlikePattern(req);
       const rateRaw = String(req.query.rate || 'all').trim();
       const rateNum = (rateRaw && rateRaw !== 'all' && !isNaN(parseFloat(rateRaw))) ? parseFloat(rateRaw) : null;
-
-      let totalCount = 0;
-      let summary = null;
-      const rowsPromise = sql`
-        WITH rate_summary AS (
-          SELECT LOWER(TRIM(code)) as code_key,
-                 COUNT(*)::int as code_rate_count,
-                 string_agg((gst_rate::text || '%'), ', ' ORDER BY gst_rate ASC) as supported_rates
-          FROM hsn_codes
-          GROUP BY LOWER(TRIM(code))
-        )
-        SELECT h.*,
-               COALESCE(rs.code_rate_count, 1)::int as code_rate_count,
-               COALESCE(rs.supported_rates, h.gst_rate::text || '%') as supported_rates,
-               u_mod.username as modified_by_username
-        FROM hsn_codes h
-        LEFT JOIN rate_summary rs ON LOWER(TRIM(h.code)) = rs.code_key
-        LEFT JOIN users u_mod ON u_mod.id = h.modified_by
-        WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
-          AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
-        ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC
-        LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
-      `;
-
-      const [sumRows, cntRows, rows] = await Promise.all([
-        pg.isPaged
-          ? sql`
-              SELECT
-                COUNT(DISTINCT LOWER(TRIM(code)))::int as distinct_codes,
-                COUNT(*)::int as total_rates,
-                COUNT(*) FILTER (WHERE is_active = true)::int as active_count,
-                COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 18)::int as gst_18_count,
-                COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 12)::int as gst_12_count
+      const hsnCacheKey = buildReadCacheKey("inventory", "hsn-list", {}, req.query);
+      const cachedHsn = await getOrLoadCached(
+        "inventory",
+        hsnCacheKey,
+        { ttlMs: 30000, bypass: shouldBypassReadCache(req) },
+        async () => {
+          let totalCount = 0;
+          let summary = null;
+          const rowsPromise = sql`
+            WITH rate_summary AS (
+              SELECT LOWER(TRIM(code)) as code_key,
+                     COUNT(*)::int as code_rate_count,
+                     string_agg((gst_rate::text || '%'), ', ' ORDER BY gst_rate ASC) as supported_rates
               FROM hsn_codes
-            `
-          : Promise.resolve(null),
-        pg.isPaged
-          ? sql`
-              SELECT COUNT(*)::int as total
-              FROM hsn_codes
-              WHERE (${searchPat === null} OR COALESCE(code, '') ILIKE ${searchPat} OR COALESCE(description, '') ILIKE ${searchPat})
-                AND (${rateNum === null} OR ABS(COALESCE(gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
-            `
-          : Promise.resolve(null),
-        rowsPromise
-      ]);
+              GROUP BY LOWER(TRIM(code))
+            )
+            SELECT h.*,
+                   COALESCE(rs.code_rate_count, 1)::int as code_rate_count,
+                   COALESCE(rs.supported_rates, h.gst_rate::text || '%') as supported_rates,
+                   u_mod.username as modified_by_username
+            FROM hsn_codes h
+            LEFT JOIN rate_summary rs ON LOWER(TRIM(h.code)) = rs.code_key
+            LEFT JOIN users u_mod ON u_mod.id = h.modified_by
+            WHERE (${searchPat === null} OR COALESCE(h.code, '') ILIKE ${searchPat} OR COALESCE(h.description, '') ILIKE ${searchPat})
+              AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
+            ORDER BY h.is_active DESC, h.code ASC, h.gst_rate ASC
+            LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+          `;
 
-      if (pg.isPaged && sumRows) {
-        const sr = sumRows[0] || {};
-        summary = {
-          distinct_codes: sr.distinct_codes || 0,
-          total_rates: sr.total_rates || 0,
-          active_count: sr.active_count || 0,
-          gst_18_count: sr.gst_18_count || 0,
-          gst_12_count: sr.gst_12_count || 0
-        };
-        totalCount = cntRows?.[0]?.total || 0;
-      }
-      hydrateActorUsernames(rows);
-      return res.status(200).json({
-        success: true,
-        hsn_codes: rows,
-        summary: summary || undefined,
-        pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
-      });
+          const [sumRows, cntRows, rows] = await Promise.all([
+            pg.isPaged
+              ? sql`
+                  SELECT
+                    COUNT(DISTINCT LOWER(TRIM(code)))::int as distinct_codes,
+                    COUNT(*)::int as total_rates,
+                    COUNT(*) FILTER (WHERE is_active = true)::int as active_count,
+                    COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 18)::int as gst_18_count,
+                    COUNT(*) FILTER (WHERE ROUND(COALESCE(gst_rate, 0)::numeric, 2) = 12)::int as gst_12_count
+                  FROM hsn_codes
+                `
+              : Promise.resolve(null),
+            pg.isPaged
+              ? sql`
+                  SELECT COUNT(*)::int as total
+                  FROM hsn_codes
+                  WHERE (${searchPat === null} OR COALESCE(code, '') ILIKE ${searchPat} OR COALESCE(description, '') ILIKE ${searchPat})
+                    AND (${rateNum === null} OR ABS(COALESCE(h.gst_rate, 0) - COALESCE(${rateNum}::numeric, 0)) < 0.01)
+                `
+              : Promise.resolve(null),
+            rowsPromise
+          ]);
+
+          if (pg.isPaged && sumRows) {
+            const sr = sumRows[0] || {};
+            summary = {
+              distinct_codes: sr.distinct_codes || 0,
+              total_rates: sr.total_rates || 0,
+              active_count: sr.active_count || 0,
+              gst_18_count: sr.gst_18_count || 0,
+              gst_12_count: sr.gst_12_count || 0
+            };
+            totalCount = cntRows?.[0]?.total || 0;
+          }
+          hydrateActorUsernames(rows);
+          return {
+            success: true,
+            hsn_codes: rows,
+            summary: summary || undefined,
+            pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+          };
+        }
+      );
+      return sendCachedJsonResponse(req, res, cachedHsn, { maxAgeSec: 20, swrSec: 40 });
     }
 
     else if (action === "save-hsn") {
@@ -6094,22 +6122,14 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req).toLowerCase();
       const cId = isAll ? null : (safeInt(compQuery) || safeInt(user.company_id) || 1);
+      const repCacheKey = buildReadCacheKey(
+        "inventory",
+        "inventory-reports",
+        { sa: isAll ? 1 : 0, comp: isAll ? "all" : cId },
+        { type, days: daysThreshold }
+      );
 
-      const filterAndPaginateReport = (rawRows, computeSummary) => {
-        const filtered = searchQ
-          ? filterAndRankProductRows(rawRows, searchQ)
-          : rawRows;
-        const summary = computeSummary(filtered);
-        const sliced = pg.isPaged ? applyPagedSliceFallback(filtered, pg) : { rows: filtered, pagination: undefined };
-        return res.status(200).json({
-          success: true,
-          report: type,
-          summary,
-          total_unfiltered: rawRows.length,
-          data: sliced.rows,
-          pagination: sliced.pagination
-        });
-      };
+      async function loadRawReport(filterAndPaginateReport, localRes) {
 
       if (type === "current-stock") {
         const rows = await sql`
@@ -6345,8 +6365,48 @@ module.exports = withRequestMonitor("inventory", async function handler(req, res
       }
 
       else {
-        return res.status(400).json({ error: "Invalid report type specified" });
+        return localRes.status(400).json({ error: "Invalid report type specified" });
       }
+      }
+
+      // Cache unfiltered report rows so page changes and instant filter searches hit memory with 0 DB queries
+      const cachedRaw = await getOrLoadCached(
+        "inventory",
+        repCacheKey,
+        { ttlMs: 25000, bypass: shouldBypassReadCache(req) },
+        async () => {
+          let payloadResult = null;
+          const resStub = {
+            status() { return this; },
+            json(obj) { payloadResult = obj; return this; }
+          };
+          const captureRaw = (rawRows, computeSummary) => {
+            payloadResult = { success: true, rawRows, computeSummary };
+            return payloadResult;
+          };
+          const out = await loadRawReport(captureRaw, resStub);
+          return payloadResult || out;
+        }
+      );
+
+      if (!cachedRaw?.payload || !cachedRaw.payload.success) {
+        return res.status(400).json({ error: cachedRaw?.payload?.error || "Invalid report type specified" });
+      }
+
+      const rawRows = cachedRaw.payload.rawRows || [];
+      const computeSummary = cachedRaw.payload.computeSummary;
+      const filtered = searchQ ? filterAndRankProductRows(rawRows, searchQ) : rawRows;
+      const summary = computeSummary ? computeSummary(filtered) : {};
+      const sliced = pg.isPaged ? applyPagedSliceFallback(filtered, pg) : { rows: filtered, pagination: undefined };
+      const finalPayload = {
+        success: true,
+        report: type,
+        summary,
+        total_unfiltered: rawRows.length,
+        data: sliced.rows,
+        pagination: sliced.pagination
+      };
+      return sendCachedJsonResponse(req, res, { payload: finalPayload, etag: null, cacheStatus: cachedRaw.cacheStatus }, { maxAgeSec: 15, swrSec: 30 });
     }
 
     else {

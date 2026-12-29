@@ -9,6 +9,7 @@ const {
   flushRequestAuditLog
 } = require("./auditTrail");
 const { safeEmitNotification } = require("./notificationCenter");
+const { invalidateCachesForMutation } = require("./readCache");
 
 const {
   getCachedJwtSecret,
@@ -982,6 +983,11 @@ function withRequestMonitor(serviceName, handler) {
         flushed = true;
         try {
           if (!req || req.method === "OPTIONS") return;
+          const reqMethod = String(req.method || "GET").toUpperCase();
+          const reqAction = String(req.query?.action || req.body?.action || "").trim();
+          if (reqMethod !== "GET" && reqMethod !== "HEAD" && trackedStatus < 400) {
+            invalidateCachesForMutation(serviceName, reqAction);
+          }
           if (!hasLiveDbEnv()) return;
 
           const baseSql = getBaseSQL();

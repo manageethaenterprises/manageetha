@@ -1440,10 +1440,41 @@ async function initDashboard() {
 // ═══════════════ ACTIVITY HEARTBEAT ═══════════════
 
 let heartbeatTimer = null;
+const SHARED_HEARTBEAT_KEY = "erp_last_heartbeat_at";
+const SHARED_NOTIF_POLL_KEY = "erp_notif_shared_poll_v1";
+const SHARED_NOTIF_LOCK_KEY = "erp_notif_poll_lock_v1";
+const SHARED_WRITE_TS_KEY = "erp_last_write_ts";
+
+function recordSharedHeartbeat(ts = Date.now()) {
+  try { localStorage.setItem(SHARED_HEARTBEAT_KEY, String(ts)); } catch (_) {}
+}
+
+function getLastSharedHeartbeat() {
+  try { return parseInt(localStorage.getItem(SHARED_HEARTBEAT_KEY) || "0", 10) || 0; } catch (_) { return 0; }
+}
+
+function isSharedHeartbeatDue(minIntervalMs = 110000) {
+  return (Date.now() - getLastSharedHeartbeat()) >= minIntervalMs;
+}
+
 function startHeartbeat() {
   if (heartbeatTimer) clearInterval(heartbeatTimer);
+  // /api/auth/me just verified session & pulsed last_login_at
+  recordSharedHeartbeat();
+
   async function sendPing() {
     if (!getToken()) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (!isSharedHeartbeatDue(110000)) return;
+    const u = window.currentUser || getUser();
+    if (u && u.role !== "superadmin") {
+      const exp = parseInt(localStorage.getItem("erp_session_expires_at") || "0", 10);
+      if (exp && exp <= Date.now()) {
+        checkSessionTimeout();
+        return;
+      }
+    }
+    recordSharedHeartbeat();
     try {
       const res = await fetch(`${API_BASE}/auth?action=heartbeat`, { headers: authHeaders() });
       if (res && res.status === 401) {
@@ -1451,8 +1482,7 @@ function startHeartbeat() {
       }
     } catch (e) {}
   }
-  sendPing();
-  heartbeatTimer = setInterval(sendPing, 60000); // Pulse every 60 seconds
+  heartbeatTimer = setInterval(sendPing, 120000); // Fallback pulse check every 2 min (piggybacked on active polls)
 }
 
 // ═══════════════ RENDER USER INFO ═══════════════
@@ -2150,6 +2180,10 @@ function clearClientAuthStorageAndCache() {
     localStorage.removeItem("erp_user");
     localStorage.removeItem("currentRoute");
     localStorage.removeItem("erp_session_expires_at");
+    localStorage.removeItem(SHARED_HEARTBEAT_KEY);
+    localStorage.removeItem(SHARED_NOTIF_POLL_KEY);
+    localStorage.removeItem(SHARED_NOTIF_LOCK_KEY);
+    localStorage.removeItem(SHARED_WRITE_TS_KEY);
     sessionStorage.removeItem("erp_notif_perm_prompted");
     sessionStorage.removeItem("erp_just_logged_in");
     sessionStorage.removeItem("erp_notif_digest_done");
@@ -2250,9 +2284,9 @@ function initSessionTimeout(authData) {
   if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
   sessionTimeoutTimer = setTimeout(checkSessionTimeout, remaining);
 
-  // 2. Watchdog interval (every 3 seconds): catches wake-up from sleep or throttled timers
+  // 2. Watchdog interval (every 15 seconds): catches wake-up from sleep or throttled timers
   if (sessionWatchdogTimer) clearInterval(sessionWatchdogTimer);
-  sessionWatchdogTimer = setInterval(checkSessionTimeout, 3000);
+  sessionWatchdogTimer = setInterval(checkSessionTimeout, 15000);
 
   // 3. Attach activity listeners to track user typing, mouse movement, clicks, scrolling, etc.
   if (!sessionActivityListenersAttached) {
@@ -2292,20 +2326,91 @@ function initSessionTimeout(authData) {
   }
 }
 
-// Global API interceptor to enforce SQLi checks, track activity & handle 401 expiry
+// Global API interceptor to enforce SQLi checks, client read-caching, activity & 401 expiry
 (function setupApiAuthInterceptor() {
   const nativeFetch = window.fetch;
+  const CLIENT_CACHE_MAX = 80;
+  const clientReadCache = new Map();
+  const clientInflightGet = new Map();
+  let cacheSyncChannel = null;
+
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      cacheSyncChannel = new BroadcastChannel("erp_cache_sync");
+      cacheSyncChannel.onmessage = (ev) => {
+        if (ev?.data?.type === "invalidate_cache") {
+          clientReadCache.clear();
+        }
+      };
+    }
+  } catch (_) {}
+
+  window.addEventListener("storage", (e) => {
+    if (e.key === SHARED_WRITE_TS_KEY) {
+      clientReadCache.clear();
+    }
+  });
+
+  function isBackgroundPollingUrl(rawUrl) {
+    return rawUrl.includes("/auth?action=heartbeat") ||
+      rawUrl.includes("/notifications?action=poll") ||
+      rawUrl.includes("action=poll") ||
+      rawUrl.includes("bg_sync=1");
+  }
+
+  function getClientCachePolicy(parsedUrl, method, init) {
+    if (method !== "GET" || !parsedUrl.pathname.startsWith("/api/")) return null;
+    if (init && init.cache === "no-store") return null;
+    if (String(parsedUrl.searchParams.get("_nocache") || "") === "1" || String(parsedUrl.searchParams.get("refresh") || "") === "1") return null;
+
+    const p = parsedUrl.pathname.toLowerCase();
+    const act = String(parsedUrl.searchParams.get("action") || "").toLowerCase();
+
+    if (p.startsWith("/api/auth") || p.startsWith("/api/notifications")) return null;
+    if (act === "view-doc" || act === "document-get" || act === "heartbeat" || act.startsWith("security-") || act.startsWith("resequence-")) return null;
+
+    if (p.startsWith("/api/reports")) return { ttlMs: 25000 };
+    if (p.startsWith("/api/super") && ["dashboard-stats", "dashboard-summary", "companies-list", "menu-categories-list", "get-modification-alert-config"].includes(act)) {
+      return { ttlMs: 25000 };
+    }
+    if (p.startsWith("/api/inventory") && ["suppliers-list", "hsn-list", "inventory-reports", "categories-list"].includes(act)) {
+      return { ttlMs: 20000 };
+    }
+    if (p.startsWith("/api/sales") && ["financers-list"].includes(act)) return { ttlMs: 20000 };
+    if (p.startsWith("/api/services") && ["mechanics-list"].includes(act)) return { ttlMs: 20000 };
+    if (p.startsWith("/api/employees") && ["customers-list", "dealers-list", "financers-list"].includes(act)) return { ttlMs: 20000 };
+    if (p.startsWith("/api/payroll") && act.startsWith("leave-types")) return { ttlMs: 30000 };
+    return null;
+  }
+
+  function invalidateAllClientCaches() {
+    clientReadCache.clear();
+    try { localStorage.setItem(SHARED_WRITE_TS_KEY, String(Date.now())); } catch (_) {}
+    try { if (cacheSyncChannel) cacheSyncChannel.postMessage({ type: "invalidate_cache", ts: Date.now() }); } catch (_) {}
+  }
+
+  function buildBufferedResponse(entry) {
+    return new Response(entry.text, {
+      status: entry.status,
+      statusText: entry.statusText || "OK",
+      headers: entry.headersObj || { "Content-Type": "application/json" }
+    });
+  }
+
   window.fetch = async function (...args) {
-    // Reset inactivity timer when an API call is made (excluding background heartbeat)
+    // Reset inactivity timer only for genuine activity / non-background calls
     const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url ? args[0].url : '');
     const init = (args[1] && typeof args[1] === 'object') ? args[1] : null;
-    if (url.includes('/api/') && !url.includes('/auth?action=heartbeat')) {
+    const reqMethod = String(init?.method || (args[0] && typeof args[0] === 'object' && args[0].method) || "GET").toUpperCase();
+
+    if (url.includes('/api/') && !isBackgroundPollingUrl(url)) {
       resetSessionActivity();
     }
 
+    let parsedUrl = null;
     if (url.includes('/api/')) {
       try {
-        const parsedUrl = new URL(url, window.location.origin);
+        parsedUrl = new URL(url, window.location.origin);
         for (const [qk, qv] of parsedUrl.searchParams.entries()) {
           if (scanPayloadForSqli(qv, qk)) {
             if (typeof showToast === "function") showToast("Unsafe SQL syntax blocked in request query.", "error");
@@ -2337,7 +2442,80 @@ function initSessionTimeout(authData) {
       }
     }
 
-    const res = await nativeFetch.apply(this, args);
+    const cachePolicy = parsedUrl ? getClientCachePolicy(parsedUrl, reqMethod, init) : null;
+    const cacheKey = cachePolicy ? `${reqMethod}:${parsedUrl.pathname}${parsedUrl.search}` : null;
+    const lastWriteTs = (() => {
+      try { return parseInt(localStorage.getItem(SHARED_WRITE_TS_KEY) || "0", 10) || 0; } catch (_) { return 0; }
+    })();
+
+    if (cachePolicy && cacheKey && clientReadCache.has(cacheKey)) {
+      const entry = clientReadCache.get(cacheKey);
+      if (entry && entry.expiresAt > Date.now() && entry.createdAt >= lastWriteTs) {
+        clientReadCache.delete(cacheKey);
+        clientReadCache.set(cacheKey, entry);
+        return buildBufferedResponse(entry);
+      }
+      clientReadCache.delete(cacheKey);
+    }
+
+    // Attach X-Skip-Cache immediately after recent mutations so separate serverless containers don't serve stale data
+    if (cachePolicy && lastWriteTs > 0 && (Date.now() - lastWriteTs) < 20000) {
+      const curHeaders = args[1]?.headers;
+      if (curHeaders instanceof Headers) {
+        curHeaders.set("X-Skip-Cache", "1");
+      } else {
+        args[1] = { ...args[1], headers: { ...(curHeaders || {}), "X-Skip-Cache": "1" } };
+      }
+    }
+
+    const canCoalesce = Boolean(cacheKey && !(init && init.signal) && !(args[0] instanceof Request));
+    if (canCoalesce && clientInflightGet.has(cacheKey)) {
+      const buffered = await clientInflightGet.get(cacheKey);
+      if (buffered) return buildBufferedResponse(buffered);
+    }
+
+    const doFetchPromise = (async () => {
+      const res = await nativeFetch.apply(this, args);
+      if (cachePolicy && cacheKey && res && res.ok) {
+        const cType = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
+        if (cType.includes("application/json")) {
+          const text = await res.text();
+          const headersObj = {};
+          try {
+            res.headers.forEach((v, k) => { headersObj[k] = v; });
+          } catch (_) {}
+          const cachedObj = {
+            text,
+            status: res.status,
+            statusText: res.statusText,
+            headersObj,
+            createdAt: Date.now(),
+            expiresAt: Date.now() + cachePolicy.ttlMs
+          };
+          clientReadCache.set(cacheKey, cachedObj);
+          while (clientReadCache.size > CLIENT_CACHE_MAX) {
+            const oldK = clientReadCache.keys().next().value;
+            if (oldK === undefined) break;
+            clientReadCache.delete(oldK);
+          }
+          return { res: buildBufferedResponse(cachedObj), buffered: cachedObj };
+        }
+      }
+      return { res, buffered: null };
+    })();
+
+    if (canCoalesce) {
+      clientInflightGet.set(cacheKey, doFetchPromise.then((x) => x.buffered).catch(() => null));
+    }
+
+    let wrapped;
+    try {
+      wrapped = await doFetchPromise;
+    } finally {
+      if (canCoalesce) clientInflightGet.delete(cacheKey);
+    }
+
+    const res = wrapped.res;
     try {
       const hdrBuild = res && res.headers && typeof res.headers.get === "function"
         ? res.headers.get("X-App-Build-Id")
@@ -2359,14 +2537,18 @@ function initSessionTimeout(authData) {
       }
     } else if (
       res && res.ok &&
-      init && init.method && ["POST", "PUT", "DELETE"].includes(String(init.method).toUpperCase()) &&
+      ["POST", "PUT", "PATCH", "DELETE"].includes(reqMethod) &&
       url.includes('/api/') &&
-      !url.includes('/notifications') &&
-      !url.includes('notifications-') &&
       !url.includes('/auth?action=heartbeat') &&
+      !url.includes('/auth?action=logout') &&
       !url.includes('/auth/login')
     ) {
-      if (window.ErpNotifications && typeof window.ErpNotifications.syncSoon === "function") {
+      invalidateAllClientCaches();
+      if (
+        !url.includes('/notifications') &&
+        !url.includes('notifications-') &&
+        window.ErpNotifications && typeof window.ErpNotifications.syncSoon === "function"
+      ) {
         window.ErpNotifications.syncSoon();
       }
     }
@@ -4404,6 +4586,7 @@ window.ErpNotifications = (function () {
         status: drawerUnreadOnly ? "unread" : "all",
         sort: drawerSort
       });
+      if (isBackgroundRefresh) qs.set("bg_sync", "1");
       const res = await fetch(`${API_BASE}/notifications?${qs.toString()}`, {
         headers: authHeaders(),
         signal: drawerFetchAbort.signal
@@ -4697,41 +4880,52 @@ window.ErpNotifications = (function () {
     });
   }
 
-  function notifyOtherTabs(evtType) {
+  function notifyOtherTabs(evtType, extra = null) {
     try {
-      if (broadcastChannel) broadcastChannel.postMessage({ type: evtType, ts: Date.now() });
+      const payload = { type: evtType, ts: Date.now(), ...(extra || {}) };
+      if (broadcastChannel) broadcastChannel.postMessage(payload);
       else localStorage.setItem("erp_notif_sync_ping", `${evtType}:${Date.now()}`);
     } catch (_) {}
   }
 
-  async function pollNow(includeDigest = false) {
-    if (isPolling || !getToken()) return;
-    isPolling = true;
+  function readSharedPollCache(uid, maxAgeMs) {
     try {
-      const qs = new URLSearchParams({
-        action: "poll",
-        since_id: String(lastSeenMaxId || 0),
-        sort: drawerSort,
-        limit: "25"
-      });
-      if (includeDigest) qs.set("include_digest", "1");
+      const raw = localStorage.getItem(SHARED_NOTIF_POLL_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.data) return null;
+      if (String(parsed.uid || "") !== String(uid || "") || parsed.sort !== drawerSort) return null;
+      if ((Date.now() - Number(parsed.ts || 0)) > maxAgeMs) return null;
+      return parsed.data;
+    } catch (_) {
+      return null;
+    }
+  }
 
-      const res = await fetch(`${API_BASE}/notifications?${qs.toString()}`, { headers: authHeaders() });
-      if (!res || !res.ok) return;
-      const data = await res.json();
-      if (!data.success) return;
+  function writeSharedPollCache(uid, data) {
+    try {
+      const payload = { ts: Date.now(), uid: String(uid || ""), sort: drawerSort, data };
+      localStorage.setItem(SHARED_NOTIF_POLL_KEY, JSON.stringify(payload));
+      if (broadcastChannel) broadcastChannel.postMessage({ type: "poll_data", ...payload });
+    } catch (_) {}
+  }
 
-      const prevMax = lastSeenMaxId;
-      state.summary = data.summary || state.summary;
-      state.items = Array.isArray(data.notifications) ? data.notifications : state.items;
-      if (data.preferences) {
-        state.preferences = { ...state.preferences, ...data.preferences };
-        if (!drawerSort && data.preferences.default_sort) drawerSort = data.preferences.default_sort;
-      }
+  async function applyPollPayload(data, { fromCache = false } = {}) {
+    if (!data || !data.success) return;
+    const prevMax = lastSeenMaxId;
+    const prevUnread = Number(state.summary?.unread_count || 0);
+    const prevTotalActive = Number(state.summary?.total_active || 0);
+    state.summary = data.summary || state.summary;
+    state.items = Array.isArray(data.notifications) ? data.notifications : state.items;
+    if (data.preferences) {
+      state.preferences = { ...state.preferences, ...data.preferences };
+      if (!drawerSort && data.preferences.default_sort) drawerSort = data.preferences.default_sort;
+    }
 
-      const nextMax = parseInt(data.summary?.max_id || 0, 10) || prevMax;
-      if (nextMax > lastSeenMaxId) lastSeenMaxId = nextMax;
+    const nextMax = parseInt(data.summary?.max_id || 0, 10) || prevMax;
+    if (nextMax > lastSeenMaxId) lastSeenMaxId = nextMax;
 
+    if (!fromCache) {
       if (initialBaselineSet && Array.isArray(data.new_items) && data.new_items.length > 0) {
         let highestPrioRank = 99;
         let topPriority = "low";
@@ -4748,26 +4942,75 @@ window.ErpNotifications = (function () {
           playAlertTone(topPriority);
         }
       } else if (!initialBaselineSet) {
-        // Surface very recent unread Critical/High notifications on initial login/load if not already shown
         replayRecentUnreadDesktopAlerts(2).catch(() => {});
       }
-      initialBaselineSet = true;
+    }
+    initialBaselineSet = true;
 
-      updateBellAndTitle();
-      if (drawerOpen) {
-        fetchDrawerNotifications(1, false, { background: true });
+    updateBellAndTitle();
+    const curUnread = Number(state.summary?.unread_count || 0);
+    const curTotalActive = Number(state.summary?.total_active || 0);
+    const summaryChanged = curUnread !== prevUnread || curTotalActive !== prevTotalActive || nextMax !== prevMax;
+    if (drawerOpen && summaryChanged) {
+      fetchDrawerNotifications(1, false, { background: true });
+    }
+    notifySubscribers();
+  }
+
+  async function pollNow(includeDigest = false, force = false) {
+    if (isPolling || !getToken()) return;
+    const uid = window.currentUser?.id || getUser()?.id || "";
+    const isHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+
+    if (!force && !includeDigest) {
+      const fresh = readSharedPollCache(uid, isHidden ? 150000 : 35000);
+      if (fresh) {
+        await applyPollPayload(fresh, { fromCache: true });
+        return;
       }
-      notifySubscribers();
+      // If another open tab already acquired the poll lock within 8s, let it populate shared cache
+      try {
+        const lockTs = parseInt(localStorage.getItem(SHARED_NOTIF_LOCK_KEY) || "0", 10) || 0;
+        if (lockTs && (Date.now() - lockTs) < 8000) return;
+      } catch (_) {}
+    }
+
+    isPolling = true;
+    try { localStorage.setItem(SHARED_NOTIF_LOCK_KEY, String(Date.now())); } catch (_) {}
+    try {
+      const qs = new URLSearchParams({
+        action: "poll",
+        since_id: String(lastSeenMaxId || 0),
+        sort: drawerSort,
+        limit: "25"
+      });
+      if (includeDigest) qs.set("include_digest", "1");
+
+      // Piggyback session heartbeat onto the active poll when overdue (eliminates separate /api/auth?action=heartbeat calls)
+      const shouldPulseHeartbeat = !isHidden && isSharedHeartbeatDue(110000);
+      if (shouldPulseHeartbeat) {
+        qs.set("heartbeat", "1");
+        recordSharedHeartbeat();
+      }
+
+      const res = await fetch(`${API_BASE}/notifications?${qs.toString()}`, { headers: authHeaders() });
+      if (!res || !res.ok) return;
+      const data = await res.json();
+      if (!data.success) return;
+
+      writeSharedPollCache(uid, data);
+      await applyPollPayload(data, { fromCache: false });
     } catch (_) {
     } finally {
       isPolling = false;
+      try { localStorage.removeItem(SHARED_NOTIF_LOCK_KEY); } catch (_) {}
     }
   }
 
   function syncSoon() {
     if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
     syncDebounceTimer = setTimeout(() => {
-      pollNow(false);
+      pollNow(false, true);
     }, 380);
   }
 
@@ -4781,8 +5024,7 @@ window.ErpNotifications = (function () {
       headers: authHeaders(),
       body: JSON.stringify({ ids })
     }).catch(() => {});
-    await pollNow(false);
-    notifyOtherTabs("notif_changed");
+    await pollNow(false, true);
   }
 
   async function markAllRead(filters = {}) {
@@ -4791,8 +5033,7 @@ window.ErpNotifications = (function () {
       headers: authHeaders(),
       body: JSON.stringify(filters)
     }).catch(() => {});
-    await pollNow(false);
-    notifyOtherTabs("notif_changed");
+    await pollNow(false, true);
   }
 
   async function dismiss(idOrIds) {
@@ -4805,8 +5046,7 @@ window.ErpNotifications = (function () {
       headers: authHeaders(),
       body: JSON.stringify({ ids })
     }).catch(() => {});
-    await pollNow(false);
-    notifyOtherTabs("notif_changed");
+    await pollNow(false, true);
   }
 
   async function clearRead() {
@@ -4814,8 +5054,7 @@ window.ErpNotifications = (function () {
       method: "POST",
       headers: authHeaders()
     }).catch(() => {});
-    await pollNow(false);
-    notifyOtherTabs("notif_changed");
+    await pollNow(false, true);
   }
 
   async function savePreferences(prefs) {
@@ -4828,7 +5067,7 @@ window.ErpNotifications = (function () {
     if (data.success && data.preferences) {
       state.preferences = { ...state.preferences, ...data.preferences };
       drawerSort = state.preferences.default_sort || "priority";
-      notifyOtherTabs("prefs_changed");
+      notifyOtherTabs("prefs_changed", { preferences: state.preferences });
       notifySubscribers();
     }
     return data;
@@ -4836,9 +5075,9 @@ window.ErpNotifications = (function () {
 
   function scheduleAdaptivePoll() {
     if (pollTimer) clearInterval(pollTimer);
-    const intervalMs = document.visibilityState === "hidden" ? 60000 : 25000;
+    const intervalMs = document.visibilityState === "hidden" ? 180000 : 45000;
     pollTimer = setInterval(() => {
-      if (getToken()) pollNow(false);
+      if (getToken()) pollNow(false, false);
     }, intervalMs);
   }
 
@@ -4875,14 +5114,35 @@ window.ErpNotifications = (function () {
     document.addEventListener("visibilitychange", () => {
       scheduleAdaptivePoll();
       if (document.visibilityState === "visible" && getToken()) {
-        syncSoon();
+        const uid = window.currentUser?.id || getUser()?.id || "";
+        const fresh = readSharedPollCache(uid, 20000);
+        if (fresh) {
+          applyPollPayload(fresh, { fromCache: true });
+        } else {
+          pollNow(false, false);
+        }
       }
     });
 
     if (typeof BroadcastChannel !== "undefined") {
       try {
         broadcastChannel = new BroadcastChannel("erp_notifications_sync");
-        broadcastChannel.onmessage = () => pollNow(false);
+        broadcastChannel.onmessage = (ev) => {
+          const msg = ev?.data;
+          if (!msg) return;
+          if (msg.type === "poll_data" && msg.data) {
+            const uid = window.currentUser?.id || getUser()?.id || "";
+            if (String(msg.uid || "") === String(uid || "") && msg.sort === drawerSort) {
+              applyPollPayload(msg.data, { fromCache: true });
+            }
+          } else if (msg.type === "prefs_changed" && msg.preferences) {
+            state.preferences = { ...state.preferences, ...msg.preferences };
+            drawerSort = state.preferences.default_sort || "priority";
+            notifySubscribers();
+          } else if (msg.type === "notif_changed") {
+            pollNow(false, false);
+          }
+        };
       } catch (_) {}
     }
 

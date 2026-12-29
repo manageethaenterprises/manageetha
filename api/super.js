@@ -24,6 +24,13 @@ const { SECURITY_ONLY_MENU_KEYS, isAuthorizedSecuritySuperadmin, withRequestMoni
 const { MODULE_AUDIT_TABLES, ensureAuditColumnsForTables, ensureAuditLogsSchema, hydrateActorUsernames } = require('../shared/auditTrail');
 const { getModificationAlertConfig, saveModificationAlertConfig } = require('../shared/modificationAlert');
 const { safeEmitNotification, normalizePriority } = require('../shared/notificationCenter');
+const { computeConsolidatedDashboardSummary } = require('../shared/dashboardSummary');
+const {
+  buildReadCacheKey,
+  shouldBypassReadCache,
+  getOrLoadCached,
+  sendCachedJsonResponse
+} = require('../shared/readCache');
 
 let invoiceColsEnsured = false;
 async function ensureCompanyInvoiceColumns(sql) {
@@ -105,7 +112,7 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
     }
 
     // ═══════════════ 1. DASHBOARD STATS ═══════════════
-    if (action === 'dashboard-stats') {
+    if (action === 'dashboard-stats' || action === 'dashboard-summary') {
       const isSuper = isSuperadminUser(user);
       const requestedComp = req.query.company_id || user.company_id || (isSuper ? 'all' : '1');
       if (!isSuper && requestedComp && requestedComp !== 'all') {
@@ -118,253 +125,19 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const startDate = toSafeDateStr(req.query.start_date, '1970-01-01');
       const endDate = toSafeDateStr(req.query.end_date, '2099-12-31');
 
-      const cId = companyId !== 'all' ? toSafeInt(companyId) : null;
-      const filterCompany = Boolean(cId);
-
-      const startMs = Date.parse(`${startDate}T00:00:00Z`);
-      const endMs = Date.parse(`${endDate}T00:00:00Z`);
-      const spanDays = (!isNaN(startMs) && !isNaN(endMs)) ? Math.max(0, Math.round((endMs - startMs) / 86400000)) : 365;
-      const granularity = spanDays <= 62 ? 'day' : 'month';
-      const bucketFmt = granularity === 'day' ? 'YYYY-MM-DD' : 'YYYY-MM';
-
-      let companyIds = [];
-      if (filterCompany) {
-        companyIds = [cId];
-        try {
-          const children = await sql`SELECT id FROM companies WHERE parent_company_id = ${cId}`;
-          children.forEach(c => { if (!companyIds.includes(c.id)) companyIds.push(c.id); });
-        } catch (e) {}
-      }
-
-      // Run all KPI, company-breakdown, and chart time-series aggregations concurrently
-      const [
-        salesQuery,
-        returnsQuery,
-        serviceQuery,
-        expenseQuery,
-        salaryQuery,
-        purchaseQuery,
-        capitalQuery,
-        companyBreakdown,
-        coreSeriesRows,
-        extraSeriesRows
-      ] = await Promise.all([
-        filterCompany
-          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds}) AND COALESCE(cancelled, false) = false`
-          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_sales, COUNT(id) as count_sales FROM sales WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND COALESCE(cancelled, false) = false`,
-        (filterCompany
-          ? sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE (return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
-          : sql`SELECT COALESCE(SUM(refund_amount), 0) as total_returns, COUNT(id) as count_returns FROM sales_returns WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})`
-        ).catch(() => [{ total_returns: 0, count_returns: 0 }]),
-        filterCompany
-          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_service, COUNT(id) as count_services FROM service_jobs WHERE created_at::date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
-          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_service, COUNT(id) as count_services FROM service_jobs WHERE created_at::date BETWEEN ${startDate} AND ${endDate}`,
-        filterCompany
-          ? sql`SELECT COALESCE(SUM(amount), 0) as total_expenses, COUNT(id) as count_expenses FROM expenses WHERE expense_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds}) AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')`
-          : sql`SELECT COALESCE(SUM(amount), 0) as total_expenses, COUNT(id) as count_expenses FROM expenses WHERE expense_date BETWEEN ${startDate} AND ${endDate} AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')`,
-        (filterCompany
-          ? sql`SELECT COALESCE(SUM(net_salary), 0) as total_salaries FROM payroll WHERE payment_status = 'paid' AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate})) AND company_id = ANY(${companyIds})`
-          : sql`SELECT COALESCE(SUM(net_salary), 0) as total_salaries FROM payroll WHERE payment_status = 'paid' AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))`
-        ).catch(() => [{ total_salaries: 0 }]),
-        filterCompany
-          ? sql`SELECT COALESCE(SUM(grand_total), 0) as total_purchases FROM purchases WHERE purchase_date BETWEEN ${startDate} AND ${endDate} AND company_id = ANY(${companyIds})`
-          : sql`SELECT COALESCE(SUM(grand_total), 0) as total_purchases FROM purchases WHERE purchase_date BETWEEN ${startDate} AND ${endDate}`,
-        filterCompany
-          ? sql`SELECT COALESCE(SUM(new_value), 0) as current_capital FROM capital_entries WHERE id IN (SELECT MAX(id) FROM capital_entries GROUP BY company_id) AND company_id = ANY(${companyIds})`
-          : sql`SELECT COALESCE(SUM(new_value), 0) as current_capital FROM capital_entries WHERE id IN (SELECT MAX(id) FROM capital_entries GROUP BY company_id)`,
-        (isSuper && companyId === 'all')
-          ? sql`
-              SELECT c.id, c.name, c.city,
-                     c.modified_by,
-                     COALESCE(NULLIF(CASE WHEN c.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(c.modified_by_name) END, ''), u_mod.username) as modified_by_name,
-                     COALESCE(c.modified_at, c.created_at) as modified_at,
-                     COALESCE(s.total_sales, 0) as sales,
-                     COALESCE(ret.total_returns, 0) as returns,
-                     COALESCE(e.total_expenses, 0) as expenses,
-                     COALESCE(srv.total_service, 0) as services
-              FROM companies c
-              LEFT JOIN users u_mod ON u_mod.id = c.modified_by
-              LEFT JOIN (
-                SELECT company_id, SUM(grand_total) as total_sales FROM sales
-                WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND COALESCE(cancelled, false) = false GROUP BY company_id
-              ) s ON c.id = s.company_id
-              LEFT JOIN (
-                SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
-                WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}) GROUP BY company_id
-              ) ret ON c.id = ret.company_id
-              LEFT JOIN (
-                SELECT company_id, SUM(amount) as total_expenses FROM expenses
-                WHERE expense_date BETWEEN ${startDate} AND ${endDate}
-                  AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
-                GROUP BY company_id
-              ) e ON c.id = e.company_id
-              LEFT JOIN (
-                SELECT company_id, SUM(grand_total) as total_service FROM service_jobs
-                WHERE created_at::date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
-              ) srv ON c.id = srv.company_id
-              WHERE c.is_active = true
-              ORDER BY c.name
-            `
-          : sql`
-              SELECT c.id, c.name, c.city,
-                     c.modified_by,
-                     COALESCE(NULLIF(CASE WHEN c.modified_by_name ~ '^User #[0-9]+$' THEN NULL ELSE TRIM(c.modified_by_name) END, ''), u_mod.username) as modified_by_name,
-                     COALESCE(c.modified_at, c.created_at) as modified_at,
-                     COALESCE(s.total_sales, 0) as sales,
-                     COALESCE(ret.total_returns, 0) as returns,
-                     COALESCE(e.total_expenses, 0) as expenses,
-                     COALESCE(srv.total_service, 0) as services
-              FROM companies c
-              LEFT JOIN users u_mod ON u_mod.id = c.modified_by
-              LEFT JOIN (
-                SELECT company_id, SUM(grand_total) as total_sales FROM sales
-                WHERE sale_date BETWEEN ${startDate} AND ${endDate} AND COALESCE(cancelled, false) = false GROUP BY company_id
-              ) s ON c.id = s.company_id
-              LEFT JOIN (
-                SELECT company_id, SUM(refund_amount) as total_returns FROM sales_returns
-                WHERE return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}) GROUP BY company_id
-              ) ret ON c.id = ret.company_id
-              LEFT JOIN (
-                SELECT company_id, SUM(amount) as total_expenses FROM expenses
-                WHERE expense_date BETWEEN ${startDate} AND ${endDate}
-                  AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
-                GROUP BY company_id
-              ) e ON c.id = e.company_id
-              LEFT JOIN (
-                SELECT company_id, SUM(grand_total) as total_service FROM service_jobs
-                WHERE created_at::date BETWEEN ${startDate} AND ${endDate} GROUP BY company_id
-              ) srv ON c.id = srv.company_id
-              WHERE c.id = ANY(${companyIds})
-              ORDER BY c.name
-            `,
-        (sql`
-          SELECT bucket,
-                 SUM(sales)::numeric(15,2) as sales,
-                 SUM(services)::numeric(15,2) as services,
-                 SUM(expenses)::numeric(15,2) as expenses,
-                 SUM(purchases)::numeric(15,2) as purchases
-          FROM (
-            SELECT TO_CHAR(sale_date::date, ${bucketFmt}) as bucket, SUM(grand_total) as sales, 0::numeric as services, 0::numeric as expenses, 0::numeric as purchases
-            FROM sales
-            WHERE sale_date IS NOT NULL AND sale_date BETWEEN ${startDate} AND ${endDate}
-              AND COALESCE(cancelled, false) = false
-              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
-            GROUP BY 1
-            UNION ALL
-            SELECT TO_CHAR(created_at::date, ${bucketFmt}) as bucket, 0::numeric, SUM(grand_total), 0::numeric, 0::numeric
-            FROM service_jobs
-            WHERE created_at IS NOT NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}
-              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
-            GROUP BY 1
-            UNION ALL
-            SELECT TO_CHAR(expense_date::date, ${bucketFmt}) as bucket, 0::numeric, 0::numeric, SUM(amount), 0::numeric
-            FROM expenses
-            WHERE expense_date IS NOT NULL AND expense_date BETWEEN ${startDate} AND ${endDate}
-              AND (receipt_number IS NULL OR receipt_number NOT LIKE 'EXP-PUR-%')
-              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
-            GROUP BY 1
-            UNION ALL
-            SELECT TO_CHAR(purchase_date::date, ${bucketFmt}) as bucket, 0::numeric, 0::numeric, 0::numeric, SUM(grand_total)
-            FROM purchases
-            WHERE purchase_date IS NOT NULL AND purchase_date BETWEEN ${startDate} AND ${endDate}
-              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
-            GROUP BY 1
-          ) core_streams
-          WHERE bucket IS NOT NULL
-          GROUP BY bucket
-          ORDER BY bucket ASC
-        `).catch(() => []),
-        (sql`
-          SELECT bucket,
-                 SUM(returns)::numeric(15,2) as returns,
-                 SUM(salaries)::numeric(15,2) as salaries
-          FROM (
-            SELECT TO_CHAR(COALESCE(return_date::date, created_at::date), ${bucketFmt}) as bucket, SUM(refund_amount) as returns, 0::numeric as salaries
-            FROM sales_returns
-            WHERE (return_date::date BETWEEN ${startDate} AND ${endDate} OR (return_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))
-              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
-            GROUP BY 1
-            UNION ALL
-            SELECT TO_CHAR(COALESCE(payment_date::date, created_at::date), ${bucketFmt}) as bucket, 0::numeric, SUM(net_salary)
-            FROM payroll
-            WHERE payment_status = 'paid'
-              AND (payment_date BETWEEN ${startDate} AND ${endDate} OR (payment_date IS NULL AND created_at::date BETWEEN ${startDate} AND ${endDate}))
-              AND (${!filterCompany} OR company_id = ANY(${companyIds}))
-            GROUP BY 1
-          ) extra_streams
-          WHERE bucket IS NOT NULL
-          GROUP BY bucket
-          ORDER BY bucket ASC
-        `).catch(() => [])
-      ]);
-
-      const totalSalesGross = parseFloat(salesQuery[0].total_sales || 0);
-      const totalReturnsAmt = parseFloat(returnsQuery[0].total_returns || 0);
-      const netSales = totalSalesGross - totalReturnsAmt;
-      const totalRevenue = netSales + parseFloat(serviceQuery[0].total_service || 0);
-      const totalOutflow = parseFloat(expenseQuery[0].total_expenses || 0) + parseFloat(salaryQuery[0].total_salaries || 0) + parseFloat(purchaseQuery[0].total_purchases || 0);
-      const netProfit = totalRevenue - totalOutflow;
-
-      // Merge core & optional trend buckets chronologically
-      const seriesMap = new Map();
-      const upsertBucket = (b) => {
-        if (!b) return null;
-        if (!seriesMap.has(b)) {
-          seriesMap.set(b, { bucket: b, sales: 0, services: 0, returns: 0, expenses: 0, salaries: 0, purchases: 0 });
-        }
-        return seriesMap.get(b);
-      };
-      (Array.isArray(coreSeriesRows) ? coreSeriesRows : []).forEach(r => {
-        const entry = upsertBucket(r.bucket);
-        if (!entry) return;
-        entry.sales += parseFloat(r.sales || 0);
-        entry.services += parseFloat(r.services || 0);
-        entry.expenses += parseFloat(r.expenses || 0);
-        entry.purchases += parseFloat(r.purchases || 0);
-      });
-      (Array.isArray(extraSeriesRows) ? extraSeriesRows : []).forEach(r => {
-        const entry = upsertBucket(r.bucket);
-        if (!entry) return;
-        entry.returns += parseFloat(r.returns || 0);
-        entry.salaries += parseFloat(r.salaries || 0);
-      });
-
-      const chartSeries = Array.from(seriesMap.values())
-        .sort((a, b) => a.bucket.localeCompare(b.bucket))
-        .map(item => {
-          const inflow = (item.sales - item.returns) + item.services;
-          const outflow = item.expenses + item.salaries + item.purchases;
-          return {
-            ...item,
-            inflow,
-            outflow,
-            net: inflow - outflow
-          };
-        });
-
-      return res.status(200).json({
-        success: true,
-        stats: {
-          total_sales: totalSalesGross,
-          count_sales: parseInt(salesQuery[0].count_sales || 0),
-          total_returns: totalReturnsAmt,
-          count_returns: parseInt(returnsQuery[0].count_returns || 0),
-          net_sales: netSales,
-          total_service: parseFloat(serviceQuery[0].total_service || 0),
-          count_services: parseInt(serviceQuery[0].count_services || 0),
-          total_expenses: parseFloat(expenseQuery[0].total_expenses || 0),
-          total_salaries: parseFloat(salaryQuery[0].total_salaries || 0),
-          total_purchases: parseFloat(purchaseQuery[0].total_purchases || 0),
-          total_revenue: totalRevenue,
-          total_outflow: totalOutflow,
-          net_profit: netProfit,
-          is_loss: netProfit < 0,
-          current_capital: parseFloat(capitalQuery[0].current_capital || 0),
-        },
-        company_breakdown: companyBreakdown,
-        chart_series: chartSeries,
-        chart_meta: { granularity, start_date: startDate, end_date: endDate }
-      });
+      const dashKey = buildReadCacheKey(
+        'super',
+        'dashboard-stats',
+        { sa: isSuper ? 1 : 0, comp: companyId },
+        { start_date: startDate, end_date: endDate, company_id: companyId }
+      );
+      const cached = await getOrLoadCached(
+        'super',
+        dashKey,
+        { ttlMs: 30000, bypass: shouldBypassReadCache(req) },
+        () => computeConsolidatedDashboardSummary(sql, { user, req })
+      );
+      return sendCachedJsonResponse(req, res, cached, { maxAgeSec: 15, swrSec: 30 });
     }
 
     // ═══════════════ 2. COMPANIES CRUD ═══════════════
@@ -372,74 +145,89 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
       const pg = parsePaginationParams(req, 10);
       const searchQ = normalizeSearchQuery(req);
       const searchPat = buildSafeIlikePattern(req);
+      const isSuperCompView = user.role === 'superadmin';
+      const compCacheKey = buildReadCacheKey(
+        'super',
+        'companies-list',
+        { sa: isSuperCompView ? 1 : 0, comp: isSuperCompView ? 'all' : (user.company_id || 0) },
+        req.query
+      );
 
-      if (user.role === 'superadmin') {
-        let totalCount = 0;
-        let parentOptions = undefined;
-        if (pg.isPaged) {
-          const [cntRows, pRows] = await Promise.all([
-            sql`
-              SELECT COUNT(*)::int as total
+      const cachedComps = await getOrLoadCached(
+        'super',
+        compCacheKey,
+        { ttlMs: 45000, bypass: shouldBypassReadCache(req) },
+        async () => {
+          if (isSuperCompView) {
+            let totalCount = 0;
+            let parentOptions = undefined;
+            if (pg.isPaged) {
+              const [cntRows, pRows] = await Promise.all([
+                sql`
+                  SELECT COUNT(*)::int as total
+                  FROM companies c
+                  LEFT JOIN companies p ON c.parent_company_id = p.id
+                  WHERE (${searchPat === null} OR COALESCE(c.name, '') ILIKE ${searchPat} OR COALESCE(c.gstin, '') ILIKE ${searchPat} OR COALESCE(c.city, '') ILIKE ${searchPat})
+                `,
+                sql`SELECT id, name, gstin FROM companies WHERE parent_company_id IS NULL ORDER BY id ASC`
+              ]);
+              totalCount = cntRows[0]?.total || 0;
+              parentOptions = pRows;
+            }
+            const rows = await sql`
+              SELECT c.*, p.name as parent_name, u_mod.username as modified_by_username
               FROM companies c
               LEFT JOIN companies p ON c.parent_company_id = p.id
+              LEFT JOIN users u_mod ON u_mod.id = c.modified_by
               WHERE (${searchPat === null} OR COALESCE(c.name, '') ILIKE ${searchPat} OR COALESCE(c.gstin, '') ILIKE ${searchPat} OR COALESCE(c.city, '') ILIKE ${searchPat})
-            `,
-            sql`SELECT id, name, gstin FROM companies WHERE parent_company_id IS NULL ORDER BY id ASC`
-          ]);
-          totalCount = cntRows[0]?.total || 0;
-          parentOptions = pRows;
-        }
-        const rows = await sql`
-          SELECT c.*, p.name as parent_name, u_mod.username as modified_by_username
-          FROM companies c
-          LEFT JOIN companies p ON c.parent_company_id = p.id
-          LEFT JOIN users u_mod ON u_mod.id = c.modified_by
-          WHERE (${searchPat === null} OR COALESCE(c.name, '') ILIKE ${searchPat} OR COALESCE(c.gstin, '') ILIKE ${searchPat} OR COALESCE(c.city, '') ILIKE ${searchPat})
-          ORDER BY c.id ASC
-          LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
-        `;
-        hydrateActorUsernames(rows);
-        return res.status(200).json({
-          success: true,
-          companies: rows,
-          parent_options: parentOptions,
-          pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
-        });
-      }
+              ORDER BY c.id ASC
+              LIMIT ${pg.isPaged ? pg.limit : 100000} OFFSET ${pg.isPaged ? pg.offset : 0}
+            `;
+            hydrateActorUsernames(rows);
+            return {
+              success: true,
+              companies: rows,
+              parent_options: parentOptions,
+              pagination: pg.isPaged ? buildPaginationMeta(totalCount, pg.page, pg.limit) : undefined
+            };
+          }
 
-      let rows = [];
-      if (user.company_id) {
-        const userCompId = toSafeInt(user.company_id);
-        if (userCompId) {
-          rows = await sql`
-            WITH target AS (
-              SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}
-            )
-            SELECT c.*, p.name as parent_name, u_mod.username as modified_by_username
-            FROM companies c
-            LEFT JOIN companies p ON c.parent_company_id = p.id
-            LEFT JOIN users u_mod ON u_mod.id = c.modified_by
-            CROSS JOIN target t
-            WHERE c.id = COALESCE(t.parent_company_id, t.id)
-               OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
-               OR (NULLIF(TRIM(COALESCE(t.gstin, '')), '') IS NOT NULL AND c.gstin IS NOT NULL AND c.gstin != '' AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(t.gstin)))
-            ORDER BY c.id ASC
-          `;
+          let rows = [];
+          if (user.company_id) {
+            const userCompId = toSafeInt(user.company_id);
+            if (userCompId) {
+              rows = await sql`
+                WITH target AS (
+                  SELECT id, parent_company_id, gstin FROM companies WHERE id = ${userCompId}
+                )
+                SELECT c.*, p.name as parent_name, u_mod.username as modified_by_username
+                FROM companies c
+                LEFT JOIN companies p ON c.parent_company_id = p.id
+                LEFT JOIN users u_mod ON u_mod.id = c.modified_by
+                CROSS JOIN target t
+                WHERE c.id = COALESCE(t.parent_company_id, t.id)
+                   OR c.parent_company_id = COALESCE(t.parent_company_id, t.id)
+                   OR (NULLIF(TRIM(COALESCE(t.gstin, '')), '') IS NOT NULL AND c.gstin IS NOT NULL AND c.gstin != '' AND LOWER(TRIM(c.gstin)) = LOWER(TRIM(t.gstin)))
+                ORDER BY c.id ASC
+              `;
+            }
+          }
+          hydrateActorUsernames(rows);
+          const qLower = searchQ.toLowerCase();
+          const filteredRows = qLower
+            ? rows.filter(r => (r.name || '').toLowerCase().includes(qLower) || (r.gstin || '').toLowerCase().includes(qLower) || (r.city || '').toLowerCase().includes(qLower))
+            : rows;
+          const sliced = pg.isPaged ? applyPagedSliceFallback(filteredRows, pg) : { rows: filteredRows, pagination: undefined };
+          const parentOptions = pg.isPaged ? rows.filter(c => !c.parent_company_id).map(c => ({ id: c.id, name: c.name, gstin: c.gstin })) : undefined;
+          return {
+            success: true,
+            companies: sliced.rows,
+            parent_options: parentOptions,
+            pagination: sliced.pagination
+          };
         }
-      }
-      hydrateActorUsernames(rows);
-      const qLower = searchQ.toLowerCase();
-      const filteredRows = qLower
-        ? rows.filter(r => (r.name || '').toLowerCase().includes(qLower) || (r.gstin || '').toLowerCase().includes(qLower) || (r.city || '').toLowerCase().includes(qLower))
-        : rows;
-      const sliced = pg.isPaged ? applyPagedSliceFallback(filteredRows, pg) : { rows: filteredRows, pagination: undefined };
-      const parentOptions = pg.isPaged ? rows.filter(c => !c.parent_company_id).map(c => ({ id: c.id, name: c.name, gstin: c.gstin })) : undefined;
-      return res.status(200).json({
-        success: true,
-        companies: sliced.rows,
-        parent_options: parentOptions,
-        pagination: sliced.pagination
-      });
+      );
+      return sendCachedJsonResponse(req, res, cachedComps, { maxAgeSec: 20, swrSec: 40 });
     }
 
     else if (action === 'company-create') {
@@ -1317,24 +1105,33 @@ module.exports = withRequestMonitor('super', async function handler(req, res) {
     }
 
     else if (action === 'menu-categories-list') {
-      await ensureMenuCatalogSynced(sql);
-      const categories = await sql`
-        SELECT mc.*,
-               COALESCE(
-                 json_agg(json_build_object(
-                   'menu_key', m.menu_key,
-                   'menu_label', m.menu_label,
-                   'icon', m.icon,
-                   'sort_order', m.sort_order
-                 ) ORDER BY m.sort_order) FILTER (WHERE m.id IS NOT NULL AND NOT (m.menu_key = ANY(${SECURITY_ONLY_MENU_KEYS}))),
-                 '[]'::json
-               ) as menus
-        FROM menu_categories mc
-        LEFT JOIN menus m ON mc.id = m.category_id
-        GROUP BY mc.id
-        ORDER BY mc.sort_order
-      `;
-      return res.status(200).json({ success: true, categories });
+      const catKey = buildReadCacheKey('super', 'menu-categories-list', {}, {});
+      const cachedCats = await getOrLoadCached(
+        'super',
+        catKey,
+        { ttlMs: 60000, bypass: shouldBypassReadCache(req) },
+        async () => {
+          await ensureMenuCatalogSynced(sql);
+          const categories = await sql`
+            SELECT mc.*,
+                   COALESCE(
+                     json_agg(json_build_object(
+                       'menu_key', m.menu_key,
+                       'menu_label', m.menu_label,
+                       'icon', m.icon,
+                       'sort_order', m.sort_order
+                     ) ORDER BY m.sort_order) FILTER (WHERE m.id IS NOT NULL AND NOT (m.menu_key = ANY(${SECURITY_ONLY_MENU_KEYS}))),
+                     '[]'::json
+                   ) as menus
+            FROM menu_categories mc
+            LEFT JOIN menus m ON mc.id = m.category_id
+            GROUP BY mc.id
+            ORDER BY mc.sort_order
+          `;
+          return { success: true, categories };
+        }
+      );
+      return sendCachedJsonResponse(req, res, cachedCats, { maxAgeSec: 30, swrSec: 60 });
     }
 
     else if (action === 'get-role-menu-mapping') {

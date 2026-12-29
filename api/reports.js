@@ -5,6 +5,13 @@ const { verifySessionToken } = require("../shared/authSession");
 const { isSuperadminUser, canAccessCompany, safeErrorPayload } = require("../shared/sqlSafety");
 const { withRequestMonitor } = require("../shared/securityMonitor");
 const { ensureAuditColumnsForTables, MODULE_AUDIT_TABLES } = require("../shared/auditTrail");
+const { computeConsolidatedDashboardSummary } = require("../shared/dashboardSummary");
+const {
+  buildReadCacheKey,
+  shouldBypassReadCache,
+  getOrLoadCached,
+  sendCachedJsonResponse
+} = require("../shared/readCache");
 
 let reportsBootSchemaDone = false;
 
@@ -49,6 +56,24 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
     const moduleFilter = (req.query.module || "all").toLowerCase();
     const flowFilter = (req.query.flow || "all").toLowerCase(); // 'inward', 'outward', or 'all'
 
+    // ═══════════════ 0. CONSOLIDATED EXECUTIVE DASHBOARD SUMMARY ═══════════════
+    if (action === "dashboard-summary" || action === "dashboard-stats") {
+      const dashKey = buildReadCacheKey(
+        "reports",
+        "dashboard-summary",
+        { sa: isSuperAdmin ? 1 : 0, comp: isAll ? "all" : targetCompId },
+        { start_date: startDate, end_date: endDate, company_id: compQuery }
+      );
+      const cachedDash = await getOrLoadCached(
+        "reports",
+        dashKey,
+        { ttlMs: 30000, bypass: shouldBypassReadCache(req) },
+        () => computeConsolidatedDashboardSummary(sql, { user, req })
+      );
+      return sendCachedJsonResponse(req, res, cachedDash, { maxAgeSec: 15, swrSec: 30 });
+    }
+
+    const executeReportHandlers = async (res) => {
     // ═════════════════════════════════════════════════════════════════════════
     // 1. AUDITOR TRANSACTIONS (All modules: Sales, Services, Expenses, Salaries, Purchases)
     // ═════════════════════════════════════════════════════════════════════════
@@ -1667,9 +1692,45 @@ module.exports = withRequestMonitor("reports", async function handler(req, res) 
     else {
       return res.status(404).json({ error: `Action '${action}' not recognized` });
     }
+    };
+
+    const reportCacheKey = buildReadCacheKey(
+      "reports",
+      action,
+      { sa: isSuperAdmin ? 1 : 0, comp: isAll ? "all" : targetCompId },
+      req.query
+    );
+    const cachedReport = await getOrLoadCached(
+      "reports",
+      reportCacheKey,
+      { ttlMs: 25000, bypass: shouldBypassReadCache(req) },
+      async () => {
+        let capturedStatus = 200;
+        let capturedPayload = null;
+        const captureRes = {
+          status(code) { capturedStatus = code; return this; },
+          json(body) { capturedPayload = body; return this; }
+        };
+        await executeReportHandlers(captureRes);
+        if (capturedStatus !== 200 || !capturedPayload || capturedPayload.success === false) {
+          return {
+            success: false,
+            __rawError: true,
+            __status: capturedStatus,
+            __body: capturedPayload || { error: "Report failed" }
+          };
+        }
+        return capturedPayload;
+      }
+    );
+
+    if (cachedReport?.payload?.__rawError) {
+      return res.status(cachedReport.payload.__status).json(cachedReport.payload.__body);
+    }
+    return sendCachedJsonResponse(req, res, cachedReport, { maxAgeSec: 15, swrSec: 30 });
 
   } catch (error) {
     console.error(`api/reports error [${action}]:`, error);
-    return res.status(500).json(safeErrorPayload("Server error", error));
+    return res.status(error.statusCode || 500).json(safeErrorPayload(error.statusCode ? error.message : "Server error", error));
   }
 });

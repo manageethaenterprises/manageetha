@@ -10105,13 +10105,13 @@ async function loadHistorySubTab() {
   subContent.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
       <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">Sales & Delivery Challan History</h3>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-        <select id="salesHistoryCancelStatusFilter" class="form-select" style="padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;min-width:170px;" title="Filter by cancelled status">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+        <select id="salesHistoryCancelStatusFilter" class="form-select" style="width:auto;min-width:160px;height:36px;box-sizing:border-box;flex-shrink:0;padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;" title="Filter by cancelled status">
           <option value="all">📋 All Sales &amp; DCs</option>
           <option value="active">✅ Active Only</option>
           <option value="cancelled">❌ Cancelled Only</option>
         </select>
-        <input type="text" id="salesHistorySearchInp" class="form-input" placeholder="🔍 Search Challan #, Customer, SKU, Product, Phone..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:330px;max-width:100%;">
+        <input type="text" id="salesHistorySearchInp" class="form-input" placeholder="🔍 Search Challan #, Customer, SKU, Phone..." style="width:280px;max-width:100%;height:36px;box-sizing:border-box;padding:6px 12px;font-size:12.5px;border-radius:6px;">
       </div>
     </div>
 
@@ -10696,28 +10696,28 @@ async function loadInvoicesSubTab() {
           <label for="invProductSkuFilterInp" style="display:block;font-size:12px;font-weight:800;color:var(--text1);margin-bottom:4px;">
             📦 Find Buyers by Product / SKU
           </label>
-          <input type="text" id="invProductSkuFilterInp" list="invProductSkuDatalist" class="form-input" placeholder="🔍 Enter SKU (e.g. SKU-001), Product Name, Brand, Model, Serial #..." style="width:100%;box-sizing:border-box;padding:7px 12px;font-size:12.5px;font-weight:600;border:1.5px solid rgba(99,102,241,0.4);border-radius:8px;">
+          <input type="text" id="invProductSkuFilterInp" list="invProductSkuDatalist" class="form-input" placeholder="🔍 Enter SKU (e.g. SKU-001), Product Name, Brand, Model, Serial #..." style="width:100%;height:36px;box-sizing:border-box;padding:6px 12px;font-size:12.5px;font-weight:600;border:1.5px solid rgba(99,102,241,0.4);border-radius:8px;">
           <datalist id="invProductSkuDatalist"></datalist>
         </div>
 
         <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;">
           <div>
             <label for="invFromDateFilter" style="display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;">📅 From Date</label>
-            <input type="date" id="invFromDateFilter" class="form-input" style="padding:6px 10px;font-size:12.5px;border-radius:8px;min-width:138px;">
+            <input type="date" id="invFromDateFilter" class="form-input" style="width:auto;min-width:138px;height:36px;box-sizing:border-box;padding:6px 10px;font-size:12.5px;border-radius:8px;">
           </div>
           <div>
             <label for="invToDateFilter" style="display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;">📅 To Date</label>
-            <input type="date" id="invToDateFilter" class="form-input" style="padding:6px 10px;font-size:12.5px;border-radius:8px;min-width:138px;">
+            <input type="date" id="invToDateFilter" class="form-input" style="width:auto;min-width:138px;height:36px;box-sizing:border-box;padding:6px 10px;font-size:12.5px;border-radius:8px;">
           </div>
           <div>
             <label for="invDeliveryStatusFilter" style="display:block;font-size:11px;font-weight:700;color:var(--text2);margin-bottom:4px;">🚚 Delivery Status (by DC)</label>
-            <select id="invDeliveryStatusFilter" class="form-select" style="padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:8px;min-width:185px;">
+            <select id="invDeliveryStatusFilter" class="form-select" style="width:auto;min-width:185px;height:36px;box-sizing:border-box;padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:8px;">
               <option value="all">📋 All Deliveries (All)</option>
               <option value="pending">⏳ Pending Deliveries (No DC)</option>
               <option value="delivered">🚚 Delivered (DC Raised)</option>
             </select>
           </div>
-          <button type="button" id="invClearProdSkuBtn" class="btn btn-sm btn-secondary" style="display:none;padding:7px 12px;font-weight:700;white-space:nowrap;height:36px;">✕ Clear Filters</button>
+          <button type="button" id="invClearProdSkuBtn" class="btn btn-sm btn-secondary" style="display:none;padding:6px 12px;font-weight:700;white-space:nowrap;height:36px;box-sizing:border-box;">✕ Clear Filters</button>
         </div>
       </div>
       <div id="invBuyerMatchSummary" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed rgba(99,102,241,0.25);font-size:12px;"></div>
@@ -10776,14 +10776,14 @@ async function loadInvoicesSubTab() {
     <!-- SECTION 2: RAISED TAX INVOICES & CUSTOM INVOICES -->
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
       <h3 style="font-size:16px;font-weight:600;color:var(--text1);margin:0;">🧾 Raised Tax Invoices &amp; Custom Invoices</h3>
-      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-        <button class="btn btn-primary" id="btnCreateCustomInvoice" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;font-weight:600;padding:8px 16px;border-radius:6px;box-shadow:0 2px 4px rgba(79,70,229,0.25);transition:all 0.15s ease;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">➕ Create Custom Invoice</button>
-        <select id="invCancelStatusFilter" class="form-select" style="padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;min-width:175px;" title="Filter by invoice cancellation status">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+        <button class="btn btn-primary" id="btnCreateCustomInvoice" style="background:linear-gradient(135deg,#4f46e5,#3b82f6);color:#fff;font-weight:600;height:36px;box-sizing:border-box;padding:0 14px;border-radius:6px;box-shadow:0 2px 4px rgba(79,70,229,0.25);transition:all 0.15s ease;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;flex-shrink:0;">➕ Create Custom Invoice</button>
+        <select id="invCancelStatusFilter" class="form-select" style="width:auto;min-width:160px;height:36px;box-sizing:border-box;flex-shrink:0;padding:6px 10px;font-size:12.5px;font-weight:600;border-radius:6px;" title="Filter by invoice cancellation status">
           <option value="all">📋 All Invoices</option>
           <option value="active">✅ Active Invoices</option>
           <option value="cancelled">❌ Cancelled Invoices</option>
         </select>
-        <input type="text" id="invSearchInp" class="form-input" placeholder="🔍 Search Invoice #, Customer, Phone, SKU, Product..." style="padding:6px 12px;font-size:12.5px;border-radius:6px;width:310px;max-width:100%;">
+        <input type="text" id="invSearchInp" class="form-input" placeholder="🔍 Search Invoice #, Customer, Phone, SKU..." style="width:265px;max-width:100%;height:36px;box-sizing:border-box;padding:6px 12px;font-size:12.5px;border-radius:6px;">
       </div>
     </div>
 

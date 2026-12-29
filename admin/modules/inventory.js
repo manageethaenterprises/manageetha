@@ -6325,7 +6325,7 @@ function openQuickAddProductModal(onProductCreated, defaultSupplierId = null) {
             </div>
 
             <div class="form-group" style="margin-bottom:0;">
-              <label class="form-label" style="font-size:12px;font-weight:600;margin-bottom:3px;">Selling Price (Incl. Tax ₹)</label>
+              <label class="form-label" style="font-size:12px;font-weight:600;margin-bottom:3px;">MRP (Incl Tax)</label>
               <input type="number" step="0.01" id="qpSelling" class="form-input" placeholder="e.g. 2950" style="padding:6px 10px;font-size:13px;">
             </div>
 
@@ -6349,6 +6349,11 @@ function openQuickAddProductModal(onProductCreated, defaultSupplierId = null) {
             <div class="form-group" style="margin-bottom:0;">
               <label class="form-label" style="font-size:12px;font-weight:600;margin-bottom:3px;">Min Stock Threshold</label>
               <input type="number" id="qpMinStock" class="form-input" value="5" style="padding:6px 10px;font-size:13px;">
+            </div>
+
+            <div class="form-group" style="grid-column: span 2;margin-bottom:0;">
+              <label class="form-label" style="font-size:12px;font-weight:600;margin-bottom:3px;">Rack No.</label>
+              <input type="text" id="qpRackNo" class="form-input" maxlength="50" placeholder="e.g. Rack A-1 / Shed A-1" style="padding:6px 10px;font-size:13px;">
             </div>
           </div>
         </div>
@@ -6481,6 +6486,7 @@ function openQuickAddProductModal(onProductCreated, defaultSupplierId = null) {
       hsn_sac: overlay.querySelector("#qpHsn").value.trim() || null,
       unit_of_measure: overlay.querySelector("#qpUnit").value,
       gst_rate: gstRateVal,
+      rack_no: (overlay.querySelector("#qpRackNo")?.value || "").trim() || null,
       weight: parseFloat(overlay.querySelector("#qpWeight").value || 0),
       purchase_rate: purRate,
       purchase_rate_incl_tax: purRateIncl,

@@ -978,6 +978,28 @@ tr:hover td {
   box-sizing: border-box;
 }
 
+.data-table.compact-modal-table {
+  width: 100%;
+  margin: 0;
+  font-size: 12px;
+  white-space: normal;
+}
+
+.data-table.compact-modal-table th {
+  padding: 9px 10px;
+  font-size: 11px;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.data-table.compact-modal-table td {
+  padding: 9px 10px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
 .col-brand-model {
   min-width: 165px;
   max-width: 245px;

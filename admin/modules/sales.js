@@ -10394,7 +10394,7 @@ async function openCancelInvoiceModal(invObj, onSuccess) {
   overlay.className = "modal-overlay";
   overlay.style.cssText = "position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.68);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
   overlay.innerHTML = `
-    <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:680px;width:100%;max-height:92vh;overflow-y:auto;padding:24px;border:1px solid var(--border);box-shadow:0 20px 25px -5px rgba(0,0,0,0.35);">
+    <div class="modal-content" style="background:var(--bg-primary);border-radius:12px;max-width:740px;width:100%;max-height:92vh;overflow-y:auto;padding:24px;border:1px solid var(--border);box-shadow:0 20px 25px -5px rgba(0,0,0,0.35);">
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;">
         <div>
           <h3 style="font-size:17px;font-weight:800;color:var(--danger);margin:0;">❌ Cancel Invoice #${esc(invObj.invoice_number || invObj.id)}</h3>
@@ -10496,8 +10496,8 @@ async function openCancelInvoiceModal(invObj, onSuccess) {
     if (skuEntries.length > 0) {
       previewHtml = `
         <div style="font-size:12px;font-weight:700;color:var(--text1);margin-bottom:6px;">📦 Inventory Adjustment Preview (Against Each SKU):</div>
-        <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;">
-          <table class="data-table" style="margin:0;font-size:11.5px;">
+        <div style="border:1px solid var(--border);border-radius:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;">
+          <table class="data-table compact-modal-table">
             <thead>
               <tr>
                 <th>SKU</th>
@@ -10513,14 +10513,14 @@ async function openCancelInvoiceModal(invObj, onSuccess) {
                 const netAdd = Math.max(0, s.sold_qty - retQ);
                 return `
                   <tr>
-                    <td><span class="badge badge-purple" style="font-family:monospace;">${esc(s.sku)}</span></td>
-                    <td>
+                    <td style="white-space:nowrap;"><span class="badge badge-purple" style="font-family:monospace;">${esc(s.sku)}</span></td>
+                    <td style="min-width:160px;">
                       <div style="font-weight:700;">${esc(s.name)}</div>
                       ${s.serials.length > 0 ? `<div style="font-size:10.5px;color:var(--text3);">S/N: ${esc(s.serials.join(", "))}</div>` : ''}
                     </td>
-                    <td style="text-align:center;">${s.sold_qty}</td>
-                    <td style="text-align:center;color:${retQ > 0 ? 'var(--warning)' : 'var(--text3)'};">${retQ}</td>
-                    <td style="text-align:center;font-weight:800;color:var(--success);">+${netAdd} NOS</td>
+                    <td style="text-align:center;white-space:nowrap;">${s.sold_qty}</td>
+                    <td style="text-align:center;white-space:nowrap;color:${retQ > 0 ? 'var(--warning)' : 'var(--text3)'};">${retQ}</td>
+                    <td style="text-align:center;white-space:nowrap;font-weight:800;color:var(--success);">+${netAdd} NOS</td>
                   </tr>
                 `;
               }).join("")}
@@ -10601,8 +10601,8 @@ async function openCancelInvoiceModal(invObj, onSuccess) {
 
           ${restoredRows.length > 0 ? `
             <div style="font-size:12.5px;font-weight:700;color:var(--text1);margin-bottom:6px;">📦 Adjusted Inventory by SKU:</div>
-            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:16px;">
-              <table class="data-table" style="margin:0;font-size:12px;">
+            <div style="border:1px solid var(--border);border-radius:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;margin-bottom:16px;">
+              <table class="data-table compact-modal-table">
                 <thead>
                   <tr>
                     <th>SKU</th>
@@ -10614,10 +10614,10 @@ async function openCancelInvoiceModal(invObj, onSuccess) {
                 <tbody>
                   ${restoredRows.map(r => `
                     <tr>
-                      <td><span class="badge badge-purple" style="font-family:monospace;">${esc(r.sku)}</span></td>
-                      <td style="font-weight:600;">${esc(r.name)}</td>
-                      <td style="text-align:center;font-weight:800;color:var(--success);">+${r.restored_qty} NOS</td>
-                      <td style="text-align:center;font-weight:700;">${r.new_stock} NOS</td>
+                      <td style="white-space:nowrap;"><span class="badge badge-purple" style="font-family:monospace;">${esc(r.sku)}</span></td>
+                      <td style="font-weight:600;min-width:160px;">${esc(r.name)}</td>
+                      <td style="text-align:center;white-space:nowrap;font-weight:800;color:var(--success);">+${r.restored_qty} NOS</td>
+                      <td style="text-align:center;white-space:nowrap;font-weight:700;">${r.new_stock} NOS</td>
                     </tr>
                   `).join("")}
                 </tbody>

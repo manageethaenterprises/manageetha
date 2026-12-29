@@ -49,7 +49,9 @@
 
     const u = window.currentUser || {};
     const roleLower = String(u.role || "").toLowerCase();
-    const isSuper = roleLower === "superadmin";
+    const isSuper = (typeof window.isCurrentUserSuperadmin === "function")
+      ? window.isCurrentUserSuperadmin()
+      : (roleLower === "superadmin");
 
     if (window._openNotifSubtab && ["feed", "prefs", "broadcast"].includes(window._openNotifSubtab)) {
       activeSubTab = isSuper ? window._openNotifSubtab : "feed";
@@ -60,8 +62,7 @@
 
     const perm = (typeof Notification !== "undefined") ? Notification.permission : "unsupported";
     const permBadge = perm === "granted"
-      ? `<span class="badge badge-success" style="font-size:11.5px;padding:4px 10px;">🖥️ Desktop Alerts: ON</span>
-         <button type="button" class="btn btn-xs" id="notifHdrTestDesktopBtn" style="background:rgba(255,255,255,0.22);color:#fff;border:1px solid rgba(255,255,255,0.35);font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🖥️ Test Popup</button>`
+      ? `<span class="badge badge-success" style="font-size:11.5px;padding:4px 10px;">🖥️ Desktop Alerts: ON</span>${isSuper ? `<button type="button" class="btn btn-xs" id="notifHdrTestDesktopBtn" style="background:rgba(255,255,255,0.22);color:#fff;border:1px solid rgba(255,255,255,0.35);font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🖥️ Test Popup</button>` : ""}`
       : (perm === "denied"
           ? `<button type="button" class="btn btn-xs" id="notifHdrFixDeniedBtn" style="background:#fee2e2;color:#991b1b;font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🔕 Desktop Blocked (Fix Guide)</button>`
           : `<button type="button" class="btn btn-xs" id="notifHdrEnableWebBtn" style="background:#ffffff;color:#1e293b;font-weight:700;padding:4px 10px;border-radius:999px;" data-no-auto-loading="true">🔔 Allow Desktop Alerts</button>`);

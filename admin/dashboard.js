@@ -3692,6 +3692,14 @@ window.ErpNotifications = (function () {
   let drawerModule = "all";
   let drawerUnreadOnly = false;
   let drawerSort = "priority";
+  let drawerItems = [];
+  let drawerTotal = 0;
+  let drawerPage = 1;
+  let drawerLoading = false;
+  let drawerSyncedFilterKey = "";
+  let drawerFetchAbort = null;
+  let drawerFetchSeq = 0;
+  const DRAWER_PAGE_LIMIT = 200;
   let lastSeenMaxId = 0;
   let initialBaselineSet = false;
   let swRegistration = null;
@@ -4039,14 +4047,23 @@ window.ErpNotifications = (function () {
 
     const s = state.summary || {};
     const perm = (typeof Notification !== "undefined") ? Notification.permission : "unsupported";
-    const items = (state.items || []).filter((n) => {
+    const activeFilterKey = `${drawerPriority}|${drawerModule}|${drawerUnreadOnly ? 1 : 0}|${drawerSort}`;
+    const hasSyncedDrawerFeed = drawerSyncedFilterKey === activeFilterKey;
+    const rawSource = hasSyncedDrawerFeed ? drawerItems : (state.items || []);
+    const items = rawSource.filter((n) => {
       if (drawerUnreadOnly && n.is_read) return false;
       if (drawerPriority !== "all" && String(n.priority || "medium").toLowerCase() !== drawerPriority) return false;
       if (drawerModule !== "all" && String(n.module || "general").toLowerCase() !== drawerModule) return false;
       return true;
     });
+    const hasMoreInDrawer = hasSyncedDrawerFeed && drawerTotal > drawerItems.length;
 
-    const isSuper = String(window.currentUser?.role || "").toLowerCase() === "superadmin";
+    const isSuper = (typeof window.isCurrentUserSuperadmin === "function")
+      ? window.isCurrentUserSuperadmin()
+      : (String(window.currentUser?.role || "").toLowerCase() === "superadmin");
+
+    const prevListEl = drawer.querySelector("#notifDrawerList");
+    const prevScrollTop = prevListEl ? prevListEl.scrollTop : 0;
 
     drawer.innerHTML = `
       <div class="notif-drawer-header">
@@ -4095,13 +4112,18 @@ window.ErpNotifications = (function () {
       </div>
 
       <div class="notif-drawer-list" id="notifDrawerList">
-        ${items.length === 0 ? `
+        ${(drawerLoading && items.length === 0) ? `
+          <div style="text-align:center;padding:34px 16px;color:var(--text3);">
+            <div class="spinner" style="margin-bottom:8px;"></div>
+            <div style="font-weight:700;font-size:13px;color:var(--text2);">Loading notifications...</div>
+          </div>
+        ` : (items.length === 0 ? `
           <div style="text-align:center;padding:34px 16px;color:var(--text3);">
             <div style="font-size:28px;margin-bottom:6px;">🔕</div>
             <div style="font-weight:700;font-size:13px;color:var(--text2);">No notifications here</div>
             <div style="font-size:11.5px;margin-top:3px;">Try clearing filters or check again shortly.</div>
           </div>
-        ` : items.map((n) => {
+        ` : `${items.map((n) => {
           const prio = String(n.priority || "medium").toLowerCase();
           const mod = String(n.module || "general").toLowerCase();
           return `
@@ -4121,13 +4143,19 @@ window.ErpNotifications = (function () {
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                   <span class="notif-prio-badge prio-${esc(prio)}">${esc(PRIO_LABEL[prio] || prio)}</span>
                   <span class="notif-mod-tag">${esc(MOD_LABEL[mod] || mod)}</span>
-                  ${n.company_name && window.currentUser?.role === "superadmin" ? `<span class="notif-mod-tag">${esc(n.company_name)}</span>` : ""}
+                  ${n.company_name && isSuper ? `<span class="notif-mod-tag">${esc(n.company_name)}</span>` : ""}
                 </div>
                 <span>${esc(formatRelTime(n.created_at))}</span>
               </div>
             </div>
           `;
-        }).join("")}
+        }).join("")}${hasMoreInDrawer ? `
+          <div style="padding:8px 4px 2px;text-align:center;">
+            <button type="button" class="notif-icon-action" id="notifDrawerLoadMoreBtn" data-no-auto-loading="true" style="width:100%;padding:7px 12px;font-weight:700;" ${drawerLoading ? "disabled" : ""}>
+              ${drawerLoading ? "Loading more..." : `Load More (${drawerItems.length} of ${drawerTotal}) ↓`}
+            </button>
+          </div>
+        ` : ""}`)}
       </div>
 
       <div class="notif-drawer-footer">
@@ -4135,7 +4163,7 @@ window.ErpNotifications = (function () {
           ${isSuper ? "📋 View All &amp; Preferences →" : "📋 View All Notifications →"}
         </button>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${perm === "granted" ? `<button type="button" class="notif-icon-action" id="notifDrawerTestDesktopBtn" data-no-auto-loading="true" title="Send a Windows / Desktop popup check">🖥️ Test Popup</button>` : ""}
+          ${(isSuper && perm === "granted") ? `<button type="button" class="notif-icon-action" id="notifDrawerTestDesktopBtn" data-no-auto-loading="true" title="Send a Windows / Desktop popup check">🖥️ Test Popup</button>` : ""}
           ${isSuper ? `<button type="button" class="notif-icon-action" id="notifQuickBroadcastBtn" data-no-auto-loading="true">📣 Broadcast</button>` : ""}
           <button type="button" class="notif-icon-action" id="notifClearReadBtn" data-no-auto-loading="true">🧹 Clear Read</button>
         </div>
@@ -4143,6 +4171,10 @@ window.ErpNotifications = (function () {
     `;
 
     drawer.classList.add("open");
+    const newListEl = drawer.querySelector("#notifDrawerList");
+    if (newListEl && prevScrollTop > 0 && hasSyncedDrawerFeed) {
+      newListEl.scrollTop = prevScrollTop;
+    }
     const btn = document.getElementById("notifBellBtn");
     if (btn) btn.setAttribute("aria-expanded", "true");
 
@@ -4206,24 +4238,29 @@ window.ErpNotifications = (function () {
       chip.addEventListener("click", (e) => {
         e.stopPropagation();
         drawerPriority = chip.dataset.prio || "all";
-        renderDrawer();
+        fetchDrawerNotifications(1, false);
       });
     });
 
     drawer.querySelector("#notifUnreadOnlyChk")?.addEventListener("change", (e) => {
       drawerUnreadOnly = Boolean(e.target.checked);
-      renderDrawer();
+      fetchDrawerNotifications(1, false);
     });
 
     drawer.querySelector("#notifDrawerModSel")?.addEventListener("change", (e) => {
       drawerModule = e.target.value || "all";
-      renderDrawer();
+      fetchDrawerNotifications(1, false);
     });
 
     drawer.querySelector("#notifSortToggleBtn")?.addEventListener("click", (e) => {
       e.stopPropagation();
       drawerSort = drawerSort === "priority" ? "latest" : "priority";
-      pollNow(false);
+      fetchDrawerNotifications(1, false);
+    });
+
+    drawer.querySelector("#notifDrawerLoadMoreBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fetchDrawerNotifications(drawerPage + 1, true);
     });
 
     drawer.querySelectorAll(".notif-btn-read").forEach((b) => {
@@ -4243,17 +4280,87 @@ window.ErpNotifications = (function () {
     drawer.querySelectorAll(".notif-item").forEach((card) => {
       card.addEventListener("click", () => {
         const nid = parseInt(card.dataset.notifId, 10);
-        const found = (state.items || []).find((x) => x.id === nid);
+        const found = drawerItems.find((x) => x.id === nid) || (state.items || []).find((x) => x.id === nid);
         if (found) navigateToNotification(found);
       });
     });
+  }
+
+  async function fetchDrawerNotifications(page = 1, append = false, opts = {}) {
+    if (!getToken()) return;
+    if (drawerFetchAbort) {
+      try { drawerFetchAbort.abort(); } catch (_) {}
+    }
+    drawerFetchAbort = new AbortController();
+    const mySeq = ++drawerFetchSeq;
+    const filterKey = `${drawerPriority}|${drawerModule}|${drawerUnreadOnly ? 1 : 0}|${drawerSort}`;
+    const isBackgroundRefresh = Boolean(opts.background) && !append && drawerSyncedFilterKey === filterKey;
+
+    if (!append && !isBackgroundRefresh) {
+      drawerSyncedFilterKey = "";
+      drawerItems = [];
+      drawerTotal = 0;
+      drawerPage = 1;
+    }
+    drawerLoading = !isBackgroundRefresh;
+    if (drawerOpen && !isBackgroundRefresh) renderDrawer();
+
+    try {
+      const requestLimit = isBackgroundRefresh
+        ? Math.min(500, Math.max(DRAWER_PAGE_LIMIT, drawerPage * DRAWER_PAGE_LIMIT))
+        : DRAWER_PAGE_LIMIT;
+      const qs = new URLSearchParams({
+        action: "list",
+        page: String(page),
+        limit: String(requestLimit),
+        priority: drawerPriority,
+        module: drawerModule,
+        status: drawerUnreadOnly ? "unread" : "all",
+        sort: drawerSort
+      });
+      const res = await fetch(`${API_BASE}/notifications?${qs.toString()}`, {
+        headers: authHeaders(),
+        signal: drawerFetchAbort.signal
+      });
+      if (!res || !res.ok) return;
+      const data = await res.json();
+      if (!data.success || mySeq !== drawerFetchSeq) return;
+
+      if (data.summary) state.summary = { ...state.summary, ...data.summary };
+      const rows = Array.isArray(data.notifications) ? data.notifications : [];
+      drawerTotal = data.pagination?.total ?? rows.length;
+      drawerPage = isBackgroundRefresh ? Math.max(1, Math.ceil(rows.length / DRAWER_PAGE_LIMIT)) : page;
+      drawerSyncedFilterKey = filterKey;
+
+      if (append) {
+        const seenIds = new Set(drawerItems.map((x) => x.id));
+        rows.forEach((r) => {
+          if (!seenIds.has(r.id)) {
+            seenIds.add(r.id);
+            drawerItems.push(r);
+          }
+        });
+      } else {
+        drawerItems = rows;
+      }
+
+      updateBellAndTitle();
+      notifySubscribers();
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    } finally {
+      if (mySeq === drawerFetchSeq) {
+        drawerLoading = false;
+        if (drawerOpen) renderDrawer();
+      }
+    }
   }
 
   function toggleDrawer(forceOpen = null) {
     drawerOpen = forceOpen === null ? !drawerOpen : Boolean(forceOpen);
     renderDrawer();
     if (drawerOpen) {
-      pollNow(false);
+      fetchDrawerNotifications(1, false);
     }
   }
 
@@ -4561,7 +4668,9 @@ window.ErpNotifications = (function () {
       initialBaselineSet = true;
 
       updateBellAndTitle();
-      if (drawerOpen) renderDrawer();
+      if (drawerOpen) {
+        fetchDrawerNotifications(1, false, { background: true });
+      }
       notifySubscribers();
     } catch (_) {
     } finally {
@@ -4579,6 +4688,7 @@ window.ErpNotifications = (function () {
   async function markRead(idOrIds) {
     const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
     state.items = (state.items || []).map((n) => (ids.includes(n.id) ? { ...n, is_read: true } : n));
+    drawerItems = (drawerItems || []).map((n) => (ids.includes(n.id) ? { ...n, is_read: true } : n));
     renderDrawer();
     await fetch(`${API_BASE}/notifications?action=mark-read`, {
       method: "POST",
@@ -4602,6 +4712,7 @@ window.ErpNotifications = (function () {
   async function dismiss(idOrIds) {
     const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
     state.items = (state.items || []).filter((n) => !ids.includes(n.id));
+    drawerItems = (drawerItems || []).filter((n) => !ids.includes(n.id));
     renderDrawer();
     await fetch(`${API_BASE}/notifications?action=dismiss`, {
       method: "POST",

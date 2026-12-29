@@ -981,7 +981,7 @@ async function handleNotifications(req, res) {
 
     // ═══════════════ 2. PAGINATED NOTIFICATION CENTER LIST ═══════════════
     else if (action === "list") {
-      const pg = parsePaginationParams(req, 10);
+      const pg = parsePaginationParams(req, 10, 500);
       const searchPat = buildSafeIlikePattern(req);
 
       const rawPriority = String(req.query?.priority || "all").trim().toLowerCase();
@@ -1060,7 +1060,7 @@ async function handleNotifications(req, res) {
                 )
                 AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY created_at DESC, id DESC
-              LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
+              LIMIT ${pg.isPaged ? pg.limit : 2000} OFFSET ${pg.isPaged ? pg.offset : 0}
             `
           : sql`
               SELECT id, company_id, company_name, title, message, type, priority, priority_rank,
@@ -1086,7 +1086,7 @@ async function handleNotifications(req, res) {
                 )
                 AND (${isSuperViewer} = true OR COALESCE(category, '') != 'sales_document_modified')
               ORDER BY COALESCE(is_read, false) ASC, COALESCE(priority_rank, 3) ASC, created_at DESC, id DESC
-              LIMIT ${pg.isPaged ? pg.limit : 100} OFFSET ${pg.isPaged ? pg.offset : 0}
+              LIMIT ${pg.isPaged ? pg.limit : 2000} OFFSET ${pg.isPaged ? pg.offset : 0}
             `
       ]);
 

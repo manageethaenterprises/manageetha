@@ -4897,13 +4897,14 @@ html, body {
 
 /* ═══════════════ IDLE SESSION WATCHDOG OVERLAY ═══════════════ */
 .erp-idle-watchdog {
+  --wd-walk-duration: 24s;
   display: none;
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 92px;
-  z-index: 1015;
+  height: 108px;
+  z-index: 1150;
   pointer-events: none;
   user-select: none;
   overflow: hidden;
@@ -4911,7 +4912,7 @@ html, body {
 
 .erp-idle-watchdog.is-visible {
   display: block;
-  animation: erpWatchdogEnter 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: erpWatchdogEnter 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .erp-idle-watchdog::after {
@@ -4921,43 +4922,71 @@ html, body {
   right: 0;
   bottom: 0;
   height: 3px;
-  background: linear-gradient(90deg, transparent, rgba(99, 102, 241, 0.28), rgba(245, 158, 11, 0.34), transparent);
+  background: linear-gradient(90deg, transparent, rgba(99, 102, 241, 0.25), rgba(245, 158, 11, 0.32), transparent);
 }
 
 .erp-watchdog-walker {
   position: absolute;
   left: 0;
-  bottom: 2px;
-  width: 118px;
+  bottom: 3px;
+  width: 126px;
   display: flex;
   flex-direction: column;
   align-items: center;
   will-change: transform;
-  animation: erpWatchdogPatrol 18s linear infinite;
+  transform: translate3d(14px, 0, 0);
+  transition: transform var(--wd-walk-duration, 24s) linear;
 }
 
-.erp-idle-watchdog.is-critical .erp-watchdog-walker {
-  animation-duration: 13s;
+.erp-idle-watchdog[data-wd-phase="idle-start"] .erp-watchdog-walker {
+  transform: translate3d(14px, 0, 0);
+  transition: none;
+}
+
+.erp-idle-watchdog[data-wd-phase="walk-right"] .erp-watchdog-walker,
+.erp-idle-watchdog[data-wd-phase="sit-right"] .erp-watchdog-walker,
+.erp-idle-watchdog[data-wd-phase="stand-right"] .erp-watchdog-walker {
+  transform: translate3d(calc(100vw - 144px), 0, 0);
+}
+
+.erp-idle-watchdog[data-wd-phase="walk-left"] .erp-watchdog-walker,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .erp-watchdog-walker,
+.erp-idle-watchdog[data-wd-phase="stand-left"] .erp-watchdog-walker {
+  transform: translate3d(14px, 0, 0);
 }
 
 .erp-watchdog-sign-carrier {
   display: flex;
   flex-direction: column;
   align-items: center;
-  margin-bottom: -5px;
+  margin-bottom: -6px;
   z-index: 2;
-  animation: erpWatchdogBob 0.44s ease-in-out infinite alternate;
+  transition: transform 0.45s ease;
+}
+
+.erp-idle-watchdog[data-wd-phase="walk-right"] .erp-watchdog-sign-carrier,
+.erp-idle-watchdog[data-wd-phase="walk-left"] .erp-watchdog-sign-carrier {
+  animation: erpWatchdogSignWalkBob 0.85s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .erp-watchdog-sign-carrier,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .erp-watchdog-sign-carrier {
+  transform: translateY(3px);
+}
+
+.erp-idle-watchdog[data-wd-turning="true"] .erp-watchdog-sign-carrier {
+  animation: erpWatchdogSignTurnSway 0.8s ease-in-out;
 }
 
 .erp-watchdog-sign {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
+  background: rgba(255, 255, 255, 0.97);
   border: 1.5px solid #4f46e5;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16), 0 0 0 2px rgba(99, 102, 241, 0.12);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22), 0 0 0 2px rgba(99, 102, 241, 0.14);
   color: #1e293b;
   font-size: 11px;
   font-weight: 800;
@@ -4967,10 +4996,10 @@ html, body {
 }
 
 [data-theme="dark"] .erp-watchdog-sign {
-  background: rgba(15, 23, 42, 0.95);
+  background: rgba(15, 23, 42, 0.96);
   color: #f8fafc;
   border-color: #818cf8;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 2px rgba(129, 140, 248, 0.2);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48), 0 0 0 2px rgba(129, 140, 248, 0.22);
 }
 
 .erp-watchdog-sign-icon {
@@ -5010,7 +5039,7 @@ html, body {
 
 .erp-idle-watchdog.is-warning .erp-watchdog-sign {
   border-color: #d97706;
-  box-shadow: 0 4px 14px rgba(217, 119, 6, 0.26), 0 0 0 2px rgba(245, 158, 11, 0.18);
+  box-shadow: 0 4px 14px rgba(217, 119, 6, 0.28), 0 0 0 2px rgba(245, 158, 11, 0.2);
 }
 
 .erp-idle-watchdog.is-warning .erp-watchdog-sign-time {
@@ -5024,7 +5053,7 @@ html, body {
 .erp-idle-watchdog.is-critical .erp-watchdog-sign {
   border-color: #dc2626;
   box-shadow: 0 4px 16px rgba(220, 38, 38, 0.34), 0 0 0 3px rgba(239, 68, 68, 0.22);
-  animation: erpWatchdogPulse 0.8s ease-in-out infinite alternate;
+  animation: erpWatchdogPulse 0.85s ease-in-out infinite alternate;
 }
 
 .erp-idle-watchdog.is-critical .erp-watchdog-sign-time,
@@ -5038,55 +5067,151 @@ html, body {
 }
 
 .erp-watchdog-sprite-wrap {
-  width: 78px;
-  height: 48px;
+  width: 88px;
+  height: 56px;
   display: flex;
   align-items: flex-end;
   justify-content: center;
   transform-origin: center center;
-  filter: drop-shadow(0 3px 4px rgba(15, 23, 42, 0.22));
-  animation: erpWatchdogFace 18s linear infinite;
+  filter: drop-shadow(0 3px 5px rgba(15, 23, 42, 0.3));
+  transform: perspective(260px) rotateY(0deg);
+  transition: transform 0.85s cubic-bezier(0.45, 0.05, 0.55, 0.95);
 }
 
-.erp-idle-watchdog.is-critical .erp-watchdog-sprite-wrap {
-  animation-duration: 13s;
+.erp-idle-watchdog[data-wd-facing="left"] .erp-watchdog-sprite-wrap {
+  transform: perspective(260px) rotateY(180deg);
 }
 
 .erp-watchdog-svg {
-  width: 78px;
-  height: 48px;
+  width: 88px;
+  height: 56px;
   overflow: visible;
-  animation: erpWatchdogBob 0.22s ease-in-out infinite alternate;
+  transition: transform 0.32s ease;
+}
+
+.erp-idle-watchdog[data-wd-turning="true"] .erp-watchdog-svg {
+  animation: erpWatchdogPivotHop 0.85s ease-in-out;
+}
+
+.erp-idle-watchdog[data-wd-phase="walk-right"] .erp-watchdog-svg,
+.erp-idle-watchdog[data-wd-phase="walk-left"] .erp-watchdog-svg {
+  animation: erpWatchdogBodyWalk 0.425s ease-in-out infinite alternate;
+}
+
+/* Articulated dog bone groups for crisp sit, walk & turn animations */
+.erp-watchdog-svg .wd-torso-group {
+  transform-origin: 48px 34px;
+  transition: transform 0.48s cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+.erp-watchdog-svg .wd-head-group {
+  transform-origin: 49px 25px;
+  transition: transform 0.48s cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+.erp-watchdog-svg .wd-hind-legs {
+  transform-origin: 22px 34px;
+  transition: transform 0.48s cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+.erp-watchdog-svg .wd-front-legs {
+  transform-origin: 47px 34px;
+  transition: transform 0.42s ease;
+}
+
+/* Sitting silhouette: torso leans back onto ground, hind legs fold forward neatly, head stays level */
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-torso-group,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-torso-group {
+  transform: rotate(-28deg) translateY(1px);
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-hind-legs,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-hind-legs {
+  transform: translate(3px, 12px) rotate(-74deg);
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-front-legs,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-front-legs {
+  transform: translate(-1px, 0px);
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-head-group,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-head-group {
+  transform: rotate(26deg) translate(2px, -2px);
+}
+
+/* Standing / sitting leg pivots stop stepping unless walking or pivoting */
+.erp-watchdog-svg .wd-leg-a,
+.erp-watchdog-svg .wd-leg-b {
+  transform-box: fill-box;
+  transform-origin: 50% 8%;
+}
+
+.erp-idle-watchdog[data-wd-phase="walk-right"] .wd-leg-a,
+.erp-idle-watchdog[data-wd-phase="walk-left"] .wd-leg-a {
+  animation: erpWatchdogStrideA 0.85s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog[data-wd-phase="walk-right"] .wd-leg-b,
+.erp-idle-watchdog[data-wd-phase="walk-left"] .wd-leg-b {
+  animation: erpWatchdogStrideB 0.85s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog[data-wd-turning="true"] .wd-leg-a {
+  animation: erpWatchdogStrideA 0.24s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog[data-wd-turning="true"] .wd-leg-b {
+  animation: erpWatchdogStrideB 0.24s ease-in-out infinite alternate;
 }
 
 .erp-watchdog-svg .wd-tail {
   transform-box: fill-box;
-  transform-origin: 95% 80%;
-  animation: erpWatchdogTail 0.32s ease-in-out infinite alternate;
+  transform-origin: 95% 85%;
+  animation: erpWatchdogTailSlow 0.65s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-tail,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-tail {
+  animation: erpWatchdogTailSit 0.55s ease-in-out infinite alternate;
 }
 
 .erp-watchdog-svg .wd-ear {
   transform-box: fill-box;
   transform-origin: 50% 15%;
-  animation: erpWatchdogEar 0.44s ease-in-out infinite alternate;
+  animation: erpWatchdogEar 0.9s ease-in-out infinite alternate;
 }
 
-.erp-watchdog-svg .wd-leg-a {
+.erp-watchdog-svg .wd-eye {
   transform-box: fill-box;
-  transform-origin: 50% 10%;
-  animation: erpWatchdogStrideA 0.44s ease-in-out infinite alternate;
+  transform-origin: 50% 50%;
+  animation: erpWatchdogBlink 4.2s ease-in-out infinite;
 }
 
-.erp-watchdog-svg .wd-leg-b {
+.erp-watchdog-svg .wd-tongue {
+  opacity: 0;
   transform-box: fill-box;
-  transform-origin: 50% 10%;
-  animation: erpWatchdogStrideB 0.44s ease-in-out infinite alternate;
+  transform-origin: 50% 0%;
+  transition: opacity 0.3s ease;
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-tongue,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-tongue {
+  opacity: 1;
+  animation: erpWatchdogPant 0.45s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog[data-wd-phase="sit-right"] .wd-head-tilt,
+.erp-idle-watchdog[data-wd-phase="sit-left"] .wd-head-tilt {
+  transform-box: fill-box;
+  transform-origin: 35% 75%;
+  animation: erpWatchdogCuriousTilt 4.8s ease-in-out infinite;
 }
 
 @keyframes erpWatchdogEnter {
   from {
     opacity: 0;
-    transform: translateY(18px);
+    transform: translateY(16px);
   }
   to {
     opacity: 1;
@@ -5094,72 +5219,95 @@ html, body {
   }
 }
 
-@keyframes erpWatchdogPatrol {
-  0%, 2% {
-    transform: translate3d(12px, 0, 0);
-  }
-  47%, 51% {
-    transform: translate3d(calc(100vw - 134px), 0, 0);
-  }
-  96%, 100% {
-    transform: translate3d(12px, 0, 0);
-  }
-}
-
-@keyframes erpWatchdogFace {
-  0%, 48% {
-    transform: scaleX(1);
-  }
-  50%, 98% {
-    transform: scaleX(-1);
-  }
-  100% {
-    transform: scaleX(1);
-  }
-}
-
-@keyframes erpWatchdogBob {
+@keyframes erpWatchdogSignWalkBob {
   from {
     transform: translateY(0);
   }
   to {
-    transform: translateY(-2.5px);
+    transform: translateY(-2px);
   }
 }
 
-@keyframes erpWatchdogTail {
+@keyframes erpWatchdogSignTurnSway {
+  0% { transform: rotate(0deg) translateY(0); }
+  35% { transform: rotate(5deg) translateY(-3px); }
+  70% { transform: rotate(-4deg) translateY(-1px); }
+  100% { transform: rotate(0deg) translateY(0); }
+}
+
+@keyframes erpWatchdogBodyWalk {
   from {
-    transform: rotate(-14deg);
+    transform: translateY(0);
   }
   to {
-    transform: rotate(20deg);
+    transform: translateY(-1.8px);
+  }
+}
+
+@keyframes erpWatchdogPivotHop {
+  0% { transform: translateY(0); }
+  45% { transform: translateY(-4px); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes erpWatchdogTailSlow {
+  from {
+    transform: rotate(-10deg);
+  }
+  to {
+    transform: rotate(16deg);
+  }
+}
+
+@keyframes erpWatchdogTailSit {
+  from {
+    transform: rotate(-6deg);
+  }
+  to {
+    transform: rotate(24deg);
   }
 }
 
 @keyframes erpWatchdogEar {
   from {
-    transform: rotate(-4deg);
+    transform: rotate(-3deg);
   }
   to {
-    transform: rotate(6deg);
+    transform: rotate(5deg);
   }
+}
+
+@keyframes erpWatchdogBlink {
+  0%, 88%, 94%, 100% { transform: scaleY(1); }
+  91% { transform: scaleY(0.12); }
+}
+
+@keyframes erpWatchdogPant {
+  from { transform: scaleY(0.85); }
+  to { transform: scaleY(1.18); }
+}
+
+@keyframes erpWatchdogCuriousTilt {
+  0%, 18%, 82%, 100% { transform: rotate(0deg); }
+  30%, 52% { transform: rotate(-6deg); }
+  65%, 74% { transform: rotate(4deg); }
 }
 
 @keyframes erpWatchdogStrideA {
   from {
-    transform: rotate(-20deg);
+    transform: rotate(-15deg);
   }
   to {
-    transform: rotate(20deg);
+    transform: rotate(15deg);
   }
 }
 
 @keyframes erpWatchdogStrideB {
   from {
-    transform: rotate(20deg);
+    transform: rotate(15deg);
   }
   to {
-    transform: rotate(-20deg);
+    transform: rotate(-15deg);
   }
 }
 
@@ -5168,19 +5316,32 @@ html, body {
     transform: scale(1);
   }
   to {
-    transform: scale(1.06);
+    transform: scale(1.05);
   }
 }
 
 @media (max-width: 640px) {
   .erp-idle-watchdog {
-    height: 82px;
+    --wd-walk-duration: 14s;
+    height: 94px;
   }
   .erp-watchdog-walker {
-    width: 102px;
+    width: 108px;
+    transform: translate3d(8px, 0, 0);
+  }
+  .erp-idle-watchdog[data-wd-phase="idle-start"] .erp-watchdog-walker,
+  .erp-idle-watchdog[data-wd-phase="walk-left"] .erp-watchdog-walker,
+  .erp-idle-watchdog[data-wd-phase="sit-left"] .erp-watchdog-walker,
+  .erp-idle-watchdog[data-wd-phase="stand-left"] .erp-watchdog-walker {
+    transform: translate3d(8px, 0, 0);
+  }
+  .erp-idle-watchdog[data-wd-phase="walk-right"] .erp-watchdog-walker,
+  .erp-idle-watchdog[data-wd-phase="sit-right"] .erp-watchdog-walker,
+  .erp-idle-watchdog[data-wd-phase="stand-right"] .erp-watchdog-walker {
+    transform: translate3d(calc(100vw - 116px), 0, 0);
   }
   .erp-watchdog-sign {
-    padding: 2px 7px;
+    padding: 2px 8px;
     font-size: 10px;
     gap: 4px;
   }
@@ -5189,19 +5350,8 @@ html, body {
   }
   .erp-watchdog-sprite-wrap,
   .erp-watchdog-svg {
-    width: 66px;
-    height: 41px;
-  }
-  @keyframes erpWatchdogPatrol {
-    0%, 2% {
-      transform: translate3d(8px, 0, 0);
-    }
-    47%, 51% {
-      transform: translate3d(calc(100vw - 112px), 0, 0);
-    }
-    96%, 100% {
-      transform: translate3d(8px, 0, 0);
-    }
+    width: 74px;
+    height: 47px;
   }
 }
 
@@ -5213,8 +5363,12 @@ html, body {
   .erp-watchdog-svg .wd-tail,
   .erp-watchdog-svg .wd-ear,
   .erp-watchdog-svg .wd-leg-a,
-  .erp-watchdog-svg .wd-leg-b {
+  .erp-watchdog-svg .wd-leg-b,
+  .erp-watchdog-svg .wd-eye,
+  .erp-watchdog-svg .wd-tongue,
+  .erp-watchdog-svg .wd-head-tilt {
     animation: none !important;
+    transition-duration: 0.01ms !important;
   }
 }
 

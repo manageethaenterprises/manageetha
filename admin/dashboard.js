@@ -2169,10 +2169,15 @@ function setDate() {
 // Any user interaction (typing, clicking, scrolling, mouse movement, API calls) resets the timer.
 
 const IDLE_WATCHDOG_DELAY_MS = 60 * 1000; // Appear after 1 minute of inactivity
+const IDLE_WATCHDOG_SIT_MS = 10 * 1000;   // Sit patiently for 10 seconds at each corner
+const IDLE_WATCHDOG_STAND_MS = 320;       // Rise smoothly before turning
+const IDLE_WATCHDOG_TURN_MS = 850;        // Animated 3D turnaround duration
 let sessionTimeoutTimer = null;
 let sessionWatchdogTimer = null;
 let idleWatchdogAppearTimer = null;
 let idleWatchdogTickTimer = null;
+let idleWatchdogPhaseTimer = null;
+let idleWatchdogTurnTimer = null;
 let idleWatchdogVisible = false;
 let sessionTimeoutDurationMs = 600 * 1000; // 10 minutes default (600 seconds)
 let lastActivityResetTime = 0;
@@ -2183,6 +2188,11 @@ function formatWatchdogRemaining(ms) {
   const mins = Math.floor(totalSecs / 60);
   const secs = totalSecs % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function getIdleWatchdogWalkMs() {
+  const isNarrow = typeof window !== "undefined" && Number(window.innerWidth) > 0 && Number(window.innerWidth) <= 640;
+  return isNarrow ? 14000 : 24000;
 }
 
 function ensureIdleWatchdogElement() {
@@ -2205,32 +2215,45 @@ function ensureIdleWatchdogElement() {
         <div class="erp-watchdog-sign-pole"></div>
       </div>
       <div class="erp-watchdog-sprite-wrap">
-        <svg class="erp-watchdog-svg" viewBox="0 0 80 48" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Session idle watchdog">
-          <path class="wd-tail" d="M 16 20 Q 7 12 10 6" fill="none" stroke="#c97a2b" stroke-width="4.5" stroke-linecap="round" />
-          <rect class="wd-leg-b" x="20" y="29" width="5" height="14" rx="2.5" fill="#9a5b1e" />
-          <rect class="wd-leg-a" x="41" y="29" width="5" height="14" rx="2.5" fill="#9a5b1e" />
-          <rect x="16" y="17" width="32" height="16" rx="8" fill="#d98a36" />
-          <ellipse cx="32" cy="28" rx="11" ry="4.2" fill="#f3bd75" opacity="0.9" />
-          <rect x="33" y="17" width="7" height="16" rx="2.5" fill="#4f46e5" />
-          <circle cx="36.5" cy="24" r="2.1" fill="#fbbf24" />
-          <g class="wd-leg-a">
-            <rect x="17" y="29" width="5.5" height="15" rx="2.75" fill="#d98a36" />
-            <ellipse cx="20.2" cy="43.5" rx="3.2" ry="1.8" fill="#fde68a" />
+        <svg class="erp-watchdog-svg" viewBox="0 0 88 56" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Session idle watchdog">
+          <g class="wd-hind-legs">
+            <rect class="wd-leg-b" x="24" y="34" width="5" height="17" rx="2.5" fill="#9a5b1e" />
+            <g class="wd-leg-a">
+              <rect x="19.5" y="34" width="5.8" height="18" rx="2.9" fill="#d98a36" />
+              <ellipse cx="22.8" cy="51.2" rx="3.4" ry="1.9" fill="#fde68a" />
+            </g>
           </g>
-          <g class="wd-leg-b">
-            <rect x="43" y="29" width="5.5" height="15" rx="2.75" fill="#d98a36" />
-            <ellipse cx="46.2" cy="43.5" rx="3.2" ry="1.8" fill="#fde68a" />
+          <g class="wd-front-legs">
+            <rect class="wd-leg-a" x="45" y="34" width="5" height="17" rx="2.5" fill="#9a5b1e" />
+            <g class="wd-leg-b">
+              <rect x="48" y="34" width="5.8" height="18" rx="2.9" fill="#d98a36" />
+              <ellipse cx="51.2" cy="51.2" rx="3.4" ry="1.9" fill="#fde68a" />
+            </g>
           </g>
-          <path d="M 43 18 L 52 13 L 54 23 L 44 27 Z" fill="#d98a36" />
-          <path d="M 44 17 L 53 15 L 54 19 L 45 21 Z" fill="#ef4444" />
-          <circle cx="52" cy="20.5" r="2.8" fill="#fbbf24" stroke="#92400e" stroke-width="0.9" />
-          <rect x="47" y="6" width="17" height="15" rx="7" fill="#e5973f" />
-          <rect x="59" y="12" width="12" height="8.5" rx="4.2" fill="#f7c888" />
-          <ellipse cx="70" cy="14" rx="2.8" ry="2.2" fill="#1e293b" />
-          <circle cx="58.5" cy="11.5" r="1.9" fill="#0f172a" />
-          <circle cx="59.1" cy="10.9" r="0.7" fill="#ffffff" />
-          <path d="M 62 17.5 Q 65 19.5 67.5 17.5" fill="none" stroke="#7c2d12" stroke-width="1.2" stroke-linecap="round" />
-          <ellipse class="wd-ear" cx="50" cy="11" rx="3.8" ry="6.5" transform="rotate(14 50 11)" fill="#8c4a12" />
+          <g class="wd-torso-group">
+            <path class="wd-tail" d="M 19 25 Q 9 15 12 8" fill="none" stroke="#c97a2b" stroke-width="4.8" stroke-linecap="round" />
+            <rect x="18" y="21" width="35" height="16.5" rx="8.2" fill="#d98a36" />
+            <ellipse cx="35" cy="32.5" rx="12" ry="4.4" fill="#f3bd75" opacity="0.92" />
+            <rect x="37" y="21" width="7" height="16.5" rx="2.5" fill="#4f46e5" />
+            <circle cx="40.5" cy="28.5" r="2.2" fill="#fbbf24" />
+            <g class="wd-head-group">
+              <g class="wd-head-tilt">
+                <path d="M 46 22 L 55 16 L 57 27 L 47 31 Z" fill="#d98a36" />
+                <path d="M 47 21 L 56 18.5 L 57 22.5 L 48 25 Z" fill="#ef4444" />
+                <circle cx="55.5" cy="24.5" r="2.9" fill="#fbbf24" stroke="#92400e" stroke-width="0.9" />
+                <rect x="50" y="9" width="18" height="16" rx="7.5" fill="#e5973f" />
+                <rect x="63" y="15.5" width="13" height="9" rx="4.5" fill="#f7c888" />
+                <ellipse cx="75" cy="17.5" rx="3" ry="2.3" fill="#1e293b" />
+                <g class="wd-eye">
+                  <circle cx="62" cy="15" r="2.1" fill="#0f172a" />
+                  <circle cx="62.7" cy="14.3" r="0.75" fill="#ffffff" />
+                </g>
+                <path class="wd-tongue" d="M 67.5 23.2 Q 69.2 28.2 71.2 23.2 Z" fill="#fb7185" />
+                <path d="M 65.5 21.5 Q 69 23.6 72 21.5" fill="none" stroke="#7c2d12" stroke-width="1.3" stroke-linecap="round" />
+                <ellipse class="wd-ear" cx="53.5" cy="14" rx="4" ry="7" transform="rotate(14 53.5 14)" fill="#8c4a12" />
+              </g>
+            </g>
+          </g>
         </svg>
       </div>
     </div>
@@ -2239,11 +2262,84 @@ function ensureIdleWatchdogElement() {
   return el;
 }
 
+function clearIdleWatchdogPatrolTimers() {
+  if (idleWatchdogPhaseTimer) {
+    clearTimeout(idleWatchdogPhaseTimer);
+    idleWatchdogPhaseTimer = null;
+  }
+  if (idleWatchdogTurnTimer) {
+    clearTimeout(idleWatchdogTurnTimer);
+    idleWatchdogTurnTimer = null;
+  }
+}
+
+function runWatchdogPatrolStep(el, phase) {
+  if (!el || !idleWatchdogVisible) return;
+  clearIdleWatchdogPatrolTimers();
+  if (!el.dataset) el.dataset = {};
+
+  const walkMs = getIdleWatchdogWalkMs();
+  if (el.style && typeof el.style.setProperty === "function") {
+    el.style.setProperty("--wd-walk-duration", `${Math.round(walkMs / 1000)}s`);
+  }
+
+  if (phase === "walk-right") {
+    el.dataset.wdTurning = "false";
+    el.dataset.wdFacing = "right";
+    el.dataset.wdPhase = "walk-right";
+    idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "sit-right"), walkMs);
+  } else if (phase === "sit-right") {
+    el.dataset.wdTurning = "false";
+    el.dataset.wdFacing = "right";
+    el.dataset.wdPhase = "sit-right";
+    idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "turn-left"), IDLE_WATCHDOG_SIT_MS);
+  } else if (phase === "turn-left") {
+    el.dataset.wdPhase = "stand-right";
+    el.dataset.wdTurning = "true";
+    idleWatchdogTurnTimer = setTimeout(() => {
+      if (!idleWatchdogVisible) return;
+      el.dataset.wdFacing = "left";
+    }, IDLE_WATCHDOG_STAND_MS);
+    idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "walk-left"), IDLE_WATCHDOG_STAND_MS + IDLE_WATCHDOG_TURN_MS);
+  } else if (phase === "walk-left") {
+    el.dataset.wdTurning = "false";
+    el.dataset.wdFacing = "left";
+    el.dataset.wdPhase = "walk-left";
+    idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "sit-left"), walkMs);
+  } else if (phase === "sit-left") {
+    el.dataset.wdTurning = "false";
+    el.dataset.wdFacing = "left";
+    el.dataset.wdPhase = "sit-left";
+    idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "turn-right"), IDLE_WATCHDOG_SIT_MS);
+  } else if (phase === "turn-right") {
+    el.dataset.wdPhase = "stand-left";
+    el.dataset.wdTurning = "true";
+    idleWatchdogTurnTimer = setTimeout(() => {
+      if (!idleWatchdogVisible) return;
+      el.dataset.wdFacing = "right";
+    }, IDLE_WATCHDOG_STAND_MS);
+    idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "walk-right"), IDLE_WATCHDOG_STAND_MS + IDLE_WATCHDOG_TURN_MS);
+  }
+}
+
+function startIdleWatchdogPatrol(el) {
+  if (!el) return;
+  clearIdleWatchdogPatrolTimers();
+  if (!el.dataset) el.dataset = {};
+  el.dataset.wdTurning = "false";
+  el.dataset.wdFacing = "right";
+  el.dataset.wdPhase = "idle-start";
+  const walkerEl = el.querySelector ? el.querySelector(".erp-watchdog-walker") : null;
+  if (walkerEl) { void walkerEl.offsetWidth; }
+  idleWatchdogPhaseTimer = setTimeout(() => runWatchdogPatrolStep(el, "walk-right"), 60);
+}
+
 function stopIdleWatchdogTimers(clearAppear = false) {
   if (idleWatchdogTickTimer) {
     clearInterval(idleWatchdogTickTimer);
     idleWatchdogTickTimer = null;
   }
+  clearIdleWatchdogPatrolTimers();
   if (clearAppear && idleWatchdogAppearTimer) {
     clearTimeout(idleWatchdogAppearTimer);
     idleWatchdogAppearTimer = null;
@@ -2257,6 +2353,11 @@ function hideIdleWatchdog(clearAppear = false) {
     const el = document.getElementById("erpIdleWatchdog");
     if (el) {
       el.classList.remove("is-visible", "is-warning", "is-critical");
+      if (el.dataset) {
+        el.dataset.wdPhase = "idle-start";
+        el.dataset.wdTurning = "false";
+        el.dataset.wdFacing = "right";
+      }
     }
   }
 }
@@ -2265,6 +2366,7 @@ function updateIdleWatchdogVisual(remainingMs) {
   const formatted = formatWatchdogRemaining(remainingMs);
   const isCritical = remainingMs <= 30 * 1000;
   const isWarning = !isCritical && remainingMs <= 120 * 1000;
+  const wasVisible = idleWatchdogVisible;
   idleWatchdogVisible = true;
 
   const el = ensureIdleWatchdogElement();
@@ -2283,6 +2385,11 @@ function updateIdleWatchdogVisual(remainingMs) {
   el.classList.toggle("is-critical", isCritical);
   el.classList.toggle("is-warning", isWarning);
   el.classList.add("is-visible");
+
+  const tabVisible = typeof document === "undefined" || !document.hidden;
+  if (!wasVisible || (tabVisible && !idleWatchdogPhaseTimer)) {
+    startIdleWatchdogPatrol(el);
+  }
 }
 
 function syncIdleWatchdogState() {

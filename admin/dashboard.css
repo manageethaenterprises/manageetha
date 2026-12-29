@@ -4894,3 +4894,334 @@ html, body {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* ═══════════════ IDLE SESSION WATCHDOG OVERLAY ═══════════════ */
+.erp-idle-watchdog {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 92px;
+  z-index: 1015;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+
+.erp-idle-watchdog.is-visible {
+  display: block;
+  animation: erpWatchdogEnter 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.erp-idle-watchdog::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, rgba(99, 102, 241, 0.28), rgba(245, 158, 11, 0.34), transparent);
+}
+
+.erp-watchdog-walker {
+  position: absolute;
+  left: 0;
+  bottom: 2px;
+  width: 118px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  will-change: transform;
+  animation: erpWatchdogPatrol 18s linear infinite;
+}
+
+.erp-idle-watchdog.is-critical .erp-watchdog-walker {
+  animation-duration: 13s;
+}
+
+.erp-watchdog-sign-carrier {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: -5px;
+  z-index: 2;
+  animation: erpWatchdogBob 0.44s ease-in-out infinite alternate;
+}
+
+.erp-watchdog-sign {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1.5px solid #4f46e5;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16), 0 0 0 2px rgba(99, 102, 241, 0.12);
+  color: #1e293b;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .erp-watchdog-sign {
+  background: rgba(15, 23, 42, 0.95);
+  color: #f8fafc;
+  border-color: #818cf8;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 2px rgba(129, 140, 248, 0.2);
+}
+
+.erp-watchdog-sign-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.erp-watchdog-sign-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+}
+
+[data-theme="dark"] .erp-watchdog-sign-label {
+  color: #94a3b8;
+}
+
+.erp-watchdog-sign-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 900;
+  color: #4f46e5;
+}
+
+[data-theme="dark"] .erp-watchdog-sign-time {
+  color: #a5b4fc;
+}
+
+.erp-watchdog-sign-pole {
+  width: 2.5px;
+  height: 7px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #4f46e5, #b45309);
+}
+
+.erp-idle-watchdog.is-warning .erp-watchdog-sign {
+  border-color: #d97706;
+  box-shadow: 0 4px 14px rgba(217, 119, 6, 0.26), 0 0 0 2px rgba(245, 158, 11, 0.18);
+}
+
+.erp-idle-watchdog.is-warning .erp-watchdog-sign-time {
+  color: #b45309;
+}
+
+[data-theme="dark"] .erp-idle-watchdog.is-warning .erp-watchdog-sign-time {
+  color: #fbbf24;
+}
+
+.erp-idle-watchdog.is-critical .erp-watchdog-sign {
+  border-color: #dc2626;
+  box-shadow: 0 4px 16px rgba(220, 38, 38, 0.34), 0 0 0 3px rgba(239, 68, 68, 0.22);
+  animation: erpWatchdogPulse 0.8s ease-in-out infinite alternate;
+}
+
+.erp-idle-watchdog.is-critical .erp-watchdog-sign-time,
+.erp-idle-watchdog.is-critical .erp-watchdog-sign-label {
+  color: #dc2626;
+}
+
+[data-theme="dark"] .erp-idle-watchdog.is-critical .erp-watchdog-sign-time,
+[data-theme="dark"] .erp-idle-watchdog.is-critical .erp-watchdog-sign-label {
+  color: #fca5a5;
+}
+
+.erp-watchdog-sprite-wrap {
+  width: 78px;
+  height: 48px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  transform-origin: center center;
+  filter: drop-shadow(0 3px 4px rgba(15, 23, 42, 0.22));
+  animation: erpWatchdogFace 18s linear infinite;
+}
+
+.erp-idle-watchdog.is-critical .erp-watchdog-sprite-wrap {
+  animation-duration: 13s;
+}
+
+.erp-watchdog-svg {
+  width: 78px;
+  height: 48px;
+  overflow: visible;
+  animation: erpWatchdogBob 0.22s ease-in-out infinite alternate;
+}
+
+.erp-watchdog-svg .wd-tail {
+  transform-box: fill-box;
+  transform-origin: 95% 80%;
+  animation: erpWatchdogTail 0.32s ease-in-out infinite alternate;
+}
+
+.erp-watchdog-svg .wd-ear {
+  transform-box: fill-box;
+  transform-origin: 50% 15%;
+  animation: erpWatchdogEar 0.44s ease-in-out infinite alternate;
+}
+
+.erp-watchdog-svg .wd-leg-a {
+  transform-box: fill-box;
+  transform-origin: 50% 10%;
+  animation: erpWatchdogStrideA 0.44s ease-in-out infinite alternate;
+}
+
+.erp-watchdog-svg .wd-leg-b {
+  transform-box: fill-box;
+  transform-origin: 50% 10%;
+  animation: erpWatchdogStrideB 0.44s ease-in-out infinite alternate;
+}
+
+@keyframes erpWatchdogEnter {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes erpWatchdogPatrol {
+  0%, 2% {
+    transform: translate3d(12px, 0, 0);
+  }
+  47%, 51% {
+    transform: translate3d(calc(100vw - 134px), 0, 0);
+  }
+  96%, 100% {
+    transform: translate3d(12px, 0, 0);
+  }
+}
+
+@keyframes erpWatchdogFace {
+  0%, 48% {
+    transform: scaleX(1);
+  }
+  50%, 98% {
+    transform: scaleX(-1);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes erpWatchdogBob {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes erpWatchdogTail {
+  from {
+    transform: rotate(-14deg);
+  }
+  to {
+    transform: rotate(20deg);
+  }
+}
+
+@keyframes erpWatchdogEar {
+  from {
+    transform: rotate(-4deg);
+  }
+  to {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes erpWatchdogStrideA {
+  from {
+    transform: rotate(-20deg);
+  }
+  to {
+    transform: rotate(20deg);
+  }
+}
+
+@keyframes erpWatchdogStrideB {
+  from {
+    transform: rotate(20deg);
+  }
+  to {
+    transform: rotate(-20deg);
+  }
+}
+
+@keyframes erpWatchdogPulse {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.06);
+  }
+}
+
+@media (max-width: 640px) {
+  .erp-idle-watchdog {
+    height: 82px;
+  }
+  .erp-watchdog-walker {
+    width: 102px;
+  }
+  .erp-watchdog-sign {
+    padding: 2px 7px;
+    font-size: 10px;
+    gap: 4px;
+  }
+  .erp-watchdog-sign-time {
+    font-size: 11px;
+  }
+  .erp-watchdog-sprite-wrap,
+  .erp-watchdog-svg {
+    width: 66px;
+    height: 41px;
+  }
+  @keyframes erpWatchdogPatrol {
+    0%, 2% {
+      transform: translate3d(8px, 0, 0);
+    }
+    47%, 51% {
+      transform: translate3d(calc(100vw - 112px), 0, 0);
+    }
+    96%, 100% {
+      transform: translate3d(8px, 0, 0);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .erp-watchdog-walker,
+  .erp-watchdog-sprite-wrap,
+  .erp-watchdog-svg,
+  .erp-watchdog-sign-carrier,
+  .erp-watchdog-svg .wd-tail,
+  .erp-watchdog-svg .wd-ear,
+  .erp-watchdog-svg .wd-leg-a,
+  .erp-watchdog-svg .wd-leg-b {
+    animation: none !important;
+  }
+}
+
+@media print {
+  #erpIdleWatchdog,
+  .erp-idle-watchdog {
+    display: none !important;
+  }
+}
+

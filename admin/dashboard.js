@@ -2168,11 +2168,192 @@ function setDate() {
 // Automatically logs out only after 10 minutes of complete inactivity.
 // Any user interaction (typing, clicking, scrolling, mouse movement, API calls) resets the timer.
 
+const IDLE_WATCHDOG_DELAY_MS = 60 * 1000; // Appear after 1 minute of inactivity
 let sessionTimeoutTimer = null;
 let sessionWatchdogTimer = null;
+let idleWatchdogAppearTimer = null;
+let idleWatchdogTickTimer = null;
+let idleWatchdogVisible = false;
 let sessionTimeoutDurationMs = 600 * 1000; // 10 minutes default (600 seconds)
 let lastActivityResetTime = 0;
 let sessionActivityListenersAttached = false;
+
+function formatWatchdogRemaining(ms) {
+  const totalSecs = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function ensureIdleWatchdogElement() {
+  if (typeof document === "undefined" || !document.body) return null;
+  let el = document.getElementById("erpIdleWatchdog");
+  if (el) return el;
+
+  el = document.createElement("div");
+  el.id = "erpIdleWatchdog";
+  el.className = "erp-idle-watchdog";
+  el.setAttribute("aria-hidden", "true");
+  el.innerHTML = `
+    <div class="erp-watchdog-walker">
+      <div class="erp-watchdog-sign-carrier">
+        <div class="erp-watchdog-sign">
+          <span class="erp-watchdog-sign-icon" aria-hidden="true">⏱</span>
+          <span class="erp-watchdog-sign-label">IDLE</span>
+          <span class="erp-watchdog-sign-time" id="erpWatchdogCountdown">09:00</span>
+        </div>
+        <div class="erp-watchdog-sign-pole"></div>
+      </div>
+      <div class="erp-watchdog-sprite-wrap">
+        <svg class="erp-watchdog-svg" viewBox="0 0 80 48" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Session idle watchdog">
+          <path class="wd-tail" d="M 16 20 Q 7 12 10 6" fill="none" stroke="#c97a2b" stroke-width="4.5" stroke-linecap="round" />
+          <rect class="wd-leg-b" x="20" y="29" width="5" height="14" rx="2.5" fill="#9a5b1e" />
+          <rect class="wd-leg-a" x="41" y="29" width="5" height="14" rx="2.5" fill="#9a5b1e" />
+          <rect x="16" y="17" width="32" height="16" rx="8" fill="#d98a36" />
+          <ellipse cx="32" cy="28" rx="11" ry="4.2" fill="#f3bd75" opacity="0.9" />
+          <rect x="33" y="17" width="7" height="16" rx="2.5" fill="#4f46e5" />
+          <circle cx="36.5" cy="24" r="2.1" fill="#fbbf24" />
+          <g class="wd-leg-a">
+            <rect x="17" y="29" width="5.5" height="15" rx="2.75" fill="#d98a36" />
+            <ellipse cx="20.2" cy="43.5" rx="3.2" ry="1.8" fill="#fde68a" />
+          </g>
+          <g class="wd-leg-b">
+            <rect x="43" y="29" width="5.5" height="15" rx="2.75" fill="#d98a36" />
+            <ellipse cx="46.2" cy="43.5" rx="3.2" ry="1.8" fill="#fde68a" />
+          </g>
+          <path d="M 43 18 L 52 13 L 54 23 L 44 27 Z" fill="#d98a36" />
+          <path d="M 44 17 L 53 15 L 54 19 L 45 21 Z" fill="#ef4444" />
+          <circle cx="52" cy="20.5" r="2.8" fill="#fbbf24" stroke="#92400e" stroke-width="0.9" />
+          <rect x="47" y="6" width="17" height="15" rx="7" fill="#e5973f" />
+          <rect x="59" y="12" width="12" height="8.5" rx="4.2" fill="#f7c888" />
+          <ellipse cx="70" cy="14" rx="2.8" ry="2.2" fill="#1e293b" />
+          <circle cx="58.5" cy="11.5" r="1.9" fill="#0f172a" />
+          <circle cx="59.1" cy="10.9" r="0.7" fill="#ffffff" />
+          <path d="M 62 17.5 Q 65 19.5 67.5 17.5" fill="none" stroke="#7c2d12" stroke-width="1.2" stroke-linecap="round" />
+          <ellipse class="wd-ear" cx="50" cy="11" rx="3.8" ry="6.5" transform="rotate(14 50 11)" fill="#8c4a12" />
+        </svg>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(el);
+  return el;
+}
+
+function stopIdleWatchdogTimers(clearAppear = false) {
+  if (idleWatchdogTickTimer) {
+    clearInterval(idleWatchdogTickTimer);
+    idleWatchdogTickTimer = null;
+  }
+  if (clearAppear && idleWatchdogAppearTimer) {
+    clearTimeout(idleWatchdogAppearTimer);
+    idleWatchdogAppearTimer = null;
+  }
+}
+
+function hideIdleWatchdog(clearAppear = false) {
+  stopIdleWatchdogTimers(clearAppear);
+  idleWatchdogVisible = false;
+  if (typeof document !== "undefined") {
+    const el = document.getElementById("erpIdleWatchdog");
+    if (el) {
+      el.classList.remove("is-visible", "is-warning", "is-critical");
+    }
+  }
+}
+
+function updateIdleWatchdogVisual(remainingMs) {
+  const formatted = formatWatchdogRemaining(remainingMs);
+  const isCritical = remainingMs <= 30 * 1000;
+  const isWarning = !isCritical && remainingMs <= 120 * 1000;
+  idleWatchdogVisible = true;
+
+  const el = ensureIdleWatchdogElement();
+  if (!el) return;
+
+  const timeEl = el.querySelector("#erpWatchdogCountdown") || (typeof document !== "undefined" ? document.getElementById("erpWatchdogCountdown") : null);
+  if (timeEl && timeEl.textContent !== formatted) {
+    timeEl.textContent = formatted;
+  }
+  const labelEl = el.querySelector(".erp-watchdog-sign-label");
+  const targetLabel = isCritical ? "LOGOUT" : (isWarning ? "SOON" : "IDLE");
+  if (labelEl && labelEl.textContent !== targetLabel) {
+    labelEl.textContent = targetLabel;
+  }
+
+  el.classList.toggle("is-critical", isCritical);
+  el.classList.toggle("is-warning", isWarning);
+  el.classList.add("is-visible");
+}
+
+function syncIdleWatchdogState() {
+  const user = window.currentUser || getUser();
+  if (!user || user.role === "superadmin") {
+    hideIdleWatchdog(true);
+    return;
+  }
+
+  let expiresAt = 0;
+  try {
+    expiresAt = parseInt(localStorage.getItem("erp_session_expires_at") || "0", 10);
+  } catch (_) {}
+  if (!expiresAt || isNaN(expiresAt)) {
+    hideIdleWatchdog(true);
+    return;
+  }
+
+  const remaining = expiresAt - Date.now();
+  if (remaining <= 0) {
+    hideIdleWatchdog(true);
+    return;
+  }
+
+  const idleMs = sessionTimeoutDurationMs - remaining;
+  if (idleMs < IDLE_WATCHDOG_DELAY_MS) {
+    hideIdleWatchdog(true);
+    const isTabHidden = typeof document !== "undefined" && document.hidden;
+    if (!isTabHidden) {
+      const waitMs = Math.max(250, IDLE_WATCHDOG_DELAY_MS - idleMs + 50);
+      idleWatchdogAppearTimer = setTimeout(syncIdleWatchdogState, waitMs);
+    }
+    return;
+  }
+
+  if (idleWatchdogAppearTimer) {
+    clearTimeout(idleWatchdogAppearTimer);
+    idleWatchdogAppearTimer = null;
+  }
+
+  updateIdleWatchdogVisual(remaining);
+
+  if (typeof document !== "undefined" && document.hidden) {
+    stopIdleWatchdogTimers(false);
+    return;
+  }
+
+  if (!idleWatchdogTickTimer) {
+    idleWatchdogTickTimer = setInterval(() => {
+      let curExpiresAt = 0;
+      try {
+        curExpiresAt = parseInt(localStorage.getItem("erp_session_expires_at") || "0", 10);
+      } catch (_) {}
+      if (!curExpiresAt || isNaN(curExpiresAt)) {
+        hideIdleWatchdog(true);
+        return;
+      }
+      const rem = curExpiresAt - Date.now();
+      const curIdle = sessionTimeoutDurationMs - rem;
+      if (rem <= 0) {
+        checkSessionTimeout();
+        return;
+      }
+      if (curIdle < IDLE_WATCHDOG_DELAY_MS) {
+        syncIdleWatchdogState();
+        return;
+      }
+      updateIdleWatchdogVisual(rem);
+    }, 1000);
+  }
+}
 
 function clearClientAuthStorageAndCache() {
   try {
@@ -2198,6 +2379,7 @@ function triggerAutoLogout(reason = "Your session has expired due to 10 minutes 
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
   if (sessionWatchdogTimer) clearInterval(sessionWatchdogTimer);
+  hideIdleWatchdog(true);
 
   const token = getToken();
   if (token) {
@@ -2229,6 +2411,7 @@ function checkSessionTimeout() {
     // Session is still active; ensure timer fires when remaining time actually runs out
     if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
     sessionTimeoutTimer = setTimeout(checkSessionTimeout, remaining);
+    syncIdleWatchdogState();
   }
 }
 
@@ -2249,6 +2432,7 @@ function resetSessionActivity() {
 
   if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
   sessionTimeoutTimer = setTimeout(checkSessionTimeout, sessionTimeoutDurationMs);
+  syncIdleWatchdogState();
 }
 
 function initSessionTimeout(authData) {
@@ -2260,6 +2444,7 @@ function initSessionTimeout(authData) {
     localStorage.removeItem("erp_session_expires_at");
     if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
     if (sessionWatchdogTimer) clearInterval(sessionWatchdogTimer);
+    hideIdleWatchdog(true);
     return;
   }
 
@@ -2287,6 +2472,7 @@ function initSessionTimeout(authData) {
   // 2. Watchdog interval (every 15 seconds): catches wake-up from sleep or throttled timers
   if (sessionWatchdogTimer) clearInterval(sessionWatchdogTimer);
   sessionWatchdogTimer = setInterval(checkSessionTimeout, 15000);
+  syncIdleWatchdogState();
 
   // 3. Attach activity listeners to track user typing, mouse movement, clicks, scrolling, etc.
   if (!sessionActivityListenersAttached) {
@@ -2309,15 +2495,18 @@ function initSessionTimeout(authData) {
           if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
           sessionTimeoutTimer = setTimeout(checkSessionTimeout, rem);
         }
+        syncIdleWatchdogState();
       } else if (e.key === "erp_token" && !e.newValue) {
         triggerAutoLogout("You have been signed out.");
       }
     });
 
-    // Tab visibility and focus: check if timed out while away, or extend if active
+    // Tab visibility and focus: check if timed out while away, or pause/resume visual tick
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         checkSessionTimeout();
+      } else {
+        stopIdleWatchdogTimers(true);
       }
     });
     window.addEventListener("focus", checkSessionTimeout);
@@ -2562,6 +2751,7 @@ function logout() {
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   if (sessionTimeoutTimer) clearTimeout(sessionTimeoutTimer);
   if (sessionWatchdogTimer) clearInterval(sessionWatchdogTimer);
+  hideIdleWatchdog(true);
 
   const token = getToken();
   if (token) {
